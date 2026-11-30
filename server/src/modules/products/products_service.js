@@ -17,15 +17,137 @@ const parseCategoryIds = (category) => {
     .flatMap((value) => String(value).split(","))
     .map((value) => value.trim());
 
-  if (rawIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
+  const nonEmptyIds = rawIds.filter(Boolean);
+
+  if (nonEmptyIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
     const error = new Error("Invalid category ID.");
     error.statusCode = 400;
     throw error;
   }
 
   return [
-    ...new Set(rawIds.map((id) => id.toLowerCase())),
+    ...new Set(nonEmptyIds.map((id) => id.toLowerCase())),
   ].map((id) => new mongoose.Types.ObjectId(id));
+};
+
+const parseStringFilterValues = (value) => {
+  const values = (Array.isArray(value) ? value : [value])
+    .flatMap((item) =>
+      typeof item === "string" ? item.split(",") : []
+    )
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  return [...new Set(values)];
+};
+
+const parseNumberFilterValue = (value) => {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return undefined;
+  }
+
+  const parsedValue = Number(value);
+  return Number.isFinite(parsedValue) ? parsedValue : undefined;
+};
+
+const buildProductFilters = (query = {}) => {
+  const {
+    search,
+    category,
+    brand,
+    featured,
+    deals,
+    inStock,
+    returnable,
+    cod,
+    digital,
+    rating,
+    minPrice,
+    maxPrice,
+  } = query;
+  const filters = {
+    isActive: true,
+  };
+
+  if (typeof search === "string" && search.trim()) {
+    filters.$text = {
+      $search: search.trim(),
+    };
+  }
+
+  const categoryIds = parseCategoryIds(category);
+  if (categoryIds.length === 1) {
+    filters.category = categoryIds[0];
+  } else if (categoryIds.length > 1) {
+    filters.category = { $in: categoryIds };
+  }
+
+  const brands = parseStringFilterValues(brand);
+  if (brands.length === 1) {
+    filters.brand = brands[0];
+  } else if (brands.length > 1) {
+    filters.brand = { $in: brands };
+  }
+
+  if (featured === "true") {
+    filters.isFeatured = true;
+  }
+
+  if (deals === "true") {
+    filters.salePrice = {
+      $gt: 0,
+    };
+  }
+
+  if (inStock === "true") {
+    filters.stock = {
+      $gt: 0,
+    };
+  }
+
+  if (returnable === "true") {
+    filters.returnable = true;
+  }
+
+  if (cod === "true") {
+    filters.codAvailable = true;
+  }
+
+  if (digital === "true") {
+    filters.isDigital = true;
+  }
+
+  const ratingThresholds = parseStringFilterValues(rating)
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value >= 0 && value <= 5);
+  if (ratingThresholds.length > 0) {
+    // "N stars and up" thresholds combined with OR reduce to the lowest threshold.
+    filters.ratingsAverage = {
+      $gte: Math.min(...ratingThresholds),
+    };
+  }
+
+  const parsedMinPrice = parseNumberFilterValue(minPrice);
+  const parsedMaxPrice = parseNumberFilterValue(maxPrice);
+  if (
+    parsedMinPrice !== undefined ||
+    parsedMaxPrice !== undefined
+  ) {
+    filters.price = {};
+
+    if (parsedMinPrice !== undefined) {
+      filters.price.$gte = parsedMinPrice;
+    }
+
+    if (parsedMaxPrice !== undefined) {
+      filters.price.$lte = parsedMaxPrice;
+    }
+  }
+
+  return { filters, categoryIds };
 };
 
 const getProductsInArrangementOrder = async (
@@ -118,89 +240,11 @@ const getProductsInArrangementOrder = async (
 
 const getAllProducts = async (query) => {
   const {
-    search,
-    category,
-    brand,
-    featured,
-    deals,
-    inStock,
-    returnable,
-    cod,
-    digital,
-    rating,
     sort,
-    minPrice,
-    maxPrice,
     page = 1,
     limit = 12,
   } = query;
-
-  const filters = {
-    isActive: true,
-  };
-
-  if (search) {
-    filters.$text = {
-      $search: search,
-    };
-  }
-
-  const categoryIds = parseCategoryIds(category);
-  if (categoryIds.length === 1) {
-    filters.category = categoryIds[0];
-  } else if (categoryIds.length > 1) {
-    filters.category = { $in: categoryIds };
-  }
-
-  if (brand) {
-    filters.brand = brand;
-  }
-
-  if (featured === "true") {
-    filters.isFeatured = true;
-  }
-
-  if (deals === "true") {
-    filters.salePrice = {
-      $gt: 0,
-    };
-  }
-
-  if (inStock === "true") {
-    filters.stock = {
-      $gt: 0,
-    };
-  }
-
-  if (returnable === "true") {
-    filters.returnable = true;
-  }
-
-  if (cod === "true") {
-    filters.codAvailable = true;
-  }
-
-  if (digital === "true") {
-    filters.isDigital = true;
-  }
-
-  if (rating) {
-    filters.ratingsAverage = {
-      $gte: Number(rating),
-    };
-  }
-
-  if (minPrice || maxPrice) {
-    filters.price = {};
-
-    if (minPrice) {
-      filters.price.$gte = Number(minPrice);
-    }
-
-    if (maxPrice) {
-      filters.price.$lte = Number(maxPrice);
-    }
-  }
+  const { filters, categoryIds } = buildProductFilters(query);
 
   let sortOption = {
     createdAt: -1,
@@ -476,6 +520,7 @@ const getFilterOptions = async () => {
 };
 
 module.exports = {
+  buildProductFilters,
   getAllProducts,
   getProductById,
   getProductBySlug,

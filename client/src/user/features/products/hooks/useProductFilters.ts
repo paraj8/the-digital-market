@@ -127,7 +127,7 @@ export function useProductFilters() {
 
       rating:
         filters.ratings.length > 0
-          ? filters.ratings[0]
+          ? filters.ratings.join(",")
           : undefined,
 
       inStock:
