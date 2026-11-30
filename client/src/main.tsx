@@ -18,9 +18,9 @@ ReactDOM.createRoot(
   toastOptions={{
     duration: 2500,
     style: {
-      background: "#121826",
-      color: "#fff",
-      border: "1px solid rgba(255,255,255,0.08)",
+      background: "var(--customer-toast-background, #121826)",
+      color: "var(--customer-toast-color, #fff)",
+      border: "1px solid var(--customer-toast-border, rgba(255,255,255,0.08))",
       borderRadius: "14px",
       padding: "14px 18px",
     },

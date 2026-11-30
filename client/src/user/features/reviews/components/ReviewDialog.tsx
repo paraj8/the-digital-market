@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import type { ReviewTarget } from "../types/review";
 import ReviewForm from "./ReviewForm";
+import { useCustomerTheme } from "../../theme/CustomerThemeContext";
 
 interface ReviewDialogProps {
   target: ReviewTarget | null;
@@ -11,13 +12,16 @@ interface ReviewDialogProps {
 }
 
 function ReviewDialog({ target, onClose, onSuccess }: ReviewDialogProps) {
+  const { theme } = useCustomerTheme();
+
   if (!target) {
     return null;
   }
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      data-customer-theme={theme}
+      className="customer-theme-root customer-theme-portal fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
