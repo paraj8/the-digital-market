@@ -77,7 +77,7 @@ const createProduct = async (
       data: product,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });
@@ -107,7 +107,7 @@ const updateProduct = async (
       data: product,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });
@@ -133,7 +133,7 @@ const deleteProduct = async (
       message: result.message,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });

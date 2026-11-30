@@ -1,4 +1,116 @@
+const mongoose = require("mongoose");
 const Product = require("./products_model");
+const Category = require("../categories/categories_model");
+const ProductArrangement = require("./product_arrangement_model");
+const ProductArrangementEntry = require("./product_arrangement_entry_model");
+
+const parseCategoryIds = (category) => {
+  if (
+    category === undefined ||
+    category === null ||
+    category === ""
+  ) {
+    return [];
+  }
+
+  const rawIds = (Array.isArray(category) ? category : [category])
+    .flatMap((value) => String(value).split(","))
+    .map((value) => value.trim());
+
+  if (rawIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
+    const error = new Error("Invalid category ID.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return [
+    ...new Set(rawIds.map((id) => id.toLowerCase())),
+  ].map((id) => new mongoose.Types.ObjectId(id));
+};
+
+const getProductsInArrangementOrder = async (
+  filters,
+  scope,
+  skip,
+  limit
+) => {
+  const scopeFilter = {
+    scopeType: scope.scopeType,
+    scopeId: scope.scopeId,
+  };
+  const arrangement = await ProductArrangement.findOne(scopeFilter)
+    .select("initialized")
+    .lean();
+
+  if (!arrangement?.initialized) {
+    return null;
+  }
+
+  const products = await Product.aggregate([
+    {
+      $match: filters,
+    },
+    {
+      $lookup: {
+        from: ProductArrangementEntry.collection.name,
+        let: { productId: "$_id" },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  { $eq: ["$productId", "$$productId"] },
+                  { $eq: ["$scopeType", scope.scopeType] },
+                  { $eq: ["$scopeId", scope.scopeId] },
+                ],
+              },
+            },
+          },
+          {
+            $project: {
+              _id: 0,
+              position: 1,
+            },
+          },
+          { $limit: 1 },
+        ],
+        as: "arrangementEntries",
+      },
+    },
+    {
+      $addFields: {
+        hasArrangementPosition: {
+          $gt: [{ $size: "$arrangementEntries" }, 0],
+        },
+        arrangementPosition: {
+          $arrayElemAt: ["$arrangementEntries.position", 0],
+        },
+      },
+    },
+    {
+      $sort: {
+        hasArrangementPosition: -1,
+        arrangementPosition: 1,
+        createdAt: -1,
+        _id: 1,
+      },
+    },
+    { $skip: skip },
+    { $limit: limit },
+    {
+      $unset: [
+        "arrangementEntries",
+        "hasArrangementPosition",
+        "arrangementPosition",
+      ],
+    },
+  ]).allowDiskUse(true).exec();
+
+  return Product.populate(products, {
+    path: "category",
+    model: Category,
+  });
+};
 
 /* =========================================
    GET ALL ACTIVE PRODUCTS
@@ -33,9 +145,12 @@ const getAllProducts = async (query) => {
     };
   }
 
-if (category) {
-  filters.category = category;
-}
+  const categoryIds = parseCategoryIds(category);
+  if (categoryIds.length === 1) {
+    filters.category = categoryIds[0];
+  } else if (categoryIds.length > 1) {
+    filters.category = { $in: categoryIds };
+  }
 
   if (brand) {
     filters.brand = brand;
@@ -153,18 +268,44 @@ if (category) {
     100
   );
 
-  const total =
-    await Product.countDocuments(filters);
+  const total = await Product.countDocuments(filters);
+  const skip = (currentPage - 1) * pageLimit;
+  const hasExplicitSort =
+    sort !== undefined && sort !== null && sort !== "";
+  let products;
 
-  const products =
-    await Product.find(filters)
+  if (!hasExplicitSort && categoryIds.length <= 1) {
+    const scope =
+      categoryIds.length === 1
+        ? {
+            scopeType: "category",
+            scopeId: categoryIds[0],
+          }
+        : {
+            scopeType: "global",
+            scopeId: null,
+          };
+
+    products = await getProductsInArrangementOrder(
+      filters,
+      scope,
+      skip,
+      pageLimit
+    );
+  }
+
+  if (!products) {
+    const fallbackSort =
+      !hasExplicitSort
+        ? { createdAt: -1, _id: 1 }
+        : sortOption;
+
+    products = await Product.find(filters)
       .populate("category")
-      .sort(sortOption)
-      .skip(
-        (currentPage - 1) *
-          pageLimit
-      )
+      .sort(fallbackSort)
+      .skip(skip)
       .limit(pageLimit);
+  }
 
   return {
     products,

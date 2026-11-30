@@ -2,6 +2,10 @@ const Product = require(
   "../products_model"
 );
 
+const productArrangementService = require(
+  "../product_arrangement_service"
+);
+
 const slugify = require(
   "slugify"
 );
@@ -293,15 +297,58 @@ const createProduct = async (
 
   await normalizeVariantData(data, sku);
 
-  const product =
-    await Product.create({
-      ...data,
-      slug,
-      sku,
-      images,
-    });
+  if (
+    data.category &&
+    typeof data.category === "object" &&
+    data.category._id
+  ) {
+    data.category = data.category._id;
+  }
 
-  return product;
+  try {
+    return await productArrangementService.runInTransaction(
+      async (session) => {
+        await productArrangementService.initializeProductScopes(
+          data.category,
+          session
+        );
+
+        const [product] = await Product.create(
+          [
+            {
+              ...data,
+              slug,
+              sku,
+              images,
+            },
+          ],
+          { session }
+        );
+
+        await productArrangementService.appendProduct(
+          product._id,
+          product.category,
+          session
+        );
+
+        return product;
+      }
+    );
+  } catch (error) {
+    await Promise.all(
+      images.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (cleanupError) {
+          console.error(
+            "Failed to clean up product image after creation failure:",
+            cleanupError.message
+          );
+        }
+      })
+    );
+    throw error;
+  }
 };
 
 /* =========================================
@@ -527,6 +574,13 @@ const updateProduct = async (
     }
   }
 
+  const categoryChanged =
+    data.category !== undefined &&
+    String(data.category) !== String(product.category);
+  if (data.category !== undefined && !categoryChanged) {
+    delete data.category;
+  }
+
   /* =======================================
      EXISTING IMAGES
   ======================================= */
@@ -583,7 +637,7 @@ const updateProduct = async (
   }
 
   /* =======================================
-     DELETE REMOVED IMAGES
+     IDENTIFY REMOVED IMAGES
   ======================================= */
 
   const keptPublicIds =
@@ -604,25 +658,6 @@ const updateProduct = async (
           image.publicId
         )
     );
-
-  if (removedImages.length > 0) {
-    await Promise.all(
-      removedImages.map(
-        async (image) => {
-          try {
-            await deleteImage(
-              image.publicId
-            );
-          } catch (error) {
-            console.error(
-              "Failed to delete removed Cloudinary image:",
-              error.message
-            );
-          }
-        }
-      )
-    );
-  }
 
   /* =======================================
      UPLOAD NEW IMAGES
@@ -677,15 +712,108 @@ const updateProduct = async (
      UPDATE
   ======================================= */
 
-  const updatedProduct =
-    await Product.findByIdAndUpdate(
-      id,
-      data,
-      {
-        new: true,
-        runValidators: true,
-      }
-    ).populate("category");
+  let updatedProduct;
+
+  try {
+    if (categoryChanged) {
+      updatedProduct =
+        await productArrangementService.runInTransaction(
+          async (session) => {
+            const currentProduct = await Product.findById(id)
+              .session(session);
+
+            if (!currentProduct) {
+              throw new productArrangementService.ArrangementError(
+                "Product not found.",
+                404,
+                "PRODUCT_NOT_FOUND"
+              );
+            }
+
+            const currentCategoryId = currentProduct.category;
+            const categoryChangedInTransaction =
+              String(currentCategoryId) !== String(data.category);
+
+            if (categoryChangedInTransaction) {
+              await productArrangementService.initializeCategoryScopes(
+                currentCategoryId,
+                data.category,
+                session
+              );
+            }
+
+            const updated =
+              await Product.findByIdAndUpdate(
+                id,
+                data,
+                {
+                  new: true,
+                  runValidators: true,
+                  session,
+                }
+              ).populate("category");
+
+            if (!updated) {
+              throw new productArrangementService.ArrangementError(
+                "Product not found.",
+                404,
+                "PRODUCT_NOT_FOUND"
+              );
+            }
+
+            if (categoryChangedInTransaction) {
+              await productArrangementService.moveProductCategory(
+                currentProduct._id,
+                currentCategoryId,
+                updated.category._id,
+                session
+              );
+            }
+
+            return updated;
+          }
+        );
+    } else {
+      updatedProduct =
+        await Product.findByIdAndUpdate(
+          id,
+          data,
+          {
+            new: true,
+            runValidators: true,
+          }
+        ).populate("category");
+    }
+  } catch (error) {
+    await Promise.all(
+      newImages.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (cleanupError) {
+          console.error(
+            "Failed to clean up product image after update failure:",
+            cleanupError.message
+          );
+        }
+      })
+    );
+    throw error;
+  }
+
+  if (removedImages.length > 0) {
+    await Promise.all(
+      removedImages.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (error) {
+          console.error(
+            "Failed to delete removed Cloudinary image:",
+            error.message
+          );
+        }
+      })
+    );
+  }
 
   return updatedProduct;
 };
@@ -706,41 +834,55 @@ const deleteProduct = async (
     );
   }
 
-  /* -----------------------------------------
-     DELETE CLOUDINARY IMAGES
-  ----------------------------------------- */
+  await productArrangementService.runInTransaction(
+    async (session) => {
+      const currentProduct = await Product.findById(id)
+        .session(session);
 
-  if (
-    product.images &&
-    product.images.length > 0
-  ) {
+      if (!currentProduct) {
+        throw new productArrangementService.ArrangementError(
+          "Product not found.",
+          404,
+          "PRODUCT_NOT_FOUND"
+        );
+      }
+
+      await productArrangementService.removeProduct(
+        currentProduct,
+        session
+      );
+      const deletedProduct = await Product.findByIdAndDelete(id, {
+        session,
+      });
+
+      if (!deletedProduct) {
+        throw new productArrangementService.ArrangementError(
+          "Product not found.",
+          404,
+          "PRODUCT_NOT_FOUND"
+        );
+      }
+    }
+  );
+
+  if (product.images && product.images.length > 0) {
     await Promise.all(
-      product.images.map(
-        async (image) => {
-          if (!image.publicId) {
-            return;
-          }
-
-          try {
-            await deleteImage(
-              image.publicId
-            );
-          } catch (error) {
-            console.error(
-              "Failed to delete Cloudinary image:",
-              error.message
-            );
-          }
+      product.images.map(async (image) => {
+        if (!image.publicId) {
+          return;
         }
-      )
+
+        try {
+          await deleteImage(image.publicId);
+        } catch (error) {
+          console.error(
+            "Failed to delete Cloudinary image:",
+            error.message
+          );
+        }
+      })
     );
   }
-
-  /* -----------------------------------------
-     DELETE PRODUCT
-  ----------------------------------------- */
-
-  await Product.findByIdAndDelete(id);
 
   return {
     message:

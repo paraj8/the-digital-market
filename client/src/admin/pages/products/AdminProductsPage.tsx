@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FiPlus } from "react-icons/fi";
+import { FiPlus, FiShuffle } from "react-icons/fi";
 import { isAxiosError } from "axios";
 import { toast } from "react-toastify";
 import AdminProductsMobile from "./AdminProductsMobile";
@@ -12,6 +12,7 @@ import ProductDeleteModal from "./components/deleteProduct/ProductDeleteModal";
 import ProductStats from "./components/ProductStats";
 import ProductFilters from "./components/ProductFilters";
 import ProductsTable from "./components/ProductsTable";
+import ProductArrangementPanel from "./components/ProductArrangementPanel";
 
 import { useProducts } from "../../../user/features/products/hooks/useProducts";
 import { useCategories } from "../../../user/features/categories/hooks/useCategories";
@@ -27,6 +28,9 @@ import type { Product } from "../../../shared/types/product";
 import type { AdminProduct } from "./components/productEditor/types";
 
 function AdminProductsPage() {
+  const [isArrangementMode, setIsArrangementMode] =
+    useState(false);
+
   /* ===================================== */
   /* MODAL STATE */
   /* ===================================== */
@@ -435,6 +439,15 @@ const [viewProductId, setViewProductId] =
     createProductMutation.isPending ||
     updateProductMutation.isPending;
 
+  if (isArrangementMode) {
+    return (
+      <ProductArrangementPanel
+        categories={categories}
+        onCancel={() => setIsArrangementMode(false)}
+      />
+    );
+  }
+
   /* ===================================== */
   /* RENDER */
   /* ===================================== */
@@ -470,28 +483,54 @@ const [viewProductId, setViewProductId] =
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleAddProduct}
-          className="
-            inline-flex
-            items-center
-            justify-center
-            gap-2
-            rounded-xl
-            bg-violet-600
-            px-5
-            py-3
-            text-sm
-            font-semibold
-            text-white
-            transition
-            hover:bg-violet-500
-          "
-        >
-          <FiPlus size={18} />
-          Add Product
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => setIsArrangementMode(true)}
+            className="
+              inline-flex
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              border border-white/10
+              bg-slate-800/70
+              px-5
+              py-3
+              text-sm
+              font-semibold
+              text-gray-200
+              transition
+              hover:border-violet-500/40
+              hover:bg-slate-800
+            "
+          >
+            <FiShuffle size={17} />
+            Arrange Products
+          </button>
+          <button
+            type="button"
+            onClick={handleAddProduct}
+            className="
+              inline-flex
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              bg-violet-600
+              px-5
+              py-3
+              text-sm
+              font-semibold
+              text-white
+              transition
+              hover:bg-violet-500
+            "
+          >
+            <FiPlus size={18} />
+            Add Product
+          </button>
+        </div>
       </div>
 
       {/* STATS */}
@@ -588,6 +627,7 @@ const [viewProductId, setViewProductId] =
           onCategoryChange={setCategoryFilter}
           onStatusChange={setStatusFilter}
           onClear={handleClearFilters}
+          onArrange={() => setIsArrangementMode(true)}
           onAdd={handleAddProduct}
           onView={handleViewProduct}
           onEdit={handleEditProduct}
