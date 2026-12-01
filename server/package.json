@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "migrate:cart-variant-index": "node src/scripts/migrate_cart_variant_index.js"
+    "migrate:cart-variant-index": "node src/scripts/migrate_cart_variant_index.js",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",

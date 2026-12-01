@@ -14,6 +14,8 @@ import AdminLoginPage from "../../admin/pages/AdminLoginPage";
 import AdminDashboardPage from "../../admin/pages/dashboard/AdminDashboardPage";
 import AdminOrdersPage from "../../admin/pages/orders/AdminOrdersPage";
 import AdminProductsPage from "../../admin/pages/products/AdminProductsPage";
+import AdminWarehousesPage from "../../admin/pages/warehouses/AdminWarehousesPage";
+import AdminInventoryPage from "../../admin/pages/inventory/AdminInventoryPage";
 import AdminCategoriesPage from "../../admin/pages/categories/AdminCategoriesPage";
 import AdminCustomersPage from "../../admin/pages/customers/AdminCustomersPage";
 import AdminStaffPage from "../../admin/pages/staff/AdminStaffPage";
@@ -93,6 +95,18 @@ function AppRoutes() {
           <Route
             path="products"
             element={<AdminProductsPage />}
+          />
+
+          {/* Warehouses */}
+          <Route
+            path="warehouses"
+            element={<AdminWarehousesPage />}
+          />
+
+          {/* Inventory */}
+          <Route
+            path="inventory"
+            element={<AdminInventoryPage />}
           />
 
           {/* Categories */}

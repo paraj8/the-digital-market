@@ -4,6 +4,24 @@ const Category = require("../categories/categories_model");
 const ProductArrangement = require("./product_arrangement_model");
 const ProductArrangementEntry = require("./product_arrangement_entry_model");
 
+const toPublicProduct = (product) => {
+  const result =
+    typeof product?.toObject === "function"
+      ? product.toObject({ flattenMaps: true })
+      : { ...product };
+  delete result.inventoryMode;
+  delete result.legacyStock;
+  delete result.warehouseInventory;
+  if (Array.isArray(result.variants)) {
+    result.variants = result.variants.map((variant) => {
+      const publicVariant = { ...variant };
+      delete publicVariant.legacyStock;
+      return publicVariant;
+    });
+  }
+  return result;
+};
+
 const parseCategoryIds = (category) => {
   if (
     category === undefined ||
@@ -351,6 +369,8 @@ const getAllProducts = async (query) => {
       .limit(pageLimit);
   }
 
+  products = products.map(toPublicProduct);
+
   return {
     products,
     pagination: {
@@ -381,7 +401,7 @@ const getProductById = async (id) => {
     );
   }
 
-  return product;
+  return toPublicProduct(product);
 };
 
 /* =========================================
@@ -403,7 +423,7 @@ const getProductBySlug = async (
     );
   }
 
-  return product;
+  return toPublicProduct(product);
 };
 
 /* =========================================
@@ -521,6 +541,7 @@ const getFilterOptions = async () => {
 
 module.exports = {
   buildProductFilters,
+  toPublicProduct,
   getAllProducts,
   getProductById,
   getProductBySlug,

@@ -3,6 +3,8 @@ import {
   FiGrid,
   FiShoppingBag,
   FiBox,
+  FiMapPin,
+  FiArchive,
   FiLayers,
   FiUsers,
   FiUserCheck,
@@ -30,6 +32,16 @@ const menu = [
     title: "Products",
     icon: FiBox,
     href: "/admin/products",
+  },
+  {
+    title: "Warehouses",
+    icon: FiMapPin,
+    href: "/admin/warehouses",
+  },
+  {
+    title: "Inventory",
+    icon: FiArchive,
+    href: "/admin/inventory",
   },
   {
     title: "Categories",

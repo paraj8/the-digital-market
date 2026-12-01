@@ -1,5 +1,28 @@
 const mongoose = require("mongoose");
 
+const orderAllocationSchema = new mongoose.Schema(
+  {
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: { type: String, required: true },
+    warehouseCode: { type: String, required: true },
+    contactPerson: { type: String, required: true },
+    phone: { type: String, required: true },
+    email: { type: String, default: "" },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    postalCode: { type: String, required: true },
+    country: { type: String, required: true },
+    quantity: { type: Number, required: true, min: 1 },
+  },
+  { _id: false }
+);
+
 const orderItemSchema =
   new mongoose.Schema(
     {
@@ -50,6 +73,23 @@ const orderItemSchema =
       subtotal: {
         type: Number,
         required: true,
+      },
+
+      inventoryMode: {
+        type: String,
+        enum: ["legacy", "warehouse", "untracked"],
+        default: "legacy",
+      },
+
+      stockDeductedQuantity: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      allocations: {
+        type: [orderAllocationSchema],
+        default: [],
       },
     },
     {
@@ -208,6 +248,12 @@ const orderSchema =
       paymentProcessing: {
         type: Boolean,
         default: false,
+      },
+
+      inventoryStatus: {
+        type: String,
+        enum: ["not_deducted", "deducted", "restored"],
+        default: "not_deducted",
       },
 
       /*

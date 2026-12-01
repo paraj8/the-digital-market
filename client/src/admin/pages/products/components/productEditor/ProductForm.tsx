@@ -3,11 +3,13 @@ import type { ChangeEvent, FormEvent } from "react";
 
 import type { Product } from "../../../../../shared/types/product";
 import type { AdminProduct } from "./types";
+import type { AdminWarehouse } from "../../../../api/adminWarehouseApi";
 
 import ProductImageUpload from "./ProductImageUpload";
 import ProductFormFields from "./ProductFormFields";
 import ProductFormActions from "./ProductFormActions";
 import ProductVariantsFields from "./ProductVariantsFields";
+import WarehouseInventoryFields from "./WarehouseInventoryFields";
 
 interface ProductFormProps {
   product?: Product | null;
@@ -18,6 +20,9 @@ interface ProductFormProps {
     _id: string;
     name: string;
   }[];
+  warehouses?: AdminWarehouse[];
+  isLoadingWarehouses?: boolean;
+  warehouseError?: boolean;
 
   onSubmit: (
     data: Partial<AdminProduct>,
@@ -42,6 +47,9 @@ const defaultForm: Partial<AdminProduct> = {
   gstIncluded: true,
 
   stock: 0,
+  inventoryMode: "legacy",
+  legacyStock: null,
+  warehouseInventory: [],
   lowStockThreshold: 5,
   trackInventory: true,
   allowBackorder: false,
@@ -86,6 +94,13 @@ const getInitialForm = (
     variantAttributes:
       product.variantAttributes ?? [],
     variants: product.variants ?? [],
+    inventoryMode: product.inventoryMode ?? "legacy",
+    warehouseInventory: (product.warehouseInventory ?? []).map(
+      (assignment) => ({
+        ...assignment,
+        initialQuantity: assignment.quantity,
+      })
+    ),
   };
 };
 
@@ -94,6 +109,9 @@ function ProductForm({
   mode,
   isSubmitting = false,
   categories = [],
+  warehouses = [],
+  isLoadingWarehouses = false,
+  warehouseError = false,
   onSubmit,
   onClose,
 }: ProductFormProps) {
@@ -161,6 +179,17 @@ function ProductForm({
         [name]: checked,
       }));
 
+      return;
+    }
+
+    if (name === "inventoryMode" && value === "warehouse") {
+      setForm((previous) => ({
+        ...previous,
+        inventoryMode: "warehouse",
+        legacyStock: previous.legacyStock ?? previous.stock ?? 0,
+        trackInventory: true,
+        allowBackorder: false,
+      }));
       return;
     }
 
@@ -304,6 +333,78 @@ function ProductForm({
       }
     }
 
+    if (form.inventoryMode === "warehouse") {
+      const assignments = form.warehouseInventory ?? [];
+      if (assignments.length === 0) {
+        setValidationError(
+          "Assign at least one warehouse before enabling warehouse inventory."
+        );
+        return;
+      }
+
+      const assignmentKeys = assignments.map((assignment) => {
+        const variantIdentity = assignment.variantId
+          ? `id:${assignment.variantId}`
+          : assignment.variantAttributes
+            ? `attributes:${JSON.stringify(
+                Object.entries(assignment.variantAttributes).sort(
+                  ([left], [right]) => left.localeCompare(right)
+                )
+              )}`
+            : "base";
+        return `${assignment.warehouseId}:${variantIdentity}`;
+      });
+      if (
+        assignments.some(
+          (assignment) =>
+            !assignment.warehouseId ||
+            !Number.isInteger(assignment.quantity) ||
+            assignment.quantity < 0
+        ) ||
+        new Set(assignmentKeys).size !== assignmentKeys.length
+      ) {
+        setValidationError(
+          "Each warehouse and variant must have a unique assignment with a whole-number quantity of zero or more."
+        );
+        return;
+      }
+
+      const variantAssignmentsAreValid = assignments.every(
+        (assignment) => {
+          if (!form.hasVariants) {
+            return !assignment.variantId && !assignment.variantAttributes;
+          }
+          return (form.variants ?? []).some((variant) => {
+            if (
+              assignment.variantId &&
+              variant._id === assignment.variantId
+            ) {
+              return true;
+            }
+            if (!assignment.variantAttributes) {
+              return false;
+            }
+            const candidateAttributes = Object.entries(
+              variant.attributes
+            ).sort(([left], [right]) => left.localeCompare(right));
+            const assignedAttributes = Object.entries(
+              assignment.variantAttributes
+            ).sort(([left], [right]) => left.localeCompare(right));
+            return (
+              JSON.stringify(candidateAttributes) ===
+              JSON.stringify(assignedAttributes)
+            );
+          });
+        }
+      );
+      if (!variantAssignmentsAreValid) {
+        setValidationError(
+          "Every warehouse assignment must reference an existing product variant."
+        );
+        return;
+      }
+    }
+
     onSubmit(
       form,
       selectedFiles,
@@ -340,12 +441,17 @@ function ProductForm({
 
       <ProductFormFields
         form={form}
+        warehouseModeLocked={product?.inventoryMode === "warehouse"}
         onChange={handleChange}
         categories={categories}
       />
 
       <ProductVariantsFields
         enabled={Boolean(form.hasVariants)}
+        inventoryMode={form.inventoryMode ?? "legacy"}
+        hasWarehouseAssignments={
+          (form.warehouseInventory ?? []).length > 0
+        }
         attributes={form.variantAttributes ?? []}
         variants={form.variants ?? []}
         basePrice={form.price ?? 0}
@@ -367,6 +473,19 @@ function ProductForm({
           setForm((previous) => ({
             ...previous,
             variants,
+          }))
+        }
+      />
+
+      <WarehouseInventoryFields
+        form={form}
+        warehouses={warehouses}
+        isLoadingWarehouses={isLoadingWarehouses}
+        warehouseError={warehouseError}
+        onChange={(warehouseInventory) =>
+          setForm((previous) => ({
+            ...previous,
+            warehouseInventory,
           }))
         }
       />

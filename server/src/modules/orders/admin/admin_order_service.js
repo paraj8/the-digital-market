@@ -1,6 +1,7 @@
 
 const Order = require("../order_model");
 const User = require("../../users/users_model");
+const orderService = require("../order_service");
 
 /*
 ====================================
@@ -177,6 +178,10 @@ const updateOrderStatus =
       );
     }
 
+    if (orderStatus === "cancelled") {
+      return orderService.cancelOrder(orderId);
+    }
+
     /*
     Find order
     */
@@ -190,6 +195,13 @@ const updateOrderStatus =
       throw new Error(
         "Order not found"
       );
+    }
+    if (order.orderStatus === "cancelled") {
+      const error = new Error(
+        "A cancelled order cannot be reopened."
+      );
+      error.statusCode = 409;
+      throw error;
     }
 
     /*

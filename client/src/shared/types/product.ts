@@ -17,7 +17,28 @@ export interface ProductVariant {
   price: number;
   salePrice: number;
   stock: number;
+  legacyStock?: number | null;
   isActive: boolean;
+}
+
+export interface ProductWarehouseAssignment {
+  warehouseId: string;
+  warehouse?: {
+    _id: string;
+    name: string;
+    code: string;
+    isActive: boolean;
+    addressLine1: string;
+    addressLine2?: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    country: string;
+  } | null;
+  variantId: string | null;
+  variantAttributes?: Record<string, string> | null;
+  quantity: number;
+  initialQuantity?: number;
 }
 
 export interface Product {
@@ -39,6 +60,9 @@ export interface Product {
   hasVariants?: boolean;
   variantAttributes?: ProductVariantAttribute[];
   variants?: ProductVariant[];
+  inventoryMode?: "legacy" | "warehouse";
+  legacyStock?: number | null;
+  warehouseInventory?: ProductWarehouseAssignment[];
 
   images: ProductImage[];
 

@@ -23,6 +23,7 @@ import {
   useDeleteProduct,
   useUpdateProduct,
 } from "../../hooks/useAdminProductMutations";
+import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 
 import type { Product } from "../../../shared/types/product";
 import type { AdminProduct } from "./components/productEditor/types";
@@ -88,6 +89,16 @@ const [viewProductId, setViewProductId] =
   data: viewedProduct,
   isLoading: isViewLoading,
 } = useAdminProduct(viewProductId);
+  const {
+    data: editingProduct,
+    isLoading: isEditingProductLoading,
+    isError: isEditingProductError,
+    error: editingProductError,
+  } = useAdminProduct(
+    isProductModalOpen && formMode === "edit"
+      ? selectedProduct?._id ?? null
+      : null
+  );
 
   /* ===================================== */
   /* CATEGORIES */
@@ -96,6 +107,12 @@ const [viewProductId, setViewProductId] =
   const {
     data: categories = [],
   } = useCategories();
+
+  const {
+    data: activeWarehouses = [],
+    isLoading: areWarehousesLoading,
+    isError: areWarehousesError,
+  } = useAllActiveAdminWarehouses();
 
   /* ===================================== */
   /* PRODUCT MUTATIONS */
@@ -651,8 +668,26 @@ const [viewProductId, setViewProductId] =
     <ProductFormModal
       isOpen={isProductModalOpen}
       mode={formMode}
-      product={selectedProduct}
+      product={
+        formMode === "edit"
+          ? editingProduct ?? null
+          : null
+      }
+      isLoadingProduct={isEditingProductLoading}
+      productLoadError={
+        isEditingProductError
+          ? isAxiosError<{ message?: string }>(editingProductError)
+            ? editingProductError.response?.data?.message ??
+              "Failed to load product details."
+            : editingProductError instanceof Error
+              ? editingProductError.message
+              : "Failed to load product details."
+          : undefined
+      }
       categories={categories}
+      warehouses={activeWarehouses}
+      isLoadingWarehouses={areWarehousesLoading}
+      warehouseError={areWarehousesError}
       isSubmitting={isSubmitting}
       onClose={handleCloseModal}
       onSubmit={handleFormSubmit}

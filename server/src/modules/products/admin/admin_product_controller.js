@@ -67,7 +67,8 @@ const createProduct = async (
     const product =
       await adminProductService.createProduct(
         req.body,
-        req.files
+        req.files,
+        req.user._id
       );
 
     res.status(201).json({
@@ -97,7 +98,8 @@ const updateProduct = async (
       await adminProductService.updateProduct(
         req.params.id,
         req.body,
-        req.files
+        req.files,
+        req.user._id
       );
 
     res.status(200).json({

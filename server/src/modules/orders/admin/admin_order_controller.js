@@ -120,7 +120,7 @@ const updateOrderStatus =
         data: order,
       });
     } catch (error) {
-      res.status(400).json({
+      res.status(error.statusCode || 400).json({
         success: false,
 
         message:

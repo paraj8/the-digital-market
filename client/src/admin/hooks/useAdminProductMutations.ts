@@ -39,6 +39,9 @@ export const useUpdateProduct = () => {
       queryClient.invalidateQueries({
         queryKey: ["products"],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-product"],
+      });
     },
   });
 };
