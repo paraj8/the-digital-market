@@ -76,6 +76,8 @@ const addressSchema =
     }
   );
 
+addressSchema.index({ user: 1, isDefault: -1, createdAt: -1 });
+
 module.exports = mongoose.model(
   "Address",
   addressSchema

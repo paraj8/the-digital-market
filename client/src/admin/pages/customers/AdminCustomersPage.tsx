@@ -1,472 +1,301 @@
+import { useEffect, useState } from "react";
+import { isAxiosError } from "axios";
+
 import {
-  FiSearch,
-  FiEye,
-  FiEdit2,
-  FiTrash2,
-  FiChevronDown,
-  FiUserCheck,
-} from "react-icons/fi";
+  useAdminCustomerStatistics,
+  useAdminCustomers,
+  useSetAdminCustomerBlocked,
+} from "../../hooks/useAdminCustomers";
+import type {
+  AdminCustomer,
+  AdminCustomerFilters,
+  AdminCustomerOrderFilter,
+  AdminCustomerSort,
+  AdminCustomerStatus,
+} from "../../api/adminCustomerApi";
 
-const customers = [
-  {
-    id: "USR-1001",
-    name: "Rahul Kumar",
-    email: "rahul@example.com",
-    phone: "+91 98765 43210",
-    orders: 12,
-    spent: "₹24,580",
-    status: "Active",
-    joined: "Jul 08, 2026",
-  },
-  {
-    id: "USR-1002",
-    name: "Priya Sharma",
-    email: "priya@example.com",
-    phone: "+91 91234 56789",
-    orders: 8,
-    spent: "₹16,420",
-    status: "Active",
-    joined: "Jul 12, 2026",
-  },
-  {
-    id: "USR-1003",
-    name: "Amit Singh",
-    email: "amit@example.com",
-    phone: "+91 99887 66554",
-    orders: 5,
-    spent: "₹9,850",
-    status: "Blocked",
-    joined: "Jul 15, 2026",
-  },
-  {
-    id: "USR-1004",
-    name: "Sneha Verma",
-    email: "sneha@example.com",
-    phone: "+91 97654 32109",
-    orders: 15,
-    spent: "₹31,250",
-    status: "Active",
-    joined: "Jul 18, 2026",
-  },
-  {
-    id: "USR-1005",
-    name: "Vikash Das",
-    email: "vikash@example.com",
-    phone: "+91 93456 78901",
-    orders: 2,
-    spent: "₹2,499",
-    status: "Inactive",
-    joined: "Jul 22, 2026",
-  },
-];
+import CustomerStats from "./components/CustomerStats";
+import CustomerFilters from "./components/CustomerFilters";
+import CustomerTable from "./components/CustomerTable";
+import CustomerDetailsDrawer from "./components/CustomerDetailsDrawer";
+import CustomerStatusConfirmDialog from "./components/CustomerStatusConfirmDialog";
+import OrderViewModal from "../orders/components/OrderViewModal";
 
-const statusStyles: Record<string, string> = {
-  Active:
-    "border-green-500/20 bg-green-500/10 text-green-400",
+const PAGE_LIMITS = [10, 20, 50, 100];
 
-  Blocked:
-    "border-red-500/20 bg-red-500/10 text-red-400",
+function readCurrentAdminId() {
+  try {
+    const user = JSON.parse(localStorage.getItem("user") ?? "null") as {
+      id?: string;
+      _id?: string;
+    } | null;
+    return user?.id ?? user?._id ?? null;
+  } catch {
+    return null;
+  }
+}
 
-  Inactive:
-    "border-gray-500/20 bg-gray-500/10 text-gray-400",
-};
+function getErrorMessage(error: unknown) {
+  if (isAxiosError<{ message?: string }>(error)) {
+    return error.response?.data?.message ?? "Unable to update customer status.";
+  }
+  return error instanceof Error
+    ? error.message
+    : "Unable to update customer status.";
+}
+
+function CustomerTableSkeleton() {
+  return (
+    <div
+      aria-label="Loading customers"
+      className="space-y-3 rounded-2xl border border-white/10 bg-slate-900/60 p-4"
+    >
+      {Array.from({ length: 6 }, (_, index) => (
+        <div
+          key={index}
+          className="h-16 animate-pulse rounded-xl bg-white/5"
+        />
+      ))}
+    </div>
+  );
+}
 
 function AdminCustomersPage() {
+  const [currentAdminId] = useState(readCurrentAdminId);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [status, setStatus] = useState<AdminCustomerStatus>("all");
+  const [orders, setOrders] = useState<AdminCustomerOrderFilter>("all");
+  const [registeredFrom, setRegisteredFrom] = useState("");
+  const [registeredTo, setRegisteredTo] = useState("");
+  const [sort, setSort] = useState<AdminCustomerSort>("newest");
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
+    null
+  );
+  const [customerToChange, setCustomerToChange] =
+    useState<AdminCustomer | null>(null);
+  const [statusChangeError, setStatusChangeError] = useState<string | null>(
+    null
+  );
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      300
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [search]);
+
+  const filters: AdminCustomerFilters = {
+    page,
+    limit,
+    search: debouncedSearch,
+    status,
+    orders,
+    registeredFrom,
+    registeredTo,
+    sort,
+  };
+  const customerQuery = useAdminCustomers(filters);
+  const statisticsQuery = useAdminCustomerStatistics();
+  const statusMutation = useSetAdminCustomerBlocked();
+  const customers = customerQuery.data?.data ?? [];
+  const pagination = customerQuery.data?.pagination ?? {
+    currentPage: page,
+    limit,
+    totalCustomers: 0,
+    totalPages: 0,
+  };
+  const firstItem =
+    pagination.totalCustomers === 0 ? 0 : (page - 1) * limit + 1;
+  const lastItem = Math.min(page * limit, pagination.totalCustomers);
+
+  const updateFilter = <T,>(
+    setter: (value: T) => void,
+    value: T
+  ) => {
+    setPage(1);
+    setter(value);
+  };
+
+  const requestStatusChange = (customer: AdminCustomer) => {
+    setStatusChangeError(null);
+    setCustomerToChange(customer);
+  };
+
+  const confirmStatusChange = async () => {
+    if (!customerToChange) {
+      return;
+    }
+
+    try {
+      await statusMutation.mutateAsync({
+        customerId: customerToChange._id,
+        isBlocked: !customerToChange.isBlocked,
+      });
+      setCustomerToChange(null);
+      setStatusChangeError(null);
+    } catch (error) {
+      setStatusChangeError(getErrorMessage(error));
+    }
+  };
+
   return (
     <div className="space-y-6">
-
-      {/* ===================================== */}
-      {/* HEADER */}
-      {/* ===================================== */}
-
-      <div>
-        <h1 className="text-2xl font-bold text-white">
-          Customers
-        </h1>
-
+      <header>
+        <h1 className="text-2xl font-bold text-white">Customers</h1>
         <p className="mt-1 text-sm text-gray-400">
-          Manage customers, accounts and activity.
+          Review customer accounts, activity and order history.
         </p>
-      </div>
+      </header>
 
-      {/* ===================================== */}
-      {/* STATS */}
-      {/* ===================================== */}
+      <CustomerStats
+        statistics={statisticsQuery.data?.data}
+        isLoading={statisticsQuery.isLoading}
+      />
+      {statisticsQuery.isError && (
+        <p role="alert" className="text-sm text-amber-300">
+          Customer statistics are temporarily unavailable.
+        </p>
+      )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <CustomerFilters
+        search={search}
+        status={status}
+        orders={orders}
+        registeredFrom={registeredFrom}
+        registeredTo={registeredTo}
+        sort={sort}
+        onSearchChange={(value) => updateFilter(setSearch, value)}
+        onStatusChange={(value) => updateFilter(setStatus, value)}
+        onOrdersChange={(value) => updateFilter(setOrders, value)}
+        onRegisteredFromChange={(value) =>
+          updateFilter(setRegisteredFrom, value)
+        }
+        onRegisteredToChange={(value) => updateFilter(setRegisteredTo, value)}
+        onSortChange={(value) => updateFilter(setSort, value)}
+      />
 
-        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-          <p className="text-sm text-gray-400">
-            Total Customers
+      {customerQuery.isLoading && <CustomerTableSkeleton />}
+
+      {!customerQuery.isLoading && customerQuery.isError && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-7 text-center"
+        >
+          <p className="text-sm text-rose-300">
+            Unable to load customers. Please try again.
           </p>
-
-          <p className="mt-2 text-2xl font-bold text-white">
-            1,284
-          </p>
-
-          <p className="mt-1 text-xs text-green-400">
-            +86 this month
-          </p>
+          <button
+            type="button"
+            onClick={() => void customerQuery.refetch()}
+            className="mt-3 rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-200 transition hover:bg-white/5"
+          >
+            Retry
+          </button>
         </div>
+      )}
 
-        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-          <p className="text-sm text-gray-400">
-            Active Customers
-          </p>
+      {!customerQuery.isLoading && !customerQuery.isError && (
+        <>
+          <CustomerTable
+            customers={customers}
+            currentAdminId={currentAdminId}
+            pendingCustomerId={
+              statusMutation.isPending
+                ? statusMutation.variables?.customerId ?? null
+                : null
+            }
+            onView={setSelectedCustomerId}
+            onChangeStatus={requestStatusChange}
+          />
 
-          <p className="mt-2 text-2xl font-bold text-green-400">
-            1,192
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-          <p className="text-sm text-gray-400">
-            New This Month
-          </p>
-
-          <p className="mt-2 text-2xl font-bold text-violet-400">
-            86
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-          <p className="text-sm text-gray-400">
-            Blocked
-          </p>
-
-          <p className="mt-2 text-2xl font-bold text-red-400">
-            12
-          </p>
-        </div>
-
-      </div>
-
-      {/* ===================================== */}
-      {/* SEARCH / FILTER */}
-      {/* ===================================== */}
-
-      <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-4">
-
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-
-          <div className="relative w-full lg:max-w-md">
-
-            <FiSearch
-              size={18}
-              className="
-                absolute
-                left-3
-                top-1/2
-                -translate-y-1/2
-                text-gray-500
-              "
-            />
-
-            <input
-              type="text"
-              placeholder="Search customers..."
-              className="
-                w-full
-                rounded-xl
-                border
-                border-white/10
-                bg-slate-800/70
-                py-2.5
-                pl-10
-                pr-4
-                text-sm
-                text-white
-                outline-none
-                placeholder:text-gray-500
-                focus:border-violet-500
-              "
-            />
-
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-
-            <button
-              type="button"
-              className="
-                inline-flex
-                items-center
-                gap-2
-                rounded-xl
-                border
-                border-white/10
-                bg-slate-800/70
-                px-4
-                py-2.5
-                text-sm
-                text-gray-300
-                transition
-                hover:bg-slate-800
-              "
-            >
-              All Status
-
-              <FiChevronDown size={15} />
-            </button>
-
-            <button
-              type="button"
-              className="
-                inline-flex
-                items-center
-                gap-2
-                rounded-xl
-                border
-                border-white/10
-                bg-slate-800/70
-                px-4
-                py-2.5
-                text-sm
-                text-gray-300
-                transition
-                hover:bg-slate-800
-              "
-            >
-              <FiUserCheck size={16} />
-
-              Verified
-
-              <FiChevronDown size={15} />
-            </button>
-
-          </div>
-
-        </div>
-
-      </div>
-
-      {/* ===================================== */}
-      {/* CUSTOMER TABLE */}
-      {/* ===================================== */}
-
-      <div className="overflow-hidden rounded-2xl border border-white/10 bg-slate-900/60">
-
-        <div className="overflow-x-auto">
-
-          <table className="w-full min-w-[1100px]">
-
-            <thead className="border-b border-white/10 bg-slate-800/40">
-
-              <tr className="text-left text-xs uppercase tracking-wider text-gray-500">
-
-                <th className="px-6 py-4">
-                  Customer
-                </th>
-
-                <th className="px-6 py-4">
-                  Phone
-                </th>
-
-                <th className="px-6 py-4">
-                  Orders
-                </th>
-
-                <th className="px-6 py-4">
-                  Total Spent
-                </th>
-
-                <th className="px-6 py-4">
-                  Status
-                </th>
-
-                <th className="px-6 py-4">
-                  Joined
-                </th>
-
-                <th className="px-6 py-4 text-right">
-                  Actions
-                </th>
-
-              </tr>
-
-            </thead>
-
-            <tbody className="divide-y divide-white/5">
-
-              {customers.map((customer) => (
-
-                <tr
-                  key={customer.id}
-                  className="
-                    transition
-                    hover:bg-white/[0.02]
-                  "
+          <section className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-slate-900/60 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p className="text-sm text-gray-400">
+              Showing{" "}
+              <span className="font-medium text-gray-200">
+                {firstItem}–{lastItem}
+              </span>{" "}
+              of{" "}
+              <span className="font-medium text-gray-200">
+                {pagination.totalCustomers}
+              </span>{" "}
+              customers
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-sm text-gray-500">
+                Rows
+                <select
+                  value={limit}
+                  onChange={(event) => {
+                    setPage(1);
+                    setLimit(Number(event.target.value));
+                  }}
+                  className="rounded-lg border border-white/10 bg-slate-800 px-2.5 py-2 text-sm text-gray-200 outline-none focus:border-violet-500"
                 >
+                  {PAGE_LIMITS.map((pageLimit) => (
+                    <option key={pageLimit} value={pageLimit}>
+                      {pageLimit}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="text-sm text-gray-500">
+                Page {pagination.totalPages === 0 ? 0 : page} of{" "}
+                {pagination.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((current) => current - 1)}
+                className="rounded-lg border border-white/10 px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={
+                  pagination.totalPages === 0 ||
+                  page >= pagination.totalPages
+                }
+                onClick={() => setPage((current) => current + 1)}
+                className="rounded-lg border border-white/10 px-3 py-2 text-sm text-gray-300 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </section>
+        </>
+      )}
 
-                  {/* Customer */}
+      <CustomerDetailsDrawer
+        customerId={selectedCustomerId}
+        currentAdminId={currentAdminId}
+        pendingStatusChange={statusMutation.isPending}
+        onClose={() => setSelectedCustomerId(null)}
+        onChangeStatus={requestStatusChange}
+        onViewOrder={setSelectedOrderId}
+      />
 
-                  <td className="px-6 py-4">
+      <CustomerStatusConfirmDialog
+        customer={customerToChange}
+        isPending={statusMutation.isPending}
+        error={statusChangeError}
+        onCancel={() => {
+          setCustomerToChange(null);
+          setStatusChangeError(null);
+        }}
+        onConfirm={() => void confirmStatusChange()}
+      />
 
-                    <div className="flex items-center gap-4">
-
-                      <div
-                        className="
-                          flex
-                          h-11
-                          w-11
-                          shrink-0
-                          items-center
-                          justify-center
-                          rounded-full
-                          bg-violet-500/10
-                          text-sm
-                          font-semibold
-                          text-violet-400
-                        "
-                      >
-                        {customer.name.charAt(0)}
-                      </div>
-
-                      <div>
-
-                        <p className="font-medium text-white">
-                          {customer.name}
-                        </p>
-
-                        <p className="mt-1 text-xs text-gray-500">
-                          {customer.email}
-                        </p>
-
-                      </div>
-
-                    </div>
-
-                  </td>
-
-                  {/* Phone */}
-
-                  <td className="px-6 py-4 text-sm text-gray-400">
-                    {customer.phone}
-                  </td>
-
-                  {/* Orders */}
-
-                  <td className="px-6 py-4">
-
-                    <span className="font-medium text-white">
-                      {customer.orders}
-                    </span>
-
-                    <span className="ml-1 text-sm text-gray-500">
-                      orders
-                    </span>
-
-                  </td>
-
-                  {/* Spent */}
-
-                  <td className="px-6 py-4 font-medium text-white">
-                    {customer.spent}
-                  </td>
-
-                  {/* Status */}
-
-                  <td className="px-6 py-4">
-
-                    <span
-                      className={`
-                        inline-flex
-                        rounded-full
-                        border
-                        px-3
-                        py-1
-                        text-xs
-                        font-medium
-                        ${statusStyles[customer.status]}
-                      `}
-                    >
-                      {customer.status}
-                    </span>
-
-                  </td>
-
-                  {/* Joined */}
-
-                  <td className="px-6 py-4 text-sm text-gray-400">
-                    {customer.joined}
-                  </td>
-
-                  {/* Actions */}
-
-                  <td className="px-6 py-4">
-
-                    <div className="flex justify-end gap-2">
-
-                      <button
-                        type="button"
-                        title="View customer"
-                        className="
-                          rounded-lg
-                          border
-                          border-white/10
-                          p-2
-                          text-gray-400
-                          transition
-                          hover:border-violet-500/30
-                          hover:bg-violet-500/10
-                          hover:text-violet-400
-                        "
-                      >
-                        <FiEye size={16} />
-                      </button>
-
-                      <button
-                        type="button"
-                        title="Edit customer"
-                        className="
-                          rounded-lg
-                          border
-                          border-white/10
-                          p-2
-                          text-gray-400
-                          transition
-                          hover:border-blue-500/30
-                          hover:bg-blue-500/10
-                          hover:text-blue-400
-                        "
-                      >
-                        <FiEdit2 size={16} />
-                      </button>
-
-                      <button
-                        type="button"
-                        title="Delete customer"
-                        className="
-                          rounded-lg
-                          border
-                          border-white/10
-                          p-2
-                          text-gray-400
-                          transition
-                          hover:border-red-500/30
-                          hover:bg-red-500/10
-                          hover:text-red-400
-                        "
-                      >
-                        <FiTrash2 size={16} />
-                      </button>
-
-                    </div>
-
-                  </td>
-
-                </tr>
-
-              ))}
-
-            </tbody>
-
-          </table>
-
-        </div>
-
-      </div>
-
+      <OrderViewModal
+        isOpen={Boolean(selectedOrderId)}
+        orderId={selectedOrderId}
+        onClose={() => setSelectedOrderId(null)}
+      />
     </div>
   );
 }

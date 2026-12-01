@@ -108,6 +108,12 @@ const loginUser = async ({
     throw new Error("Invalid credentials");
   }
 
+  if (user.isBlocked) {
+    const error = new Error("Your account has been blocked");
+    error.statusCode = 403;
+    throw error;
+  }
+
   if (!user.isVerified) {
     throw new Error(
       "Please verify your account first"

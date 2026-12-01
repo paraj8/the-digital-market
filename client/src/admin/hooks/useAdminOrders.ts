@@ -12,7 +12,7 @@ import {
   type AdminOrderStatus,
 } from "../api/adminOrderApi";
 
-export function useAdminOrders() {
+export function useAdminOrders(initialSearch = "") {
   const queryClient = useQueryClient();
 
   // =====================================
@@ -26,7 +26,7 @@ export function useAdminOrders() {
   const [status, setStatus] =
     useState<AdminOrderStatus | "all">("all");
 
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
 
   // =====================================
   // GET ORDERS

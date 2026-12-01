@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { useAdminOrders } from "../../../admin/hooks/useAdminOrders";
 
@@ -8,6 +9,7 @@ import OrdersTable from "./components/OrdersTable";
 import OrderViewModal from "./components/OrderViewModal";
 
 function AdminOrdersPage() {
+  const [searchParams] = useSearchParams();
   const {
     orders,
     pagination,
@@ -29,7 +31,7 @@ function AdminOrdersPage() {
 
     updateStatus,
     updating,
-  } = useAdminOrders();
+  } = useAdminOrders(searchParams.get("search") ?? "");
 
   // =====================================
   // ORDER VIEW MODAL

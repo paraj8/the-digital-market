@@ -11,6 +11,9 @@ const adminProductRoutes = require(
 const adminOrderRoutes = require(
   "../modules/orders/admin/admin_order_routes"
 );
+const adminCustomerRoutes = require(
+  "../modules/users/admin/admin_customer_routes"
+);
 
 
 // User Routes
@@ -48,4 +51,5 @@ router.use("/reviews", reviewsRoutes);
 // Admin Routes
 router.use("/admin/products", adminProductRoutes);
 router.use("/admin/orders", adminOrderRoutes);
+router.use("/admin/customers", adminCustomerRoutes);
 module.exports = router;

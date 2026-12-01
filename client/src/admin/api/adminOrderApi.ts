@@ -16,7 +16,7 @@ export interface AdminOrder {
     _id: string;
     fullName: string;
     email: string;
-  };
+  } | null;
 
   items: {
     product: string;
