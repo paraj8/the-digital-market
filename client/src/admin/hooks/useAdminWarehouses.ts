@@ -48,6 +48,7 @@ export function useCreateAdminWarehouse() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: WAREHOUSE_KEY });
       queryClient.invalidateQueries({ queryKey: ACTIVE_WAREHOUSE_KEY });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 }
@@ -65,6 +66,7 @@ export function useUpdateAdminWarehouse() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: WAREHOUSE_KEY });
       queryClient.invalidateQueries({ queryKey: ACTIVE_WAREHOUSE_KEY });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["admin-inventory"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["admin-product"] });

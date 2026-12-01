@@ -38,6 +38,7 @@ export function useAdjustAdminInventory() {
       queryClient.invalidateQueries({ queryKey: ADJUSTMENT_KEY });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["admin-product"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 }

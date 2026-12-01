@@ -1,31 +1,28 @@
 import type { IconType } from "react-icons";
+import { Link } from "react-router-dom";
 
 interface StatCardProps {
   title: string;
   value: string | number;
-
   icon: IconType;
-
   color?: string;
-
   change?: string;
-
   positive?: boolean;
+  description?: string;
+  href?: string;
 }
 
 function StatCard({
   title,
   value,
-
   icon: Icon,
-
   color = "text-violet-400",
-
   change,
-
   positive = true,
+  description,
+  href,
 }: StatCardProps) {
-  return (
+  const content = (
     <div
       className="
         rounded-2xl
@@ -67,6 +64,12 @@ function StatCard({
             {value}
           </h2>
 
+          {description && (
+            <p className="mt-2 text-xs leading-5 text-gray-400">
+              {description}
+            </p>
+          )}
+
           {change && (
             <p
               className={`
@@ -107,6 +110,14 @@ function StatCard({
         </div>
       </div>
     </div>
+  );
+
+  return href ? (
+    <Link to={href} className="block rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">
+      {content}
+    </Link>
+  ) : (
+    content
   );
 }
 

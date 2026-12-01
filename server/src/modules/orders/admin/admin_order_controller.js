@@ -18,6 +18,7 @@ const getAllOrders = async (
       page,
       limit,
       status,
+      paymentStatus,
       search,
     } = req.query;
 
@@ -26,6 +27,7 @@ const getAllOrders = async (
         page,
         limit,
         status,
+        paymentStatus,
         search,
       });
 

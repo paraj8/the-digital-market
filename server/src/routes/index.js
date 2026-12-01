@@ -23,6 +23,9 @@ const inventoryRoutes = require(
 const adminAnalyticsRoutes = require(
   "../modules/analytics/admin_analytics_routes"
 );
+const adminDashboardRoutes = require(
+  "../modules/dashboard/dashboard_routes"
+);
 
 
 // User Routes
@@ -64,4 +67,5 @@ router.use("/admin/customers", adminCustomerRoutes);
 router.use("/admin/warehouses", warehouseRoutes);
 router.use("/admin/inventory", inventoryRoutes);
 router.use("/admin/analytics", adminAnalyticsRoutes);
+router.use("/admin/dashboard", adminDashboardRoutes);
 module.exports = router;

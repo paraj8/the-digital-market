@@ -211,9 +211,14 @@ function AdminInventoryPage() {
   const selectedWarehouseId = searchParams.get("warehouseId") ?? "";
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const requestedStatus = searchParams.get("status");
   const [status, setStatus] = useState<
     "all" | "low-stock" | "out-of-stock"
-  >("all");
+  >(
+    requestedStatus === "low-stock" || requestedStatus === "out-of-stock"
+      ? requestedStatus
+      : "all"
+  );
   const [page, setPage] = useState(1);
   const [adjustmentsPage, setAdjustmentsPage] = useState(1);
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);

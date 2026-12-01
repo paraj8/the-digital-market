@@ -310,6 +310,8 @@ const orderSchema =
 
 orderSchema.index({ user: 1, createdAt: -1, _id: -1 });
 orderSchema.index({ createdAt: -1, paymentStatus: 1 });
+orderSchema.index({ orderStatus: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ paymentStatus: 1, createdAt: -1, _id: -1 });
 orderSchema.index({ "items.product": 1, paymentStatus: 1, createdAt: -1 });
 orderSchema.index({ paymentStatus: 1, user: 1 });
 

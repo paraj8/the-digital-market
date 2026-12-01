@@ -8,11 +8,16 @@ import {
 
 import {
   getAllOrders,
+  type AdminPaymentStatus,
   updateOrderStatus,
   type AdminOrderStatus,
 } from "../api/adminOrderApi";
 
-export function useAdminOrders(initialSearch = "") {
+export function useAdminOrders(
+  initialSearch = "",
+  initialStatus: AdminOrderStatus | "all" = "all",
+  initialPaymentStatus: AdminPaymentStatus | "all" = "all"
+) {
   const queryClient = useQueryClient();
 
   // =====================================
@@ -24,9 +29,11 @@ export function useAdminOrders(initialSearch = "") {
   const [limit, setLimit] = useState(20);
 
   const [status, setStatus] =
-    useState<AdminOrderStatus | "all">("all");
+    useState<AdminOrderStatus | "all">(initialStatus);
 
   const [search, setSearch] = useState(initialSearch);
+  const [paymentStatus, setPaymentStatus] =
+    useState<AdminPaymentStatus | "all">(initialPaymentStatus);
 
   // =====================================
   // GET ORDERS
@@ -38,6 +45,7 @@ export function useAdminOrders(initialSearch = "") {
       page,
       limit,
       status,
+      paymentStatus,
       search,
     ],
 
@@ -46,6 +54,7 @@ export function useAdminOrders(initialSearch = "") {
         page,
         limit,
         status,
+        paymentStatus,
         search,
       }),
   });
@@ -70,6 +79,9 @@ export function useAdminOrders(initialSearch = "") {
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ["admin-orders"],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard"],
       });
     },
   });
@@ -104,6 +116,9 @@ export function useAdminOrders(initialSearch = "") {
     // Filters
     status,
     setStatus,
+
+    paymentStatus,
+    setPaymentStatus,
 
     search,
     setSearch,

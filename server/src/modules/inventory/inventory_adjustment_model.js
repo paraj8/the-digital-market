@@ -83,6 +83,7 @@ const inventoryAdjustmentSchema = new mongoose.Schema(
 inventoryAdjustmentSchema.index({ product: 1, createdAt: -1 });
 inventoryAdjustmentSchema.index({ warehouse: 1, createdAt: -1 });
 inventoryAdjustmentSchema.index({ order: 1, adjustmentType: 1 });
+inventoryAdjustmentSchema.index({ createdAt: -1, _id: -1 });
 
 module.exports = mongoose.model(
   "InventoryAdjustment",

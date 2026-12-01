@@ -932,6 +932,152 @@ const listInventory = async ({
   };
 };
 
+const buildDashboardAlertPipeline = (status, limit) => {
+  const stockItems = {
+    $cond: [
+      { $eq: ["$hasVariants", true] },
+      {
+        $map: {
+          input: { $ifNull: ["$variants", []] },
+          as: "variant",
+          in: {
+            variantId: "$$variant._id",
+            sku: "$$variant.sku",
+            attributes: "$$variant.attributes",
+            quantity: { $ifNull: ["$$variant.stock", 0] },
+          },
+        },
+      },
+      [
+        {
+          variantId: null,
+          sku: "$sku",
+          attributes: {},
+          quantity: { $ifNull: ["$stock", 0] },
+        },
+      ],
+    ],
+  };
+  const thresholdMatch =
+    status === "low-stock"
+      ? {
+          $expr: {
+            $and: [
+              { $gt: ["$stockItem.quantity", 0] },
+              {
+                $lte: [
+                  "$stockItem.quantity",
+                  { $ifNull: ["$lowStockThreshold", 5] },
+                ],
+              },
+            ],
+          },
+        }
+      : { "stockItem.quantity": 0 };
+
+  return [
+    { $match: { isActive: true, trackInventory: { $ne: false } } },
+    {
+      $project: {
+        _id: 1,
+        title: 1,
+        sku: 1,
+        inventoryMode: 1,
+        lowStockThreshold: 1,
+        stockItems,
+      },
+    },
+    { $unwind: "$stockItems" },
+    { $addFields: { stockItem: "$stockItems" } },
+    { $match: thresholdMatch },
+    {
+      $facet: {
+        count: [{ $count: "total" }],
+        items: [
+          { $sort: { "stockItem.quantity": 1, title: 1, _id: 1 } },
+          { $limit: limit },
+          {
+            $lookup: {
+              from: Inventory.collection.name,
+              let: { productId: "$_id", variantId: "$stockItem.variantId" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ["$product", "$$productId"] },
+                        { $eq: ["$variantId", "$$variantId"] },
+                        { $eq: ["$isActive", true] },
+                      ],
+                    },
+                  },
+                },
+                {
+                  $lookup: {
+                    from: Warehouse.collection.name,
+                    localField: "warehouse",
+                    foreignField: "_id",
+                    as: "warehouseRecord",
+                  },
+                },
+                { $unwind: "$warehouseRecord" },
+                { $match: { "warehouseRecord.isActive": true } },
+                {
+                  $project: {
+                    _id: 0,
+                    quantity: 1,
+                    name: "$warehouseRecord.name",
+                    code: "$warehouseRecord.code",
+                  },
+                },
+              ],
+              as: "warehouses",
+            },
+          },
+          {
+            $project: {
+              _id: 0,
+              productId: "$_id",
+              title: 1,
+              sku: "$stockItem.sku",
+              variantId: "$stockItem.variantId",
+              attributes: "$stockItem.attributes",
+              quantity: "$stockItem.quantity",
+              threshold: { $ifNull: ["$lowStockThreshold", 5] },
+              warehouses: 1,
+              inventoryMode: { $ifNull: ["$inventoryMode", "legacy"] },
+            },
+          },
+        ],
+      },
+    },
+  ];
+};
+
+const getDashboardInventoryAlerts = async (limit = 6) => {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+    throw createInventoryError("Invalid inventory alert limit.");
+  }
+  const [lowStockResult = {}, outOfStockResult = {}] = await Promise.all([
+    Product.aggregate(buildDashboardAlertPipeline("low-stock", limit))
+      .allowDiskUse(true)
+      .exec(),
+    Product.aggregate(buildDashboardAlertPipeline("out-of-stock", limit))
+      .allowDiskUse(true)
+      .exec(),
+  ]);
+  const [lowStock = {}, outOfStock = {}] = [
+    lowStockResult,
+    outOfStockResult,
+  ];
+  return {
+    lowStock: lowStock.items || [],
+    outOfStock: outOfStock.items || [],
+    lowStockCount: lowStock.count?.[0]?.total || 0,
+    outOfStockCount: outOfStock.count?.[0]?.total || 0,
+  };
+};
+
 const listAdjustments = async ({
   productId,
   warehouseId,
@@ -994,5 +1140,7 @@ module.exports = {
   refreshProductStockSummary,
   refreshWarehouseProductSummaries,
   listInventory,
+  buildDashboardAlertPipeline,
+  getDashboardInventoryAlerts,
   listAdjustments,
 };

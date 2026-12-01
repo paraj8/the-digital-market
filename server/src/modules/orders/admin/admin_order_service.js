@@ -3,6 +3,29 @@ const Order = require("../order_model");
 const User = require("../../users/users_model");
 const orderService = require("../order_service");
 
+const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+
+const buildAdminOrderFilter = ({ status, paymentStatus } = {}) => {
+  if (status && !ORDER_STATUSES.includes(status)) {
+    throw new Error("Invalid order status filter");
+  }
+  if (paymentStatus && !PAYMENT_STATUSES.includes(paymentStatus)) {
+    throw new Error("Invalid payment status filter");
+  }
+  return {
+    ...(status ? { orderStatus: status } : {}),
+    ...(paymentStatus ? { paymentStatus } : {}),
+  };
+};
+
 /*
 ====================================
 GET ALL ORDERS - ADMIN
@@ -13,6 +36,7 @@ const getAllOrders = async ({
   page = 1,
   limit = 20,
   status,
+  paymentStatus,
   search,
 }) => {
   const currentPage = Math.max(
@@ -32,17 +56,7 @@ const getAllOrders = async ({
     (currentPage - 1) *
     perPage;
 
-  const filter = {};
-
-  /*
-  ====================================
-  STATUS FILTER
-  ====================================
-  */
-
-  if (status) {
-    filter.orderStatus = status;
-  }
+  const filter = buildAdminOrderFilter({ status, paymentStatus });
 
   /*
   ====================================
@@ -259,6 +273,7 @@ const getOrderById = async (
 };
 
 module.exports = {
+  buildAdminOrderFilter,
   getAllOrders,
   updateOrderStatus,
   getOrderById,

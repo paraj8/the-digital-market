@@ -11,6 +11,21 @@ const { getPreviousRange } = require("./admin_analytics_validation");
 const DAY_MS = 86400000;
 const CUSTOMER_MATCH = { role: "customer", deletedAt: null };
 
+const buildNetMerchandiseExpression = (
+  subtotalExpression,
+  discountExpression
+) => ({
+  $max: [
+    0,
+    {
+      $subtract: [
+        subtotalExpression,
+        discountExpression,
+      ],
+    },
+  ],
+});
+
 const compactObject = (value) =>
   Object.fromEntries(
     Object.entries(value).filter(([, entry]) => entry !== undefined)
@@ -204,12 +219,10 @@ const buildScopedOrderPipeline = (
 
   pipeline.push({
     $addFields: {
-      matchedNet: {
-        $max: [
-          0,
-          { $subtract: ["$matchedSubtotal", "$matchedDiscount"] },
-        ],
-      },
+      matchedNet: buildNetMerchandiseExpression(
+        "$matchedSubtotal",
+        "$matchedDiscount"
+      ),
     },
   });
   return pipeline;
@@ -1883,25 +1896,33 @@ const getInventoryAdjustments = async (filters) => {
   return InventoryAdjustment.aggregate(pipeline).exec();
 };
 
-const getInventoryAnalytics = async (filters) => {
-  const [summary, stockByWarehouse, activeWarehouseCount, adjustments] =
-    await Promise.all([
-      filters.warehouseId
-        ? getWarehouseProductStockSummary(filters)
-        : getProductStockSummary(filters),
-      getWarehouseStockRows(filters),
-      filters.warehouseId
-        ? Warehouse.countDocuments({
-            _id: filters.warehouseId,
-            isActive: true,
-          })
-        : Warehouse.countDocuments({ isActive: true }),
-      getInventoryAdjustments(filters),
-    ]);
+const getInventorySummary = async (filters) => {
+  const [summary, stockByWarehouse, activeWarehouseCount] = await Promise.all([
+    filters.warehouseId
+      ? getWarehouseProductStockSummary(filters)
+      : getProductStockSummary(filters),
+    getWarehouseStockRows(filters),
+    filters.warehouseId
+      ? Warehouse.countDocuments({
+          _id: filters.warehouseId,
+          isActive: true,
+        })
+      : Warehouse.countDocuments({ isActive: true }),
+  ]);
   return {
     ...summary,
     activeWarehouseCount,
     stockByWarehouse,
+  };
+};
+
+const getInventoryAnalytics = async (filters) => {
+  const [summary, adjustments] = await Promise.all([
+    getInventorySummary(filters),
+    getInventoryAdjustments(filters),
+  ]);
+  return {
+    ...summary,
     adjustments,
   };
 };
@@ -2654,6 +2675,7 @@ const getReportColumns = (report) =>
   getExportDefinition(report)?.columns || [];
 
 module.exports = {
+  buildNetMerchandiseExpression,
   buildBuckets,
   buildCountBuckets,
   buildCategoryRowsPipeline,
@@ -2666,6 +2688,7 @@ module.exports = {
   getDashboard,
   getExportRows,
   getInventoryAnalytics,
+  getInventorySummary,
   getOrdersReport,
   getProductReport,
   getReportColumns,

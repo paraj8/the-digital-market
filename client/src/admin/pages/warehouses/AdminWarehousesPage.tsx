@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import {
   FiEdit2,
@@ -247,12 +247,16 @@ function WarehouseCard({
 
 function AdminWarehousesPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const createRequested = searchParams.get("create") === "true";
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<AdminWarehouse | null>(null);
-  const [isCreating, setIsCreating] = useState(false);
+  const [isCreatingState, setIsCreatingState] = useState(false);
+  const isCreating = isCreatingState || createRequested;
+  const setIsCreating = setIsCreatingState;
   const [pageError, setPageError] = useState("");
   const query = useAdminWarehouses({
     search: debouncedSearch,
@@ -283,6 +287,14 @@ function AdminWarehousesPage() {
     }
     setEditing(null);
     setIsCreating(false);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("create");
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   const toggleWarehouse = async (warehouse: AdminWarehouse) => {
@@ -453,6 +465,14 @@ function AdminWarehousesPage() {
           onClose={() => {
             setIsCreating(false);
             setEditing(null);
+            setSearchParams(
+              (current) => {
+                const next = new URLSearchParams(current);
+                next.delete("create");
+                return next;
+              },
+              { replace: true }
+            );
           }}
           onSubmit={saveWarehouse}
         />

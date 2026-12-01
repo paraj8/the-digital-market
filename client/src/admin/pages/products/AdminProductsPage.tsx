@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { FiPlus, FiShuffle } from "react-icons/fi";
 import { isAxiosError } from "axios";
 import { toast } from "react-toastify";
@@ -29,6 +30,8 @@ import type { Product } from "../../../shared/types/product";
 import type { AdminProduct } from "./components/productEditor/types";
 
 function AdminProductsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const createRequested = searchParams.get("create") === "true";
   const [isArrangementMode, setIsArrangementMode] =
     useState(false);
 
@@ -42,8 +45,9 @@ function AdminProductsPage() {
 const [viewProductId, setViewProductId] =
   useState<string | null>(null);
 
-  const [isProductModalOpen, setIsProductModalOpen] =
+  const [isProductModalOpenState, setIsProductModalOpenState] =
     useState(false);
+  const setIsProductModalOpen = setIsProductModalOpenState;
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] =
     useState(false);
@@ -51,8 +55,10 @@ const [viewProductId, setViewProductId] =
   const [selectedProduct, setSelectedProduct] =
     useState<Product | null>(null);
 
-  const [formMode, setFormMode] =
+  const [formModeState, setFormMode] =
     useState<"create" | "edit">("create");
+  const isProductModalOpen = isProductModalOpenState || createRequested;
+  const formMode = createRequested ? "create" : formModeState;
 
   /* ===================================== */
   /* FILTER STATE */
@@ -288,6 +294,14 @@ const [viewProductId, setViewProductId] =
 
     setIsProductModalOpen(false);
     setSelectedProduct(null);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("create");
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   /* ===================================== */
@@ -427,6 +441,14 @@ const [viewProductId, setViewProductId] =
 
       setIsProductModalOpen(false);
       setSelectedProduct(null);
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete("create");
+          return next;
+        },
+        { replace: true }
+      );
     } catch (error: unknown) {
       const message = isAxiosError<{ message?: string }>(error)
         ? error.response?.data?.message ||

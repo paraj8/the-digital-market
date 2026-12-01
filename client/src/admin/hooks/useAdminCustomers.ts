@@ -63,6 +63,7 @@ export function useSetAdminCustomerBlocked() {
       queryClient.invalidateQueries({
         queryKey: [...CUSTOMER_DETAILS_KEY, variables.customerId],
       });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 }
