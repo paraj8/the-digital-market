@@ -99,4 +99,6 @@ userSchema.index(
   }
 );
 
+userSchema.index({ role: 1, deletedAt: 1, createdAt: -1, _id: -1 });
+
 module.exports = mongoose.model("User", userSchema);

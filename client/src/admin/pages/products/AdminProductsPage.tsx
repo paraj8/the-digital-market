@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { FiPlus } from "react-icons/fi";
+import { useSearchParams } from "react-router-dom";
+import { FiPlus, FiShuffle } from "react-icons/fi";
 import { isAxiosError } from "axios";
 import { toast } from "react-toastify";
 import AdminProductsMobile from "./AdminProductsMobile";
@@ -12,6 +13,7 @@ import ProductDeleteModal from "./components/deleteProduct/ProductDeleteModal";
 import ProductStats from "./components/ProductStats";
 import ProductFilters from "./components/ProductFilters";
 import ProductsTable from "./components/ProductsTable";
+import ProductArrangementPanel from "./components/ProductArrangementPanel";
 
 import { useProducts } from "../../../user/features/products/hooks/useProducts";
 import { useCategories } from "../../../user/features/categories/hooks/useCategories";
@@ -22,11 +24,17 @@ import {
   useDeleteProduct,
   useUpdateProduct,
 } from "../../hooks/useAdminProductMutations";
+import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 
 import type { Product } from "../../../shared/types/product";
 import type { AdminProduct } from "./components/productEditor/types";
 
 function AdminProductsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const createRequested = searchParams.get("create") === "true";
+  const [isArrangementMode, setIsArrangementMode] =
+    useState(false);
+
   /* ===================================== */
   /* MODAL STATE */
   /* ===================================== */
@@ -37,8 +45,9 @@ function AdminProductsPage() {
 const [viewProductId, setViewProductId] =
   useState<string | null>(null);
 
-  const [isProductModalOpen, setIsProductModalOpen] =
+  const [isProductModalOpenState, setIsProductModalOpenState] =
     useState(false);
+  const setIsProductModalOpen = setIsProductModalOpenState;
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] =
     useState(false);
@@ -46,8 +55,10 @@ const [viewProductId, setViewProductId] =
   const [selectedProduct, setSelectedProduct] =
     useState<Product | null>(null);
 
-  const [formMode, setFormMode] =
+  const [formModeState, setFormMode] =
     useState<"create" | "edit">("create");
+  const isProductModalOpen = isProductModalOpenState || createRequested;
+  const formMode = createRequested ? "create" : formModeState;
 
   /* ===================================== */
   /* FILTER STATE */
@@ -84,6 +95,16 @@ const [viewProductId, setViewProductId] =
   data: viewedProduct,
   isLoading: isViewLoading,
 } = useAdminProduct(viewProductId);
+  const {
+    data: editingProduct,
+    isLoading: isEditingProductLoading,
+    isError: isEditingProductError,
+    error: editingProductError,
+  } = useAdminProduct(
+    isProductModalOpen && formMode === "edit"
+      ? selectedProduct?._id ?? null
+      : null
+  );
 
   /* ===================================== */
   /* CATEGORIES */
@@ -92,6 +113,12 @@ const [viewProductId, setViewProductId] =
   const {
     data: categories = [],
   } = useCategories();
+
+  const {
+    data: activeWarehouses = [],
+    isLoading: areWarehousesLoading,
+    isError: areWarehousesError,
+  } = useAllActiveAdminWarehouses();
 
   /* ===================================== */
   /* PRODUCT MUTATIONS */
@@ -267,6 +294,14 @@ const [viewProductId, setViewProductId] =
 
     setIsProductModalOpen(false);
     setSelectedProduct(null);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("create");
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   /* ===================================== */
@@ -406,6 +441,14 @@ const [viewProductId, setViewProductId] =
 
       setIsProductModalOpen(false);
       setSelectedProduct(null);
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete("create");
+          return next;
+        },
+        { replace: true }
+      );
     } catch (error: unknown) {
       const message = isAxiosError<{ message?: string }>(error)
         ? error.response?.data?.message ||
@@ -434,6 +477,15 @@ const [viewProductId, setViewProductId] =
   const isSubmitting =
     createProductMutation.isPending ||
     updateProductMutation.isPending;
+
+  if (isArrangementMode) {
+    return (
+      <ProductArrangementPanel
+        categories={categories}
+        onCancel={() => setIsArrangementMode(false)}
+      />
+    );
+  }
 
   /* ===================================== */
   /* RENDER */
@@ -470,28 +522,54 @@ const [viewProductId, setViewProductId] =
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleAddProduct}
-          className="
-            inline-flex
-            items-center
-            justify-center
-            gap-2
-            rounded-xl
-            bg-violet-600
-            px-5
-            py-3
-            text-sm
-            font-semibold
-            text-white
-            transition
-            hover:bg-violet-500
-          "
-        >
-          <FiPlus size={18} />
-          Add Product
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => setIsArrangementMode(true)}
+            className="
+              inline-flex
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              border border-white/10
+              bg-slate-800/70
+              px-5
+              py-3
+              text-sm
+              font-semibold
+              text-gray-200
+              transition
+              hover:border-violet-500/40
+              hover:bg-slate-800
+            "
+          >
+            <FiShuffle size={17} />
+            Arrange Products
+          </button>
+          <button
+            type="button"
+            onClick={handleAddProduct}
+            className="
+              inline-flex
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              bg-violet-600
+              px-5
+              py-3
+              text-sm
+              font-semibold
+              text-white
+              transition
+              hover:bg-violet-500
+            "
+          >
+            <FiPlus size={18} />
+            Add Product
+          </button>
+        </div>
       </div>
 
       {/* STATS */}
@@ -588,6 +666,7 @@ const [viewProductId, setViewProductId] =
           onCategoryChange={setCategoryFilter}
           onStatusChange={setStatusFilter}
           onClear={handleClearFilters}
+          onArrange={() => setIsArrangementMode(true)}
           onAdd={handleAddProduct}
           onView={handleViewProduct}
           onEdit={handleEditProduct}
@@ -611,8 +690,26 @@ const [viewProductId, setViewProductId] =
     <ProductFormModal
       isOpen={isProductModalOpen}
       mode={formMode}
-      product={selectedProduct}
+      product={
+        formMode === "edit"
+          ? editingProduct ?? null
+          : null
+      }
+      isLoadingProduct={isEditingProductLoading}
+      productLoadError={
+        isEditingProductError
+          ? isAxiosError<{ message?: string }>(editingProductError)
+            ? editingProductError.response?.data?.message ??
+              "Failed to load product details."
+            : editingProductError instanceof Error
+              ? editingProductError.message
+              : "Failed to load product details."
+          : undefined
+      }
       categories={categories}
+      warehouses={activeWarehouses}
+      isLoadingWarehouses={areWarehousesLoading}
+      warehouseError={areWarehousesError}
       isSubmitting={isSubmitting}
       onClose={handleCloseModal}
       onSubmit={handleFormSubmit}

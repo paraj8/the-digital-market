@@ -2,6 +2,7 @@ import {
   FiPlus,
   FiSearch,
   FiPackage,
+  FiShuffle,
 } from "react-icons/fi";
 
 import type { Product } from "../../../shared/types/product";
@@ -35,6 +36,7 @@ interface AdminProductsMobileProps {
   onStatusChange: (value: string) => void;
   onClear: () => void;
 
+  onArrange: () => void;
   onAdd: () => void;
   onView: (product: Product) => void;
   onEdit: (product: Product) => void;
@@ -61,6 +63,7 @@ function AdminProductsMobile({
   onStatusChange,
   onClear,
 
+  onArrange,
   onAdd,
   onView,
   onEdit,
@@ -95,31 +98,59 @@ function AdminProductsMobile({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onAdd}
-          className="
-            inline-flex
-            shrink-0
-            items-center
-            justify-center
-            gap-1.5
-            rounded-xl
-            bg-violet-600
-            px-3.5
-            py-2.5
-            text-xs
-            font-semibold
-            text-white
-            shadow-lg
-            shadow-violet-900/20
-            transition
-            active:scale-95
-          "
-        >
-          <FiPlus size={16} />
-          Add
-        </button>
+        <div className="flex shrink-0 gap-2">
+          <button
+            type="button"
+            onClick={onArrange}
+            aria-label="Arrange Products"
+            className="
+              inline-flex
+              min-h-11
+              items-center
+              justify-center
+              gap-1.5
+              rounded-xl
+              border border-white/10
+              bg-slate-800/70
+              px-3
+              py-2.5
+              text-xs
+              font-semibold
+              text-gray-200
+              transition
+              active:scale-95
+            "
+          >
+            <FiShuffle size={15} />
+            Arrange
+          </button>
+          <button
+            type="button"
+            onClick={onAdd}
+            className="
+              inline-flex
+              min-h-11
+              shrink-0
+              items-center
+              justify-center
+              gap-1.5
+              rounded-xl
+              bg-violet-600
+              px-3.5
+              py-2.5
+              text-xs
+              font-semibold
+              text-white
+              shadow-lg
+              shadow-violet-900/20
+              transition
+              active:scale-95
+            "
+          >
+            <FiPlus size={16} />
+            Add
+          </button>
+        </div>
 
       </div>
 

@@ -1,6 +1,7 @@
 import { Routes, Route } from "react-router-dom";
 
 import MainLayout from "../../user/layouts/MainLayout";
+import { CustomerThemeProvider } from "../../user/features/theme/CustomerThemeProvider";
 
 // =====================================
 // ADMIN
@@ -13,6 +14,8 @@ import AdminLoginPage from "../../admin/pages/AdminLoginPage";
 import AdminDashboardPage from "../../admin/pages/dashboard/AdminDashboardPage";
 import AdminOrdersPage from "../../admin/pages/orders/AdminOrdersPage";
 import AdminProductsPage from "../../admin/pages/products/AdminProductsPage";
+import AdminWarehousesPage from "../../admin/pages/warehouses/AdminWarehousesPage";
+import AdminInventoryPage from "../../admin/pages/inventory/AdminInventoryPage";
 import AdminCategoriesPage from "../../admin/pages/categories/AdminCategoriesPage";
 import AdminCustomersPage from "../../admin/pages/customers/AdminCustomersPage";
 import AdminStaffPage from "../../admin/pages/staff/AdminStaffPage";
@@ -27,6 +30,8 @@ import AdminMessagesPage from "../../admin/pages/messages/AdminMessagesPage";
 // =====================================
 
 import HomePage from "../../user/pages/home/HomePage";
+import AllCategoriesPage from "../../user/pages/category/AllCategoriesPage";
+import CategoryLandingPage from "../../user/pages/category/CategoryLandingPage";
 import ProductDetailsPage from "../../user/pages/product/ProductDetailsPage";
 import ProductListingPage from "../../user/pages/product/ProductListingPage";
 
@@ -92,6 +97,18 @@ function AppRoutes() {
             element={<AdminProductsPage />}
           />
 
+          {/* Warehouses */}
+          <Route
+            path="warehouses"
+            element={<AdminWarehousesPage />}
+          />
+
+          {/* Inventory */}
+          <Route
+            path="inventory"
+            element={<AdminInventoryPage />}
+          />
+
           {/* Categories */}
           <Route
             path="categories"
@@ -143,134 +160,141 @@ function AppRoutes() {
       </Route>
 
       {/* ===================================== */}
-      {/* CUSTOMER AUTH */}
+      {/* CUSTOMER */}
       {/* ===================================== */}
 
-      <Route
-        path="/register"
-        element={<RegisterPage />}
-      />
+      <Route element={<CustomerThemeProvider />}>
 
-      <Route
-        path="/verify-otp"
-        element={<VerifyOtpPage />}
-      />
-
-      <Route
-        path="/login"
-        element={<LoginPage />}
-      />
-
-      <Route
-        path="/forgot-password"
-        element={<ForgotPasswordPage />}
-      />
-
-      <Route
-        path="/verify-forgot-password-otp"
-        element={<VerifyForgotPasswordOtpPage />}
-      />
-
-      <Route
-        path="/reset-password"
-        element={<ResetPasswordPage />}
-      />
-
-      {/* ===================================== */}
-      {/* CUSTOMER MAIN */}
-      {/* ===================================== */}
-
-      <Route element={<MainLayout />}>
-
-        {/* Home */}
+        {/* Customer auth */}
         <Route
-          path="/"
-          element={<HomePage />}
+          path="/register"
+          element={<RegisterPage />}
+        />
+        <Route
+          path="/verify-otp"
+          element={<VerifyOtpPage />}
+        />
+        <Route
+          path="/login"
+          element={<LoginPage />}
+        />
+        <Route
+          path="/forgot-password"
+          element={<ForgotPasswordPage />}
+        />
+        <Route
+          path="/verify-forgot-password-otp"
+          element={<VerifyForgotPasswordOtpPage />}
+        />
+        <Route
+          path="/reset-password"
+          element={<ResetPasswordPage />}
         />
 
-        {/* Products */}
-        <Route
-          path="/products"
-          element={<ProductListingPage />}
-        />
+        {/* Customer storefront */}
+        <Route element={<MainLayout />}>
 
-        {/* Product Details */}
-        <Route
-          path="/product/:slug"
-          element={<ProductDetailsPage />}
-        />
+          {/* Home */}
+          <Route
+            path="/"
+            element={<HomePage />}
+          />
 
-        {/* Profile */}
-        <Route
-          path="/profile"
-          element={<ProfilePage />}
-        />
+          {/* Products */}
+          <Route
+            path="/products"
+            element={<ProductListingPage />}
+          />
 
-        {/* Orders */}
-        <Route
-          path="/orders"
-          element={<OrdersPage />}
-        />
+          {/* All Categories */}
+          <Route
+            path="/categories"
+            element={<AllCategoriesPage />}
+          />
 
-        <Route
-          path="/orders/:id"
-          element={<OrderDetailsPage />}
-        />
+          {/* Category Landing */}
+          <Route
+            path="/categories/:slug"
+            element={<CategoryLandingPage />}
+          />
 
-        {/* Wishlist */}
-        <Route
-          path="/wishlist"
-          element={<WishlistPage />}
-        />
+          {/* Product Details */}
+          <Route
+            path="/product/:slug"
+            element={<ProductDetailsPage />}
+          />
 
-        {/* Cart */}
-        <Route
-          path="/cart"
-          element={<CartPage />}
-        />
+          {/* Profile */}
+          <Route
+            path="/profile"
+            element={<ProfilePage />}
+          />
 
-        {/* Messages */}
-        <Route
-          path="/messages"
-          element={<MessagesPage />}
-        />
+          {/* Orders */}
+          <Route
+            path="/orders"
+            element={<OrdersPage />}
+          />
 
-        {/* AI Assistant */}
-        <Route
-          path="/ai"
-          element={<AiAssistantPage />}
-        />
+          <Route
+            path="/orders/:id"
+            element={<OrderDetailsPage />}
+          />
 
-        {/* Addresses */}
-        <Route
-          path="/addresses"
-          element={<AddressesPage />}
-        />
+          {/* Wishlist */}
+          <Route
+            path="/wishlist"
+            element={<WishlistPage />}
+          />
 
-        {/* Settings */}
-        <Route
-          path="/settings"
-          element={<SettingsPage />}
-        />
+          {/* Cart */}
+          <Route
+            path="/cart"
+            element={<CartPage />}
+          />
 
-        {/* Checkout */}
-        <Route
-          path="/checkout"
-          element={<CheckoutPage />}
-        />
+          {/* Messages */}
+          <Route
+            path="/messages"
+            element={<MessagesPage />}
+          />
 
-        {/* Checkout Review */}
-        <Route
-          path="/checkout/review"
-          element={<CheckoutReviewPage />}
-        />
+          {/* AI Assistant */}
+          <Route
+            path="/ai"
+            element={<AiAssistantPage />}
+          />
 
-        {/* Payment Status */}
-        <Route
-          path="/checkout/payment-status"
-          element={<CheckoutPaymentStatusPage />}
-        />
+          {/* Addresses */}
+          <Route
+            path="/addresses"
+            element={<AddressesPage />}
+          />
 
+          {/* Settings */}
+          <Route
+            path="/settings"
+            element={<SettingsPage />}
+          />
+
+          {/* Checkout */}
+          <Route
+            path="/checkout"
+            element={<CheckoutPage />}
+          />
+
+          {/* Checkout Review */}
+          <Route
+            path="/checkout/review"
+            element={<CheckoutReviewPage />}
+          />
+
+          {/* Payment Status */}
+          <Route
+            path="/checkout/payment-status"
+            element={<CheckoutPaymentStatusPage />}
+          />
+        </Route>
       </Route>
 
     </Routes>

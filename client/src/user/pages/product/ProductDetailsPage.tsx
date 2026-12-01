@@ -29,7 +29,11 @@ import ReviewList from "../../features/reviews/components/ReviewList";
 
 function ProductDetailsPage() {
   const { slug } = useParams<{ slug: string }>();
-  const { data, isLoading, error } = useProduct(slug || "");
+  return <ProductDetailsContent key={slug} slug={slug || ""} />;
+}
+
+function ProductDetailsContent({ slug }: { slug: string }) {
+  const { data, isLoading, error } = useProduct(slug);
   const navigate = useNavigate();
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined") {
@@ -52,12 +56,12 @@ function ProductDetailsPage() {
   const currentProductId = data?._id ?? null;
   const isCurrentSelection =
     purchaseSelection.productId === currentProductId;
+  const savedAttributes = isCurrentSelection
+    ? purchaseSelection.attributes
+    : {};
   const quantity = isCurrentSelection
     ? purchaseSelection.quantity
     : 1;
-  const selectedAttributes = isCurrentSelection
-    ? purchaseSelection.attributes
-    : {};
 
   const variantAttributes = data?.variantAttributes?.length
     ? data.variantAttributes
@@ -73,19 +77,31 @@ function ProductDetailsPage() {
           ],
         }))
       : [];
-  const selectedVariant: ProductVariant | null =
+  const availableVariants = data?.hasVariants
+    ? (data.variants ?? []).filter(
+        (variant) =>
+          variant.isActive &&
+          (!data.trackInventory ||
+            data.allowBackorder ||
+            variant.stock > 0)
+      )
+    : [];
+  const selectedVariantFromAttributes: ProductVariant | undefined =
     data?.hasVariants &&
     variantAttributes.length > 0 &&
-    Object.keys(selectedAttributes).length === variantAttributes.length
-      ? (data.variants ?? []).find(
-          (variant) =>
-            variant.isActive &&
-            variantAttributes.every(
-              ({ name }) =>
-                variant.attributes[name] === selectedAttributes[name]
-            )
-        ) ?? null
-      : null;
+    Object.keys(savedAttributes).length === variantAttributes.length
+      ? availableVariants.find((variant) =>
+          variantAttributes.every(
+            ({ name }) =>
+              variant.attributes[name] === savedAttributes[name]
+          )
+        )
+      : undefined;
+  const selectedVariant =
+    selectedVariantFromAttributes ?? availableVariants[0] ?? null;
+  const selectedAttributes = selectedVariantFromAttributes
+    ? savedAttributes
+    : selectedVariant?.attributes ?? {};
   const canPurchase = Boolean(
     data?.isActive &&
       (!data.hasVariants ||
@@ -100,14 +116,11 @@ function ProductDetailsPage() {
   );
 
   const handleQuantityChange = (nextQuantity: number) => {
-    setPurchaseSelection((previous) => ({
+    setPurchaseSelection({
       productId: currentProductId,
       quantity: nextQuantity,
-      attributes:
-        previous.productId === currentProductId
-          ? previous.attributes
-          : {},
-    }));
+      attributes: selectedAttributes,
+    });
   };
 
   const handleAttributeChange = (
@@ -115,12 +128,8 @@ function ProductDetailsPage() {
     value: string
   ) => {
     setPurchaseSelection((previous) => {
-      const currentAttributes =
-        previous.productId === currentProductId
-          ? previous.attributes
-          : {};
       const next = {
-        ...currentAttributes,
+        ...selectedAttributes,
         [attributeName]: value,
       };
 

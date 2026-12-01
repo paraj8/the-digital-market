@@ -6,13 +6,37 @@ const adminProductController = require(
   "./admin_product_controller"
 );
 
+const productArrangementController = require(
+  "./product_arrangement_controller"
+);
+
+const authMiddleware = require(
+  "../../../middleware/auth_middleware"
+);
+
+const productAdminMiddleware = require(
+  "./product_admin_middleware"
+);
+
 const upload = require(
   "../../../middleware/upload_middleware"
 );
 
+router.use(authMiddleware, productAdminMiddleware);
+
 // =========================================
 // ADMIN PRODUCT ROUTES
 // =========================================
+
+router.get(
+  "/arrangements",
+  productArrangementController.getArrangement
+);
+
+router.put(
+  "/arrangements",
+  productArrangementController.saveArrangement
+);
 
 // Get all products
 router.get(

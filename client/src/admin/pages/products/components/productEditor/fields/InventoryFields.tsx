@@ -3,6 +3,7 @@ import type { AdminProduct } from "../types";
 
 interface InventoryFieldsProps {
   form: Partial<AdminProduct>;
+  warehouseModeLocked: boolean;
   onChange: (
     event: ChangeEvent<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
@@ -12,8 +13,10 @@ interface InventoryFieldsProps {
 
 function InventoryFields({
   form,
+  warehouseModeLocked,
   onChange,
 }: InventoryFieldsProps) {
+  const warehouseMode = form.inventoryMode === "warehouse";
   return (
     <section className="space-y-4">
       <div>
@@ -22,27 +25,42 @@ function InventoryFields({
         </h3>
 
         <p className="mt-1 text-xs text-gray-400">
-          Manage stock and inventory settings.
+          Select legacy stock or stock tracked by fulfilment location.
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Stock */}
-        <div>
-          <label className="mb-2 block text-sm font-medium text-gray-300">
-            Stock
-          </label>
+      <label className="block max-w-sm text-sm font-medium text-gray-300">
+        Inventory source
+        <select
+          name="inventoryMode"
+          value={form.inventoryMode ?? "legacy"}
+          onChange={onChange}
+          disabled={warehouseModeLocked}
+          className="product-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <option value="legacy">Product-level stock</option>
+          <option value="warehouse">Warehouse inventory</option>
+        </select>
+      </label>
 
-          <input
-            type="number"
-            name="stock"
-            min="0"
-            value={form.stock ?? ""}
-            onChange={onChange}
-            placeholder="0"
-            className="product-input"
-          />
-        </div>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {!warehouseMode && (
+          <div>
+            <label className="mb-2 block text-sm font-medium text-gray-300">
+              Stock
+            </label>
+            <input
+              type="number"
+              name="stock"
+              min="0"
+              step="1"
+              value={form.stock ?? ""}
+              onChange={onChange}
+              placeholder="0"
+              className="product-input"
+            />
+          </div>
+        )}
 
         {/* Low Stock Threshold */}
         <div>
@@ -60,6 +78,20 @@ function InventoryFields({
             className="product-input"
           />
         </div>
+
+        {warehouseMode && (
+          <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-3 text-sm text-gray-300">
+            Warehouse-managed stock is calculated from active warehouse
+            assignments. Existing product-level stock is preserved separately and
+            is not automatically moved into a warehouse.
+            {(form.legacyStock ?? 0) > 0 && (
+              <span className="mt-1 block text-amber-300">
+                Legacy stock retained: {form.legacyStock} units.
+                Assign it to real warehouses if it should remain sellable.
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Inventory Settings */}
@@ -68,9 +100,10 @@ function InventoryFields({
           <input
             type="checkbox"
             name="trackInventory"
-            checked={form.trackInventory ?? true}
+            checked={warehouseMode || (form.trackInventory ?? true)}
+            disabled={warehouseMode}
             onChange={onChange}
-            className="h-4 w-4 accent-violet-600"
+            className="h-4 w-4 accent-violet-600 disabled:opacity-60"
           />
 
           <span className="text-sm text-gray-300">
@@ -82,9 +115,10 @@ function InventoryFields({
           <input
             type="checkbox"
             name="allowBackorder"
-            checked={form.allowBackorder ?? false}
+            checked={warehouseMode ? false : (form.allowBackorder ?? false)}
+            disabled={warehouseMode}
             onChange={onChange}
-            className="h-4 w-4 accent-violet-600"
+            className="h-4 w-4 accent-violet-600 disabled:opacity-60"
           />
 
           <span className="text-sm text-gray-300">

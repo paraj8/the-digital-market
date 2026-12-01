@@ -157,7 +157,7 @@ INCREASE COUPON USAGE
 */
 
 const incrementCouponUsage =
-  async (couponId) => {
+  async (couponId, session = null) => {
     if (!couponId) {
       return;
     }
@@ -168,7 +168,8 @@ const incrementCouponUsage =
         $inc: {
           usedCount: 1,
         },
-      }
+      },
+      session ? { session } : undefined
     );
   };
 

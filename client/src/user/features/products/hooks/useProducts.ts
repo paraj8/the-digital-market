@@ -6,7 +6,8 @@ import {
 } from "../api/productApi";
 
 export const useProducts = (
-  query: ProductQuery
+  query: ProductQuery,
+  enabled = true
 ) => {
   return useQuery({
     queryKey: [
@@ -16,5 +17,6 @@ export const useProducts = (
 
     queryFn: () =>
       getProducts(query),
+    enabled,
   });
 };

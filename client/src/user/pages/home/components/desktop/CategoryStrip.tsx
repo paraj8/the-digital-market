@@ -1,73 +1,20 @@
-import {
-  FiCpu,
-  FiHeadphones,
-  FiPackage,
-  FiShoppingBag,
-  FiMonitor,
-  FiGrid,
-} from "react-icons/fi";
-
-import { useNavigate } from "react-router-dom";
-
-import { useFilterOptions } from "../../../../features/products/hooks/useFilterOptions";
-
-const categories = [
-  {
-    name: "Electronics",
-    icon: FiCpu,
-  },
-  {
-    name: "Accessories",
-    icon: FiHeadphones,
-  },
-  {
-    name: "Packaging",
-    icon: FiPackage,
-  },
-  {
-    name: "Fashion",
-    icon: FiShoppingBag,
-  },
-  {
-    name: "Computers",
-    icon: FiMonitor,
-  },
-  {
-    name: "More",
-    icon: FiGrid,
-  },
-];
+import { Link } from "react-router-dom";
+import { FiGrid } from "react-icons/fi";
+import { useCategories } from "../../../../features/categories/hooks/useCategories";
+import { getCategoryIcon } from "../../../../../shared/utils/categoryIcons";
 
 function CategoryStrip() {
-  const navigate = useNavigate();
+  const { data: categories, isLoading, error } = useCategories();
+  const activeCategories =
+    categories?.filter((category) => category.isActive) ?? [];
 
-  const { data: filterOptions } =
-    useFilterOptions();
-
-  const handleCategoryClick = (
-    categoryName: string
-  ) => {
-    if (categoryName === "More") {
-      navigate("/products");
-      return;
-    }
-
-    const category =
-      filterOptions?.categories.find(
-        (item) =>
-          item.name.toLowerCase() ===
-          categoryName.toLowerCase()
-      );
-
-    if (!category) {
-      navigate("/products");
-      return;
-    }
-
-    navigate(
-      `/products?category=${category._id}`
+  if (error) {
+    return (
+      <section className="px-4 pb-6 text-sm text-red-400 lg:px-6">
+        Failed to load category shortcuts.
+      </section>
     );
-  };
+  }
 
   return (
     <section className="px-4 pb-6 lg:px-6">
@@ -80,37 +27,55 @@ function CategoryStrip() {
           lg:grid-cols-6
         "
       >
-        {categories.map((category) => {
-          const Icon = category.icon;
+        {isLoading
+          ? Array.from({ length: 5 }).map((_, index) => (
+              <div
+                key={index}
+                className="h-24 animate-pulse rounded-2xl border border-white/10 bg-white/5"
+              />
+            ))
+          : activeCategories.map((category) => {
+              const CategoryIcon = getCategoryIcon(category.icon);
 
-          return (
-            <button
-              key={category.name}
-              onClick={() =>
-                handleCategoryClick(
-                  category.name
-                )
-              }
-              className="
-                rounded-2xl
-                border border-white/10
-                bg-white/5
-                p-5
-                transition
-                hover:border-violet-500/50
-                hover:bg-white/10
-              "
-            >
-              <div className="flex flex-col items-center gap-3">
-                <Icon size={28} />
+              return (
+                <Link
+                  key={category._id}
+                  to={`/categories/${category.slug}`}
+                  className="
+                    rounded-2xl
+                    border border-white/10
+                    bg-white/5
+                    p-5
+                    transition
+                    hover:border-violet-500/50
+                    hover:bg-white/10
+                  "
+                >
+                  <div className="flex flex-col items-center gap-3 text-center">
+                    <CategoryIcon size={28} className="text-violet-300" />
+                    <span className="font-medium">{category.name}</span>
+                  </div>
+                </Link>
+              );
+            })}
 
-                <span className="font-medium">
-                  {category.name}
-                </span>
-              </div>
-            </button>
-          );
-        })}
+        <Link
+          to="/categories"
+          className="
+            rounded-2xl
+            border border-violet-500/30
+            bg-violet-500/10
+            p-5
+            transition
+            hover:border-violet-400
+            hover:bg-violet-500/15
+          "
+        >
+          <div className="flex flex-col items-center gap-3 text-center">
+            <FiGrid size={28} className="text-violet-300" />
+            <span className="font-medium">All Categories</span>
+          </div>
+        </Link>
       </div>
     </section>
   );

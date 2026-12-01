@@ -1,10 +1,77 @@
+const mongoose = require("mongoose");
 const Product = require("./products_model");
+const Category = require("../categories/categories_model");
+const ProductArrangement = require("./product_arrangement_model");
+const ProductArrangementEntry = require("./product_arrangement_entry_model");
 
-/* =========================================
-   GET ALL ACTIVE PRODUCTS
-========================================= */
+const toPublicProduct = (product) => {
+  const result =
+    typeof product?.toObject === "function"
+      ? product.toObject({ flattenMaps: true })
+      : { ...product };
+  delete result.inventoryMode;
+  delete result.legacyStock;
+  delete result.warehouseInventory;
+  if (Array.isArray(result.variants)) {
+    result.variants = result.variants.map((variant) => {
+      const publicVariant = { ...variant };
+      delete publicVariant.legacyStock;
+      return publicVariant;
+    });
+  }
+  return result;
+};
 
-const getAllProducts = async (query) => {
+const parseCategoryIds = (category) => {
+  if (
+    category === undefined ||
+    category === null ||
+    category === ""
+  ) {
+    return [];
+  }
+
+  const rawIds = (Array.isArray(category) ? category : [category])
+    .flatMap((value) => String(value).split(","))
+    .map((value) => value.trim());
+
+  const nonEmptyIds = rawIds.filter(Boolean);
+
+  if (nonEmptyIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
+    const error = new Error("Invalid category ID.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return [
+    ...new Set(nonEmptyIds.map((id) => id.toLowerCase())),
+  ].map((id) => new mongoose.Types.ObjectId(id));
+};
+
+const parseStringFilterValues = (value) => {
+  const values = (Array.isArray(value) ? value : [value])
+    .flatMap((item) =>
+      typeof item === "string" ? item.split(",") : []
+    )
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  return [...new Set(values)];
+};
+
+const parseNumberFilterValue = (value) => {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return undefined;
+  }
+
+  const parsedValue = Number(value);
+  return Number.isFinite(parsedValue) ? parsedValue : undefined;
+};
+
+const buildProductFilters = (query = {}) => {
   const {
     search,
     category,
@@ -16,29 +83,31 @@ const getAllProducts = async (query) => {
     cod,
     digital,
     rating,
-    sort,
     minPrice,
     maxPrice,
-    page = 1,
-    limit = 12,
   } = query;
-
   const filters = {
     isActive: true,
   };
 
-  if (search) {
+  if (typeof search === "string" && search.trim()) {
     filters.$text = {
-      $search: search,
+      $search: search.trim(),
     };
   }
 
-if (category) {
-  filters.category = category;
-}
+  const categoryIds = parseCategoryIds(category);
+  if (categoryIds.length === 1) {
+    filters.category = categoryIds[0];
+  } else if (categoryIds.length > 1) {
+    filters.category = { $in: categoryIds };
+  }
 
-  if (brand) {
-    filters.brand = brand;
+  const brands = parseStringFilterValues(brand);
+  if (brands.length === 1) {
+    filters.brand = brands[0];
+  } else if (brands.length > 1) {
+    filters.brand = { $in: brands };
   }
 
   if (featured === "true") {
@@ -69,23 +138,131 @@ if (category) {
     filters.isDigital = true;
   }
 
-  if (rating) {
+  const ratingThresholds = parseStringFilterValues(rating)
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value >= 0 && value <= 5);
+  if (ratingThresholds.length > 0) {
+    // "N stars and up" thresholds combined with OR reduce to the lowest threshold.
     filters.ratingsAverage = {
-      $gte: Number(rating),
+      $gte: Math.min(...ratingThresholds),
     };
   }
 
-  if (minPrice || maxPrice) {
+  const parsedMinPrice = parseNumberFilterValue(minPrice);
+  const parsedMaxPrice = parseNumberFilterValue(maxPrice);
+  if (
+    parsedMinPrice !== undefined ||
+    parsedMaxPrice !== undefined
+  ) {
     filters.price = {};
 
-    if (minPrice) {
-      filters.price.$gte = Number(minPrice);
+    if (parsedMinPrice !== undefined) {
+      filters.price.$gte = parsedMinPrice;
     }
 
-    if (maxPrice) {
-      filters.price.$lte = Number(maxPrice);
+    if (parsedMaxPrice !== undefined) {
+      filters.price.$lte = parsedMaxPrice;
     }
   }
+
+  return { filters, categoryIds };
+};
+
+const getProductsInArrangementOrder = async (
+  filters,
+  scope,
+  skip,
+  limit
+) => {
+  const scopeFilter = {
+    scopeType: scope.scopeType,
+    scopeId: scope.scopeId,
+  };
+  const arrangement = await ProductArrangement.findOne(scopeFilter)
+    .select("initialized")
+    .lean();
+
+  if (!arrangement?.initialized) {
+    return null;
+  }
+
+  const products = await Product.aggregate([
+    {
+      $match: filters,
+    },
+    {
+      $lookup: {
+        from: ProductArrangementEntry.collection.name,
+        let: { productId: "$_id" },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  { $eq: ["$productId", "$$productId"] },
+                  { $eq: ["$scopeType", scope.scopeType] },
+                  { $eq: ["$scopeId", scope.scopeId] },
+                ],
+              },
+            },
+          },
+          {
+            $project: {
+              _id: 0,
+              position: 1,
+            },
+          },
+          { $limit: 1 },
+        ],
+        as: "arrangementEntries",
+      },
+    },
+    {
+      $addFields: {
+        hasArrangementPosition: {
+          $gt: [{ $size: "$arrangementEntries" }, 0],
+        },
+        arrangementPosition: {
+          $arrayElemAt: ["$arrangementEntries.position", 0],
+        },
+      },
+    },
+    {
+      $sort: {
+        hasArrangementPosition: -1,
+        arrangementPosition: 1,
+        createdAt: -1,
+        _id: 1,
+      },
+    },
+    { $skip: skip },
+    { $limit: limit },
+    {
+      $unset: [
+        "arrangementEntries",
+        "hasArrangementPosition",
+        "arrangementPosition",
+      ],
+    },
+  ]).allowDiskUse(true).exec();
+
+  return Product.populate(products, {
+    path: "category",
+    model: Category,
+  });
+};
+
+/* =========================================
+   GET ALL ACTIVE PRODUCTS
+========================================= */
+
+const getAllProducts = async (query) => {
+  const {
+    sort,
+    page = 1,
+    limit = 12,
+  } = query;
+  const { filters, categoryIds } = buildProductFilters(query);
 
   let sortOption = {
     createdAt: -1,
@@ -153,18 +330,46 @@ if (category) {
     100
   );
 
-  const total =
-    await Product.countDocuments(filters);
+  const total = await Product.countDocuments(filters);
+  const skip = (currentPage - 1) * pageLimit;
+  const hasExplicitSort =
+    sort !== undefined && sort !== null && sort !== "";
+  let products;
 
-  const products =
-    await Product.find(filters)
+  if (!hasExplicitSort && categoryIds.length <= 1) {
+    const scope =
+      categoryIds.length === 1
+        ? {
+            scopeType: "category",
+            scopeId: categoryIds[0],
+          }
+        : {
+            scopeType: "global",
+            scopeId: null,
+          };
+
+    products = await getProductsInArrangementOrder(
+      filters,
+      scope,
+      skip,
+      pageLimit
+    );
+  }
+
+  if (!products) {
+    const fallbackSort =
+      !hasExplicitSort
+        ? { createdAt: -1, _id: 1 }
+        : sortOption;
+
+    products = await Product.find(filters)
       .populate("category")
-      .sort(sortOption)
-      .skip(
-        (currentPage - 1) *
-          pageLimit
-      )
+      .sort(fallbackSort)
+      .skip(skip)
       .limit(pageLimit);
+  }
+
+  products = products.map(toPublicProduct);
 
   return {
     products,
@@ -196,7 +401,7 @@ const getProductById = async (id) => {
     );
   }
 
-  return product;
+  return toPublicProduct(product);
 };
 
 /* =========================================
@@ -218,7 +423,7 @@ const getProductBySlug = async (
     );
   }
 
-  return product;
+  return toPublicProduct(product);
 };
 
 /* =========================================
@@ -335,6 +540,8 @@ const getFilterOptions = async () => {
 };
 
 module.exports = {
+  buildProductFilters,
+  toPublicProduct,
   getAllProducts,
   getProductById,
   getProductBySlug,

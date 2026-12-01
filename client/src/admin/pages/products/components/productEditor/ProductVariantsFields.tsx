@@ -7,6 +7,8 @@ import type {
 
 interface ProductVariantsFieldsProps {
   enabled: boolean;
+  inventoryMode: "legacy" | "warehouse";
+  hasWarehouseAssignments: boolean;
   attributes: ProductVariantAttribute[];
   variants: ProductVariant[];
   basePrice: number;
@@ -30,6 +32,8 @@ const valuesKey = (attributes: Record<string, string>) =>
 
 function ProductVariantsFields({
   enabled,
+  inventoryMode,
+  hasWarehouseAssignments,
   attributes,
   variants,
   basePrice,
@@ -289,10 +293,11 @@ function ProductVariantsFields({
           <input
             type="checkbox"
             checked={enabled}
+            disabled={inventoryMode === "warehouse" && hasWarehouseAssignments}
             onChange={(event) =>
               onEnabledChange(event.target.checked)
             }
-            className="h-4 w-4 accent-violet-600"
+            className="h-4 w-4 accent-violet-600 disabled:opacity-60"
           />
           Enable variants
         </label>
@@ -431,7 +436,9 @@ function ProductVariantsFields({
                     ["costPrice", "Cost price"],
                     ["price", "Regular price"],
                     ["salePrice", "Sale price"],
-                    ["stock", "Stock"],
+                    ...(inventoryMode === "legacy"
+                      ? ([["stock", "Stock"]] as const)
+                      : []),
                   ] as const
                 ).map(([key, label]) => (
                   <label
@@ -471,6 +478,15 @@ function ProductVariantsFields({
                     />
                   </label>
                 ))}
+                {inventoryMode === "warehouse" && (
+                  <div className="rounded-lg border border-white/5 bg-slate-900/50 px-3 py-2 text-xs text-gray-400">
+                    Available stock
+                    <strong className="mt-1 block text-sm text-gray-200">
+                      {variant.stock} units
+                    </strong>
+                    <span>Managed in Warehouse Inventory below.</span>
+                  </div>
+                )}
 
                 <label className="flex items-center gap-2 self-end pb-2 text-sm text-gray-300">
                   <input

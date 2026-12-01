@@ -48,6 +48,8 @@ const buildOrderItems = (
           title:
             product.title,
 
+          inventoryMode: product.inventoryMode ?? "legacy",
+
           image:
             product.images?.[0]?.url ||
             "",

@@ -75,78 +75,30 @@ const markOrderAsFailed =
     orderId,
     reason = ""
   ) => {
-
-
-    /*
-    --------------------------------
-    GET ORDER
-    --------------------------------
-    */
-
-    const order =
-      await Order.findById(
-        orderId
-      );
-
-
-
-    if (!order) {
-      throw new Error(
-        "Order not found"
-      );
-    }
-
-
-    /*
-    --------------------------------
-    DON'T CHANGE A PAID ORDER
-    --------------------------------
-    */
-
-    if (
-      order.paymentStatus ===
-      "paid"
-    ) {
-
-
+    const order = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: { $ne: "paid" },
+        orderStatus: { $ne: "cancelled" },
+      },
+      {
+        $set: {
+          paymentStatus: "failed",
+          orderStatus: "pending",
+          ...(reason ? { notes: reason } : {}),
+        },
+      },
+      { new: true }
+    );
+    if (order) {
       return order;
     }
 
-    /*
-    --------------------------------
-    UPDATE PAYMENT STATUS
-    --------------------------------
-    */
-
-    order.paymentStatus =
-      "failed";
-
-    order.orderStatus =
-      "pending";
-
-    /*
-    --------------------------------
-    SAVE FAILURE REASON
-    --------------------------------
-    */
-
-    if (reason) {
-      order.notes = reason;
+    const existing = await Order.findById(orderId);
+    if (!existing) {
+      throw new Error("Order not found");
     }
-
-
-
-    /*
-    --------------------------------
-    SAVE ORDER
-    --------------------------------
-    */
-
-    await order.save();
-
-
-
-    return order;
+    return existing;
   };
 
 /*

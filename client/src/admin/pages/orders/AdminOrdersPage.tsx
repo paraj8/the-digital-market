@@ -1,13 +1,35 @@
-import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { useAdminOrders } from "../../../admin/hooks/useAdminOrders";
+import type {
+  AdminOrderStatus,
+  AdminPaymentStatus,
+} from "../../api/adminOrderApi";
 
 import OrderStats from "./components/OrderStats";
 import OrderFilters from "./components/OrderFilters";
 import OrdersTable from "./components/OrdersTable";
 import OrderViewModal from "./components/OrderViewModal";
 
+const ORDER_STATUSES: AdminOrderStatus[] = [
+  "pending",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+const PAYMENT_STATUSES: AdminPaymentStatus[] = [
+  "pending",
+  "paid",
+  "failed",
+  "refunded",
+];
+
 function AdminOrdersPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const statusQuery = searchParams.get("status");
+  const paymentStatusQuery = searchParams.get("paymentStatus");
   const {
     orders,
     pagination,
@@ -20,6 +42,8 @@ function AdminOrdersPage() {
 
     status,
     setStatus,
+    paymentStatus,
+    setPaymentStatus,
 
     search,
     setSearch,
@@ -29,21 +53,23 @@ function AdminOrdersPage() {
 
     updateStatus,
     updating,
-  } = useAdminOrders();
+  } = useAdminOrders(
+    searchParams.get("search") ?? "",
+    ORDER_STATUSES.includes(statusQuery as AdminOrderStatus)
+      ? (statusQuery as AdminOrderStatus)
+      : "all",
+    PAYMENT_STATUSES.includes(paymentStatusQuery as AdminPaymentStatus)
+      ? (paymentStatusQuery as AdminPaymentStatus)
+      : "all"
+  );
 
   // =====================================
   // ORDER VIEW MODAL
   // =====================================
 
-  const [
-    selectedOrderId,
-    setSelectedOrderId,
-  ] = useState<string | null>(null);
-
-  const [
-    isOrderModalOpen,
-    setIsOrderModalOpen,
-  ] = useState(false);
+  const selectedOrderFromUrl = searchParams.get("orderId");
+  const selectedOrderId = selectedOrderFromUrl;
+  const isOrderModalOpen = Boolean(selectedOrderFromUrl);
 
   // =====================================
   // VIEW ORDER
@@ -52,8 +78,14 @@ function AdminOrdersPage() {
   const handleViewOrder = (
     orderId: string
   ) => {
-    setSelectedOrderId(orderId);
-    setIsOrderModalOpen(true);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set("orderId", orderId);
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   // =====================================
@@ -61,8 +93,50 @@ function AdminOrdersPage() {
   // =====================================
 
   const handleCloseOrderModal = () => {
-    setIsOrderModalOpen(false);
-    setSelectedOrderId(null);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("orderId");
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  const handleOrderStatusChange = (value: "all" | AdminOrderStatus) => {
+    setPage(1);
+    setStatus(value);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (value === "all") {
+          next.delete("status");
+        } else {
+          next.set("status", value);
+        }
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  const handlePaymentStatusChange = (
+    value: "all" | AdminPaymentStatus
+  ) => {
+    setPage(1);
+    setPaymentStatus(value);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (value === "all") {
+          next.delete("paymentStatus");
+        } else {
+          next.set("paymentStatus", value);
+        }
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   // =====================================
@@ -98,14 +172,13 @@ function AdminOrdersPage() {
       <OrderFilters
         search={search}
         status={status}
+        paymentStatus={paymentStatus}
         onSearchChange={(value) => {
           setPage(1);
           setSearch(value);
         }}
-        onStatusChange={(value) => {
-          setPage(1);
-          setStatus(value);
-        }}
+        onStatusChange={handleOrderStatusChange}
+        onPaymentStatusChange={handlePaymentStatusChange}
       />
 
       {/* =====================================

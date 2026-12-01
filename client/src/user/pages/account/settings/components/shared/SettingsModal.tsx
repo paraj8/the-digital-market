@@ -14,6 +14,7 @@ import {
   isValidIndianPhoneNumber,
 } from "../../utils/accountSettingsUtils";
 import PasswordInput from "./PasswordInput";
+import { useCustomerTheme } from "../../../../../features/theme/CustomerThemeContext";
 
 export type SettingsModalType = "email" | "phone" | "password";
 
@@ -33,6 +34,7 @@ function SettingsModal({
   onClose: () => void;
   onUserUpdated: (user: AccountUser) => void;
 }) {
+  const { theme } = useCustomerTheme();
   const dialogRef = useRef<HTMLElement>(null);
   const [emailOtpStep, setEmailOtpStep] = useState(false);
   const title = type === "email"
@@ -123,7 +125,8 @@ function SettingsModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-black/65 px-4 py-5 backdrop-blur-sm"
+      data-customer-theme={theme}
+      className="customer-theme-root customer-theme-portal fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-black/65 px-4 py-5 backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();

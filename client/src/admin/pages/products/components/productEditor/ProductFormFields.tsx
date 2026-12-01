@@ -10,6 +10,7 @@ import ComplianceFields from "./fields/ComplianceFields";
 
 interface ProductFormFieldsProps {
   form: Partial<AdminProduct>;
+  warehouseModeLocked: boolean;
 
   onChange: (
     event: ChangeEvent<
@@ -27,6 +28,7 @@ interface ProductFormFieldsProps {
 
 function ProductFormFields({
   form,
+  warehouseModeLocked,
   onChange,
   categories = [],
 }: ProductFormFieldsProps) {
@@ -45,6 +47,7 @@ function ProductFormFields({
 
       <InventoryFields
         form={form}
+        warehouseModeLocked={warehouseModeLocked}
         onChange={onChange}
       />
 

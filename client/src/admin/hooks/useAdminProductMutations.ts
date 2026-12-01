@@ -19,6 +19,7 @@ export const useCreateProduct = () => {
       queryClient.invalidateQueries({
         queryKey: ["products"],
       });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 };
@@ -39,6 +40,10 @@ export const useUpdateProduct = () => {
       queryClient.invalidateQueries({
         queryKey: ["products"],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-product"],
+      });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 };
@@ -54,6 +59,7 @@ export const useDeleteProduct = () => {
       queryClient.invalidateQueries({
         queryKey: ["products"],
       });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });
 };

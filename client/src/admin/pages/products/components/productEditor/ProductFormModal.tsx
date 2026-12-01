@@ -1,5 +1,6 @@
 import type { Product } from "../../../../../shared/types/product";
 import type { AdminProduct } from "./types";
+import type { AdminWarehouse } from "../../../../api/adminWarehouseApi";
 import ProductForm from "./ProductForm";
 
 interface ProductFormModalProps {
@@ -7,11 +8,16 @@ interface ProductFormModalProps {
   mode: "create" | "edit";
   product?: Product | null;
   isSubmitting?: boolean;
+  isLoadingProduct?: boolean;
+  productLoadError?: string;
 
   categories?: {
     _id: string;
     name: string;
   }[];
+  warehouses?: AdminWarehouse[];
+  isLoadingWarehouses?: boolean;
+  warehouseError?: boolean;
 
   onClose: () => void;
 
@@ -27,7 +33,12 @@ function ProductFormModal({
   mode,
   product,
   isSubmitting = false,
+  isLoadingProduct = false,
+  productLoadError,
   categories = [],
+  warehouses = [],
+  isLoadingWarehouses = false,
+  warehouseError = false,
   onClose,
   onSubmit,
 }: ProductFormModalProps) {
@@ -119,15 +130,47 @@ function ProductFormModal({
 
         {/* Form */}
         <div className="overflow-y-auto px-6 py-6">
-          <ProductForm
-            key={`${mode}-${product?._id ?? "new"}`}
-            product={product}
-            mode={mode}
-            isSubmitting={isSubmitting}
-            categories={categories}
-            onSubmit={onSubmit}
-            onClose={onClose}
-          />
+          {isLoadingProduct ? (
+            <div
+              role="status"
+              className="h-64 animate-pulse rounded-xl bg-white/5"
+            >
+              <span className="sr-only">Loading product details…</span>
+            </div>
+          ) : productLoadError ? (
+            <div className="space-y-4 rounded-xl border border-red-500/20 bg-red-500/5 p-5">
+              <p role="alert" className="text-sm text-red-300">
+                {productLoadError}
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-200 hover:bg-white/5"
+              >
+                Close
+              </button>
+            </div>
+          ) : mode === "edit" && !product ? (
+            <div
+              role="status"
+              className="h-64 animate-pulse rounded-xl bg-white/5"
+            >
+              <span className="sr-only">Loading product details…</span>
+            </div>
+          ) : (
+            <ProductForm
+              key={`${mode}-${product?._id ?? "new"}`}
+              product={product}
+              mode={mode}
+              isSubmitting={isSubmitting}
+              categories={categories}
+              warehouses={warehouses}
+              isLoadingWarehouses={isLoadingWarehouses}
+              warehouseError={warehouseError}
+              onSubmit={onSubmit}
+              onClose={onClose}
+            />
+          )}
         </div>
       </div>
     </div>

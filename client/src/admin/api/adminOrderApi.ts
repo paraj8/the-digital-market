@@ -9,6 +9,12 @@ export type AdminOrderStatus =
   | "delivered"
   | "cancelled";
 
+export type AdminPaymentStatus =
+  | "pending"
+  | "paid"
+  | "failed"
+  | "refunded";
+
 export interface AdminOrder {
   _id: string;
 
@@ -16,7 +22,7 @@ export interface AdminOrder {
     _id: string;
     fullName: string;
     email: string;
-  };
+  } | null;
 
   items: {
     product: string;
@@ -60,11 +66,7 @@ export interface AdminOrder {
 
   paymentMethod: "CashFree";
 
-  paymentStatus:
-    | "pending"
-    | "paid"
-    | "failed"
-    | "refunded";
+  paymentStatus: AdminPaymentStatus;
 
   orderStatus: AdminOrderStatus;
 
@@ -97,6 +99,7 @@ export interface GetAllOrdersParams {
   page?: number;
   limit?: number;
   status?: AdminOrderStatus | "all";
+  paymentStatus?: AdminPaymentStatus | "all";
   search?: string;
 }
 
@@ -110,6 +113,7 @@ export const getAllOrders = async ({
   page = 1,
   limit = 20,
   status = "all",
+  paymentStatus = "all",
   search = "",
 }: GetAllOrdersParams = {}): Promise<AdminOrdersResponse> => {
   const response =
@@ -123,6 +127,10 @@ export const getAllOrders = async ({
             status === "all"
               ? undefined
               : status,
+          paymentStatus:
+            paymentStatus === "all"
+              ? undefined
+              : paymentStatus,
           search:
             search.trim() || undefined,
         },

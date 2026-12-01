@@ -11,6 +11,7 @@ const {
 const {
   validateOrderInventory,
   reduceOrderStock,
+  restoreOrderStock,
   cleanupCartAfterOrder,
 } = require(
   "./order_services/order_inventory_service"
@@ -34,6 +35,7 @@ const {
 } = require(
   "./order_services/order_query_service"
 );
+const { runMongoTransaction } = require("../../services/mongo_transaction_service");
 
 /*
 ====================================
@@ -62,144 +64,103 @@ successful payment.
 ====================================
 */
 
-const completePaidOrder =
-  async (orderId, paymentDetails = {}) => {
-    /*
-    ====================================
-    GET ORDER
-    ====================================
-    */
-
-    const order =
-      await Order.findById(
-        orderId
-      );
-
+const completePaidOrder = async (orderId, paymentDetails = {}) =>
+  runMongoTransaction(async (session) => {
+    const order = await Order.findById(orderId).session(session);
     if (!order) {
-      throw new Error(
-        "Order not found"
-      );
+      throw new Error("Order not found");
     }
-
-    /*
-    ====================================
-    PREVENT DUPLICATE PROCESSING
-    ====================================
-    */
-
     if (order.paymentStatus === "paid") {
       return order;
     }
-
-    const lockedOrder =
-      await Order.findOneAndUpdate(
-        {
-          _id: orderId,
-          paymentStatus: { $ne: "paid" },
-          paymentProcessing: { $ne: true },
-        },
-        {
-          $set: {
-            paymentProcessing: true,
-            ...(paymentDetails.provider
-              ? { paymentProvider: paymentDetails.provider }
-              : {}),
-            ...(paymentDetails.transactionId
-              ? { paymentTransactionId: paymentDetails.transactionId }
-              : {}),
-            ...(paymentDetails.razorpayOrderId
-              ? { razorpayOrderId: paymentDetails.razorpayOrderId }
-              : {}),
-            ...(paymentDetails.razorpayPaymentId
-              ? { razorpayPaymentId: paymentDetails.razorpayPaymentId }
-              : {}),
-            ...(paymentDetails.cashfreeOrderId
-              ? { cashfreeOrderId: paymentDetails.cashfreeOrderId }
-              : {}),
-          },
-        },
-        { new: true }
+    if (order.orderStatus === "cancelled") {
+      const error = new Error(
+        "A cancelled order cannot be completed as paid."
       );
-
-    if (!lockedOrder) {
-      const existing =
-        await Order.findById(orderId);
-      return existing;
-    }
-
-    try {
-
-    /*
-    ====================================
-    VALIDATE INVENTORY AGAIN
-    ====================================
-
-    Stock may have changed while
-    customer was completing payment.
-    */
-
-    await validateOrderInventory(
-      lockedOrder
-    );
-
-    /*
-    ====================================
-    REDUCE STOCK
-    ====================================
-    */
-
-    await reduceOrderStock(
-      lockedOrder
-    );
-
-    /*
-    ====================================
-    UPDATE COUPON USAGE
-    ====================================
-    */
-
-    if (lockedOrder.coupon) {
-      await incrementCouponUsage(
-        lockedOrder.coupon
-      );
-    }
-
-    /*
-    ====================================
-    CART CLEANUP
-    ====================================
-    */
-
-    await cleanupCartAfterOrder(
-      lockedOrder
-    );
-
-    /*
-    ====================================
-    UPDATE ORDER STATUS
-    ====================================
-    */
-
-      lockedOrder.paymentStatus =
-      "paid";
-
-      lockedOrder.orderStatus =
-      "confirmed";
-
-      lockedOrder.paymentProcessing =
-        false;
-
-      await lockedOrder.save();
-
-      return lockedOrder;
-    } catch (error) {
-      await Order.updateOne(
-        { _id: orderId },
-        { $set: { paymentProcessing: false } }
-      );
+      error.statusCode = 409;
       throw error;
     }
-  };
+
+    const lockedOrder = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        paymentStatus: { $ne: "paid" },
+        orderStatus: { $ne: "cancelled" },
+      },
+      {
+        $set: {
+          paymentProcessing: true,
+          ...(paymentDetails.provider
+            ? { paymentProvider: paymentDetails.provider }
+            : {}),
+          ...(paymentDetails.transactionId
+            ? { paymentTransactionId: paymentDetails.transactionId }
+            : {}),
+          ...(paymentDetails.razorpayOrderId
+            ? { razorpayOrderId: paymentDetails.razorpayOrderId }
+            : {}),
+          ...(paymentDetails.razorpayPaymentId
+            ? { razorpayPaymentId: paymentDetails.razorpayPaymentId }
+            : {}),
+          ...(paymentDetails.cashfreeOrderId
+            ? { cashfreeOrderId: paymentDetails.cashfreeOrderId }
+            : {}),
+        },
+      },
+      { new: true, session }
+    );
+
+    if (!lockedOrder) {
+      const existingOrder = await Order.findById(orderId).session(session);
+      if (existingOrder?.paymentStatus === "paid") {
+        return existingOrder;
+      }
+      const error = new Error("Order payment is being processed.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    await validateOrderInventory(lockedOrder, session);
+    await reduceOrderStock(lockedOrder, session);
+    if (lockedOrder.coupon) {
+      await incrementCouponUsage(lockedOrder.coupon, session);
+    }
+    await cleanupCartAfterOrder(lockedOrder, session);
+
+    lockedOrder.paymentStatus = "paid";
+    lockedOrder.orderStatus = "confirmed";
+    lockedOrder.inventoryStatus = "deducted";
+    lockedOrder.paymentProcessing = false;
+    await lockedOrder.save({ session });
+    return lockedOrder;
+  });
+
+const cancelOrder = async (orderId) =>
+  runMongoTransaction(async (session) => {
+    const order = await Order.findById(orderId).session(session);
+    if (!order) {
+      throw new Error("Order not found");
+    }
+    if (order.orderStatus === "cancelled") {
+      return order;
+    }
+    if (["shipped", "delivered"].includes(order.orderStatus)) {
+      const error = new Error(
+        "Orders that have shipped cannot be cancelled through inventory management."
+      );
+      error.statusCode = 409;
+      throw error;
+    }
+
+    if (order.inventoryStatus === "deducted") {
+      await restoreOrderStock(order, session);
+      order.inventoryStatus = "restored";
+    }
+    order.orderStatus = "cancelled";
+    order.paymentProcessing = false;
+    await order.save({ session });
+    return order;
+  });
 
 /*
 ====================================
@@ -240,6 +201,7 @@ PUBLIC ORDER API
 module.exports = {
   createOrder,
   completePaidOrder,
+  cancelOrder,
   failOrder,
   getOrders,
   getOrderById,

@@ -98,6 +98,11 @@ const productSchema = new mongoose.Schema(
           default: 0,
           min: 0,
         },
+        legacyStock: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
         isActive: {
           type: Boolean,
           default: true,
@@ -153,6 +158,18 @@ const productSchema = new mongoose.Schema(
     stock: {
       type: Number,
       default: 0,
+      min: 0,
+    },
+
+    inventoryMode: {
+      type: String,
+      enum: ["legacy", "warehouse"],
+      default: "legacy",
+    },
+
+    legacyStock: {
+      type: Number,
+      default: null,
       min: 0,
     },
 

@@ -17,6 +17,12 @@ type ArrayFilterKey =
 
 function ProductListingPage() {
   const [searchParams] = useSearchParams();
+  const categoryParam = searchParams.get("category") ?? "";
+  return <ProductListingContent key={categoryParam} />;
+}
+
+function ProductListingContent() {
+  const [searchParams] = useSearchParams();
   const search = searchParams.get("search") ?? "";
 
   const {

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { FiPlus } from "react-icons/fi";
 import { toast } from "react-toastify";
 import { isAxiosError } from "axios";
@@ -14,6 +15,8 @@ import CategoryFormModal from "./components/categoryEditor/CategoryFormModal";
 import CategoryDeleteModal from "./components/categoryDelete/CategoryDeleteModal";
 
 function AdminCategoriesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const createRequested = searchParams.get("create") === "true";
   const {
     data: categories = [],
     isLoading,
@@ -33,12 +36,14 @@ function AdminCategoriesPage() {
   /*
    * Category editor state
    */
-  const [isFormOpen, setIsFormOpen] =
+  const [isFormOpenState, setIsFormOpen] =
     useState(false);
+  const isFormOpen = isFormOpenState || createRequested;
 
-  const [formMode, setFormMode] = useState<
+  const [formModeState, setFormMode] = useState<
     "create" | "edit"
   >("create");
+  const formMode = createRequested ? "create" : formModeState;
 
   const [selectedCategory, setSelectedCategory] =
     useState<Category | null>(null);
@@ -99,6 +104,14 @@ function AdminCategoriesPage() {
   const handleCloseForm = () => {
     setIsFormOpen(false);
     setSelectedCategory(null);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("create");
+        return next;
+      },
+      { replace: true }
+    );
   };
 
   /*

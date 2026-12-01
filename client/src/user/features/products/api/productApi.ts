@@ -9,6 +9,7 @@ export interface ProductQuery {
   featured?: boolean;
   deals?: boolean;
   inStock?: boolean;
+  rating?: string;
   sort?: string;
   minPrice?: number;
   maxPrice?: number;

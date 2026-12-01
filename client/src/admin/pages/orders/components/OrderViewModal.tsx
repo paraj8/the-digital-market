@@ -445,11 +445,11 @@ function OrderViewModal({
                       "
                     >
                       <p className="font-medium text-gray-200">
-                        {order.user.fullName}
+                        {order.user?.fullName ?? "Unknown Customer"}
                       </p>
 
                       <p className="mt-1 text-sm text-gray-500">
-                        {order.user.email}
+                        {order.user?.email ?? "Customer account unavailable"}
                       </p>
                     </div>
                   </section>

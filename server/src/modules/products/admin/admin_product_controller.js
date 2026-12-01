@@ -67,7 +67,8 @@ const createProduct = async (
     const product =
       await adminProductService.createProduct(
         req.body,
-        req.files
+        req.files,
+        req.user._id
       );
 
     res.status(201).json({
@@ -77,7 +78,7 @@ const createProduct = async (
       data: product,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });
@@ -97,7 +98,8 @@ const updateProduct = async (
       await adminProductService.updateProduct(
         req.params.id,
         req.body,
-        req.files
+        req.files,
+        req.user._id
       );
 
     res.status(200).json({
@@ -107,7 +109,7 @@ const updateProduct = async (
       data: product,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });
@@ -133,7 +135,7 @@ const deleteProduct = async (
       message: result.message,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
       message: error.message,
     });

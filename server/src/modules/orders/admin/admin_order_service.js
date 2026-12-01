@@ -1,6 +1,30 @@
 
 const Order = require("../order_model");
 const User = require("../../users/users_model");
+const orderService = require("../order_service");
+
+const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+
+const buildAdminOrderFilter = ({ status, paymentStatus } = {}) => {
+  if (status && !ORDER_STATUSES.includes(status)) {
+    throw new Error("Invalid order status filter");
+  }
+  if (paymentStatus && !PAYMENT_STATUSES.includes(paymentStatus)) {
+    throw new Error("Invalid payment status filter");
+  }
+  return {
+    ...(status ? { orderStatus: status } : {}),
+    ...(paymentStatus ? { paymentStatus } : {}),
+  };
+};
 
 /*
 ====================================
@@ -12,6 +36,7 @@ const getAllOrders = async ({
   page = 1,
   limit = 20,
   status,
+  paymentStatus,
   search,
 }) => {
   const currentPage = Math.max(
@@ -31,17 +56,7 @@ const getAllOrders = async ({
     (currentPage - 1) *
     perPage;
 
-  const filter = {};
-
-  /*
-  ====================================
-  STATUS FILTER
-  ====================================
-  */
-
-  if (status) {
-    filter.orderStatus = status;
-  }
+  const filter = buildAdminOrderFilter({ status, paymentStatus });
 
   /*
   ====================================
@@ -177,6 +192,10 @@ const updateOrderStatus =
       );
     }
 
+    if (orderStatus === "cancelled") {
+      return orderService.cancelOrder(orderId);
+    }
+
     /*
     Find order
     */
@@ -190,6 +209,13 @@ const updateOrderStatus =
       throw new Error(
         "Order not found"
       );
+    }
+    if (order.orderStatus === "cancelled") {
+      const error = new Error(
+        "A cancelled order cannot be reopened."
+      );
+      error.statusCode = 409;
+      throw error;
     }
 
     /*
@@ -247,6 +273,7 @@ const getOrderById = async (
 };
 
 module.exports = {
+  buildAdminOrderFilter,
   getAllOrders,
   updateOrderStatus,
   getOrderById,
