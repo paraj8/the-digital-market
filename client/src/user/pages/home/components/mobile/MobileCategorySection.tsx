@@ -1,12 +1,15 @@
 import { Link } from "react-router-dom";
 import { FiArrowRight } from "react-icons/fi";
+import { useNavigate } from "react-router-dom";
 
 import SectionHeader from "../../../../components/common/SectionHeader";
 
 import { useCategories } from "../../../../features/categories/hooks/useCategories";
 import type { Category } from "../../../../../shared/types/category";
+import { getCategoryIcon } from "../../../../../shared/utils/categoryIcons";
 
 function MobileCategorySection() {
+  const navigate = useNavigate();
   const {
     data: categories,
     isLoading,
@@ -93,6 +96,7 @@ function MobileCategorySection() {
         title="Shop by Category"
         subtitle="Explore our product categories"
         actionText="View All"
+        onAction={() => navigate("/categories")}
       />
 
       <div
@@ -107,10 +111,13 @@ function MobileCategorySection() {
         "
       >
         {activeCategories.map(
-          (category: Category) => (
+          (category: Category) => {
+            const CategoryIcon = getCategoryIcon(category.icon);
+
+            return (
             <Link
               key={category._id}
-              to={`/products?category=${category._id}`}
+              to={`/categories/${category.slug}`}
               className="
                 group
                 min-w-[140px]
@@ -173,6 +180,9 @@ function MobileCategorySection() {
                     to-transparent
                   "
                 />
+                <span className="absolute left-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-lg border border-white/20 bg-black/45 text-white shadow-sm backdrop-blur-sm">
+                  <CategoryIcon size={16} aria-hidden="true" />
+                </span>
               </div>
 
               <div className="flex items-center justify-between gap-2 p-3">
@@ -201,7 +211,8 @@ function MobileCategorySection() {
                 />
               </div>
             </Link>
-          )
+            );
+          }
         )}
       </div>
     </section>

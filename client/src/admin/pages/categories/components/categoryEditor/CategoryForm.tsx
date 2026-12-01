@@ -6,6 +6,7 @@ import { useUpdateCategory } from "../../../../../user/features/categories/hooks
 
 import CategoryFormFields from "./CategoryFormFields";
 import CategoryFormActions from "./CategoryFormActions";
+import { getCategoryIconOption } from "../../../../../shared/utils/categoryIcons";
 
 interface CategoryFormProps {
   mode: "create" | "edit";
@@ -29,6 +30,10 @@ function CategoryForm({
 
   const [description, setDescription] = useState(
     category?.description ?? ""
+  );
+
+  const [icon, setIcon] = useState(
+    getCategoryIconOption(category?.icon).id
   );
 
   const [isActive, setIsActive] = useState(
@@ -70,6 +75,8 @@ function CategoryForm({
       description.trim()
     );
 
+    formData.append("icon", icon);
+
     formData.append(
       "isActive",
       String(isActive)
@@ -108,6 +115,10 @@ function CategoryForm({
 
       onSuccess(result);
     } catch (err) {
+      if (mode === "edit") {
+        setIsActive(category?.isActive ?? true);
+      }
+
       setError(
         err instanceof Error
           ? err.message
@@ -141,12 +152,14 @@ function CategoryForm({
       <CategoryFormFields
         name={name}
         description={description}
+        icon={icon}
         isActive={isActive}
         sortOrder={sortOrder}
         image={image}
         existingImageUrl={existingImageUrl}
         onNameChange={setName}
         onDescriptionChange={setDescription}
+        onIconChange={setIcon}
         onIsActiveChange={setIsActive}
         onSortOrderChange={setSortOrder}
         onImageChange={setImage}

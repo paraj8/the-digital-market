@@ -8,6 +8,7 @@ export interface Category {
   name: string;
   slug: string;
   description: string;
+  icon?: string;
   image: CategoryImage;
   isActive: boolean;
   sortOrder: number;

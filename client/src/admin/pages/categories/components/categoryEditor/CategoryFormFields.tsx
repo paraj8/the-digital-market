@@ -1,10 +1,16 @@
-import type { ChangeEvent } from "react";
+import { useState, type ChangeEvent, type FocusEvent, type KeyboardEvent } from "react";
+import { FiChevronDown } from "react-icons/fi";
 
 import CategoryImageUpload from "./CategoryImageUpload";
+import {
+  CATEGORY_ICON_OPTIONS,
+  getCategoryIconOption,
+} from "../../../../../shared/utils/categoryIcons";
 
 interface CategoryFormFieldsProps {
   name: string;
   description: string;
+  icon: string;
   isActive: boolean;
   sortOrder: number;
   image: File | null;
@@ -12,6 +18,7 @@ interface CategoryFormFieldsProps {
 
   onNameChange: (value: string) => void;
   onDescriptionChange: (value: string) => void;
+  onIconChange: (value: string) => void;
   onIsActiveChange: (value: boolean) => void;
   onSortOrderChange: (value: number) => void;
   onImageChange: (file: File | null) => void;
@@ -22,17 +29,42 @@ interface CategoryFormFieldsProps {
 function CategoryFormFields({
   name,
   description,
+  icon,
   isActive,
   sortOrder,
   image,
   existingImageUrl,
   onNameChange,
   onDescriptionChange,
+  onIconChange,
   onIsActiveChange,
   onSortOrderChange,
   onImageChange,
   disabled = false,
 }: CategoryFormFieldsProps) {
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const selectedIconOption = getCategoryIconOption(icon);
+  const SelectedIcon = selectedIconOption.Icon;
+
+  const handleIconPickerBlur = (
+    event: FocusEvent<HTMLDivElement>
+  ) => {
+    if (
+      !(event.relatedTarget instanceof Node) ||
+      !event.currentTarget.contains(event.relatedTarget)
+    ) {
+      setIconPickerOpen(false);
+    }
+  };
+
+  const handleIconPickerKeyDown = (
+    event: KeyboardEvent<HTMLDivElement>
+  ) => {
+    if (event.key === "Escape") {
+      setIconPickerOpen(false);
+    }
+  };
+
   const handleSortOrderChange = (
     event: ChangeEvent<HTMLInputElement>
   ) => {
@@ -118,6 +150,92 @@ function CategoryFormFields({
         />
       </div>
 
+      {/* Category Icon */}
+      <div>
+        <label
+          id="category-icon-label"
+          className="mb-2 block text-sm font-medium text-gray-300"
+        >
+          Category Icon
+        </label>
+
+        <div
+          className="relative"
+          onBlur={handleIconPickerBlur}
+          onKeyDown={handleIconPickerKeyDown}
+        >
+          <button
+            type="button"
+            aria-labelledby="category-icon-label"
+            aria-haspopup="listbox"
+            aria-expanded={iconPickerOpen}
+            aria-controls="category-icon-options"
+            disabled={disabled}
+            onClick={() => setIconPickerOpen((open) => !open)}
+            className="
+              flex w-full items-center gap-3
+              rounded-xl border border-white/10
+              bg-slate-800/70 px-4 py-3
+              text-left text-sm text-white
+              transition hover:bg-slate-800
+              disabled:cursor-not-allowed disabled:opacity-50
+            "
+          >
+            <SelectedIcon size={20} className="text-violet-300" />
+            <span className="flex-1">{selectedIconOption.label}</span>
+            <span className="text-xs text-gray-500">
+              {selectedIconOption.id}
+            </span>
+            <FiChevronDown
+              aria-hidden="true"
+              className={`transition-transform ${iconPickerOpen ? "rotate-180" : ""}`}
+            />
+          </button>
+
+          {iconPickerOpen && (
+            <div
+              id="category-icon-options"
+              role="listbox"
+              aria-labelledby="category-icon-label"
+              className="
+                absolute z-30 mt-2 grid max-h-64 w-full
+                grid-cols-1 gap-1 overflow-y-auto
+                rounded-xl border border-white/10
+                bg-slate-900 p-2 shadow-xl
+                sm:grid-cols-2
+              "
+            >
+              {CATEGORY_ICON_OPTIONS.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="option"
+                  aria-selected={icon === id}
+                  disabled={disabled}
+                  onClick={() => {
+                    onIconChange(id);
+                    setIconPickerOpen(false);
+                  }}
+                  className="
+                    flex min-w-0 items-center gap-3
+                    rounded-lg px-3 py-2
+                    text-left text-sm text-gray-300
+                    transition hover:bg-white/10 hover:text-white
+                    aria-selected:bg-violet-500/15
+                    aria-selected:text-violet-200
+                    disabled:cursor-not-allowed disabled:opacity-50
+                  "
+                >
+                  <Icon size={18} className="shrink-0 text-violet-300" />
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <span className="text-[11px] text-gray-500">{id}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Image */}
       <CategoryImageUpload
         value={image}
@@ -179,6 +297,7 @@ function CategoryFormFields({
             type="button"
             role="switch"
             aria-checked={isActive}
+            aria-label="Category status"
             onClick={() =>
               onIsActiveChange(!isActive)
             }
@@ -213,13 +332,13 @@ function CategoryFormFields({
             >
               <span
                 className={`
-                  absolute top-1 h-4 w-4
+                  absolute left-1 top-1 h-4 w-4
                   rounded-full bg-white
                   shadow-sm transition-transform
                   ${
                     isActive
-                      ? "translate-x-6"
-                      : "translate-x-1"
+                      ? "translate-x-5"
+                      : "translate-x-0"
                   }
                 `}
               />

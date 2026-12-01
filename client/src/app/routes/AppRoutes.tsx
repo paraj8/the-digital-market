@@ -28,6 +28,8 @@ import AdminMessagesPage from "../../admin/pages/messages/AdminMessagesPage";
 // =====================================
 
 import HomePage from "../../user/pages/home/HomePage";
+import AllCategoriesPage from "../../user/pages/category/AllCategoriesPage";
+import CategoryLandingPage from "../../user/pages/category/CategoryLandingPage";
 import ProductDetailsPage from "../../user/pages/product/ProductDetailsPage";
 import ProductListingPage from "../../user/pages/product/ProductListingPage";
 
@@ -188,6 +190,18 @@ function AppRoutes() {
           <Route
             path="/products"
             element={<ProductListingPage />}
+          />
+
+          {/* All Categories */}
+          <Route
+            path="/categories"
+            element={<AllCategoriesPage />}
+          />
+
+          {/* Category Landing */}
+          <Route
+            path="/categories/:slug"
+            element={<CategoryLandingPage />}
           />
 
           {/* Product Details */}

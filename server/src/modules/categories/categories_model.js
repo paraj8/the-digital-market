@@ -22,6 +22,12 @@ const categorySchema = new mongoose.Schema(
       default: "",
     },
 
+    icon: {
+      type: String,
+      trim: true,
+      default: "grid",
+    },
+
     image: {
       url: {
         type: String,
