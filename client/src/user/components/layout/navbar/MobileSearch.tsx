@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useState,
 } from "react";
 import type { FormEvent } from "react";
@@ -17,6 +18,18 @@ function MobileSearch() {
         "search"
       ) ?? ""
   );
+  useEffect(() => {
+    const timeout =
+      window.setTimeout(() => {
+        setSearch(
+          new URLSearchParams(location.search).get(
+            "search"
+          ) ?? ""
+        );
+      }, 0);
+    return () =>
+      window.clearTimeout(timeout);
+  }, [location.search]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -42,7 +55,7 @@ function MobileSearch() {
   };
 
   return (
-    <div className="border-t border-white/10 p-3 md:hidden">
+    <div className="border-t border-white/10 px-2 py-1.5 md:hidden">
       <form
         onSubmit={handleSubmit}
         className="
@@ -50,7 +63,8 @@ function MobileSearch() {
           rounded-xl
           border border-white/10
           bg-white/5
-          px-3
+          h-9
+          px-2
         "
       >
         <FiSearch />
@@ -65,8 +79,8 @@ function MobileSearch() {
           className="
             w-full
             bg-transparent
-            px-3
-            py-2
+            px-2
+            py-1.5
             outline-none
           "
         />

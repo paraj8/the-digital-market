@@ -23,8 +23,10 @@ function ProductGrid({
       <div
         className="
           grid
-          gap-6
-          sm:grid-cols-2
+          grid-cols-2
+          gap-2
+          sm:gap-3
+          md:gap-6
           md:grid-cols-3
           lg:grid-cols-4
         "
@@ -96,8 +98,12 @@ function ProductGrid({
 <div
   className="
     grid
-    gap-6
-    grid-cols-[repeat(auto-fill,minmax(260px,1fr))]
+    grid-cols-2
+    gap-2
+    sm:gap-3
+    md:grid-cols-3
+    md:gap-6
+    lg:grid-cols-4
   "
 >
       {products.map((product) => (

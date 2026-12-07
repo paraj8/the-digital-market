@@ -34,14 +34,14 @@ function NavActions() {
   const wishlistCount = wishlist.length;
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-0 md:gap-2">
       {/* Wishlist */}
 
       <button
         onClick={() => navigate("/wishlist")}
         className="
           relative
-          hidden
+          flex
           h-10 w-10
           items-center
           justify-center
