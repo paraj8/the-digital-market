@@ -3,6 +3,10 @@ import { useSearchParams } from "react-router-dom";
 
 import ProductGrid from "../../components/product/ProductGrid";
 import ProductPagination from "../../components/product/ProductPagination";
+import MobileFilterDrawer from "../../components/product/MobileFilterDrawer";
+import { getActiveFilterCount } from "../../components/product/filterUtils";
+import { useState } from "react";
+import { FiFilter } from "react-icons/fi";
 
 import { useProducts } from "../../features/products/hooks/useProducts";
 import { useFilterOptions } from "../../features/products/hooks/useFilterOptions";
@@ -33,7 +37,10 @@ function ProductListingContent() {
     updateFilter,
     updatePrice,
     clearFilters,
+    applyFilters,
   } = useProductFilters();
+  const [filterDrawerOpen, setFilterDrawerOpen] =
+    useState(false);
 
   const {
     data: productData,
@@ -70,15 +77,13 @@ const removeFilter = (
     pagination?.total ??
     products.length;
 
-    console.log("Products:", products);
-console.log("Length:", products.length);
-
 return (
-<section className="mx-auto max-w-screen-2xl px-6 py-8">
+<section className="mx-auto max-w-screen-2xl px-2 py-3 md:px-6 md:py-8">
 
     {/* Filters */}
 
-<ProductFilterBar
+<div className="hidden md:block">
+  <ProductFilterBar
   options={filterOptions}
   filters={filters}
   page={page}
@@ -92,6 +97,44 @@ return (
   onRemoveFilter={removeFilter}
   onClearFilters={clearFilters}
 />
+  </div>
+
+  <div className="mb-2 flex h-10 items-center justify-between md:hidden">
+    <p className="min-w-0 truncate text-xs text-slate-400">
+      {totalProducts === 0
+        ? "Showing 0 of 0 products"
+        : `Showing ${(page - 1) * (query.limit ?? 12) + 1}-${Math.min(
+            page * (query.limit ?? 12),
+            totalProducts
+          )} of ${totalProducts} products`}
+    </p>
+    <button
+      type="button"
+      onClick={() => setFilterDrawerOpen(true)}
+      className="ml-2 flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-[#121826] px-3 text-xs font-medium"
+      aria-label={`Open filters, ${getActiveFilterCount(filters)} active`}
+    >
+      <FiFilter size={15} />
+      <span>Filters</span>
+      {getActiveFilterCount(filters) > 0 && (
+        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-violet-600 px-1 text-[10px] text-white">
+          {getActiveFilterCount(filters)}
+        </span>
+      )}
+    </button>
+  </div>
+
+  <MobileFilterDrawer
+    key={filterDrawerOpen ? "open" : "closed"}
+    open={filterDrawerOpen}
+    options={filterOptions}
+    filters={filters}
+    onClose={() => setFilterDrawerOpen(false)}
+    onApply={(draft) => {
+      applyFilters(draft);
+      setFilterDrawerOpen(false);
+    }}
+  />
 
     {/* Products */}
 

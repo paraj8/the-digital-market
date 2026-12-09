@@ -21,7 +21,8 @@ function ProductCard({
         group
         block
         overflow-hidden
-        rounded-2xl
+        rounded-xl
+        md:rounded-2xl
         border
         border-white/10
         bg-[#121826]
@@ -36,7 +37,7 @@ function ProductCard({
         product={product}
       />
 
-      <div className="p-3">
+      <div className="p-2 md:p-3">
         <ProductCardInfo
           product={product}
         />
@@ -48,7 +49,8 @@ function ProductCard({
 
         <span
           className="
-            mt-4
+            mt-2
+            md:mt-4
             flex
             w-full
             items-center
@@ -57,8 +59,11 @@ function ProductCard({
             bg-gradient-to-r
             from-violet-600
             to-blue-600
-            py-1.5
-            text-sm
+            h-9
+            md:h-auto
+            md:py-1.5
+            text-xs
+            md:text-sm
             font-medium
             text-white
             transition

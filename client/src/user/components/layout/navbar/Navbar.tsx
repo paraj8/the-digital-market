@@ -25,11 +25,14 @@ function Navbar({ onMenuClick }: Props) {
       <div
         className="
           mx-auto
-          flex h-16
+          flex h-14
+          md:h-16
           max-w-[1600px]
           items-center
-          gap-4
-          px-4
+          gap-3
+          px-2
+          md:gap-4
+          md:px-4
           lg:px-6
         "
       >

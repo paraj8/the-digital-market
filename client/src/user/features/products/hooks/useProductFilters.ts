@@ -10,16 +10,47 @@ import {
 import type { ProductFiltersState } from "../types/filter";
 
 export function useProductFilters() {
-  const [searchParams] =
+  const [searchParams, setSearchParams] =
     useSearchParams();
+
+  const readFiltersFromParams =
+    (): ProductFiltersState => {
+      const csv =
+        (key: string) =>
+          searchParams
+            .get(key)
+            ?.split(",")
+            .filter(Boolean) ?? [];
+      const numberParam =
+        (key: string) => {
+          const value =
+            searchParams.get(key);
+          if (!value) return undefined;
+          const parsed =
+            Number(value);
+          return Number.isFinite(parsed)
+            ? parsed
+            : undefined;
+        };
+
+      return {
+        categories: csv("category"),
+        brands: csv("brand"),
+        ratings: csv("rating"),
+        availability:
+          searchParams.get("inStock") === "true"
+            ? ["true"]
+            : [],
+        sort: csv("sort"),
+        minPrice: numberParam("minPrice"),
+        maxPrice: numberParam("maxPrice"),
+      };
+    };
 
   /* Search */
 
-  const [search, setSearch] =
-    useState(
-      () =>
-        searchParams.get("search") ?? ""
-    );
+  const search =
+    searchParams.get("search") ?? "";
 
   /* Pagination */
 
@@ -30,31 +61,51 @@ export function useProductFilters() {
 
   /* Filters */
 
-  const [filters, setFilters] =
-    useState<ProductFiltersState>(() => {
-      const category =
-        searchParams.get("category");
+  const filters =
+    readFiltersFromParams();
 
-      return {
-        categories: category
-          ? category
-              .split(",")
-              .filter(Boolean)
-          : [],
+  const syncParams =
+    (nextFilters: ProductFiltersState) => {
+      const next =
+        new URLSearchParams(searchParams);
+      const setCsv =
+        (key: string, values: string[]) => {
+          if (values.length > 0)
+            next.set(key, values.join(","));
+          else
+            next.delete(key);
+        };
 
-        brands: [],
+      setCsv("category", nextFilters.categories);
+      setCsv("brand", nextFilters.brands);
+      setCsv("rating", nextFilters.ratings);
+      setCsv("sort", nextFilters.sort);
 
-        ratings: [],
+      if (
+        nextFilters.availability.includes("true")
+      )
+        next.set("inStock", "true");
+      else
+        next.delete("inStock");
 
-        availability: [],
+      if (nextFilters.minPrice !== undefined)
+        next.set(
+          "minPrice",
+          String(nextFilters.minPrice)
+        );
+      else
+        next.delete("minPrice");
 
-        sort: [],
+      if (nextFilters.maxPrice !== undefined)
+        next.set(
+          "maxPrice",
+          String(nextFilters.maxPrice)
+        );
+      else
+        next.delete("maxPrice");
 
-        minPrice: undefined,
-
-        maxPrice: undefined,
-      };
-    });
+      setSearchParams(next);
+    };
 
   /* Update one filter */
 
@@ -65,11 +116,11 @@ export function useProductFilters() {
     value: ProductFiltersState[K]
   ) => {
     setPage(1);
-
-    setFilters((prev) => ({
-      ...prev,
+    const next = {
+      ...filters,
       [key]: value,
-    }));
+    };
+    syncParams(next);
   };
 
   /* Update price */
@@ -79,22 +130,19 @@ export function useProductFilters() {
     maxPrice?: number
   ) => {
     setPage(1);
-
-    setFilters((prev) => ({
-      ...prev,
+    const next = {
+      ...filters,
       minPrice,
       maxPrice,
-    }));
+    };
+    syncParams(next);
   };
 
   /* Reset */
 
   const clearFilters = () => {
     setPage(1);
-
-    setSearch("");
-
-    setFilters({
+    const next = {
       categories: [],
       brands: [],
       ratings: [],
@@ -102,7 +150,14 @@ export function useProductFilters() {
       sort: [],
       minPrice: undefined,
       maxPrice: undefined,
-    });
+    };
+    syncParams(next);
+  };
+
+  const applyFilters =
+    (nextFilters: ProductFiltersState) => {
+      setPage(1);
+      syncParams(nextFilters);
   };
 
   /* Backend Query */
@@ -170,8 +225,6 @@ export function useProductFilters() {
 
     /* actions */
 
-    setSearch,
-
     setPage,
 
     updateFilter,
@@ -179,5 +232,6 @@ export function useProductFilters() {
     updatePrice,
 
     clearFilters,
+    applyFilters,
   };
 }

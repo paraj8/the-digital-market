@@ -34,7 +34,8 @@ function ProductCardInfo({
       <h3
         className="
           line-clamp-2
-          text-sm
+          text-xs
+          md:text-sm
           font-medium
         "
       >
@@ -42,7 +43,7 @@ function ProductCardInfo({
       </h3>
 
       {product.brand && (
-        <p className="mt-2 text-xs text-slate-400">
+        <p className="mt-1 text-[10px] text-slate-400 md:mt-2 md:text-xs">
           {product.brand}
         </p>
       )}
