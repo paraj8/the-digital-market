@@ -1130,11 +1130,15 @@ function AdminAnalyticsPage() {
               title="Inventory overview"
               subtitle={`${formatNumber(
                 dashboard.inventoryAnalytics.activeWarehouseCount
-              )} active warehouse(s); estimates use current stock and prices.`}
+              )} active warehouse(s); stock totals show on-hand, reserved, and
+                available units. Valuations use available stock and current
+                prices.`}
             >
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {[
-                  ["Stock units", dashboard.inventoryAnalytics.totalStockUnits],
+                  ["On-hand units", dashboard.inventoryAnalytics.onHandStockUnits],
+                  ["Available units", dashboard.inventoryAnalytics.availableStockUnits],
+                  ["Reserved units", dashboard.inventoryAnalytics.reservedStockUnits],
                   ["Low-stock items", dashboard.inventoryAnalytics.lowStockItems],
                   ["Out of stock", dashboard.inventoryAnalytics.outOfStockItems],
                   [
@@ -1170,14 +1174,19 @@ function AdminAnalyticsPage() {
               </p>
               <div className="mt-5 space-y-3">
                 {dashboard.inventoryAnalytics.stockByWarehouse.map((row) => {
-                  const total = dashboard.inventoryAnalytics.totalStockUnits;
-                  const share = total ? (row.units / total) * 100 : 0;
+                  const total =
+                    dashboard.inventoryAnalytics.availableStockUnits;
+                  const share = total
+                    ? (row.availableUnits / total) * 100
+                    : 0;
                   return (
                     <div key={row.warehouseId ?? "legacy"}>
                       <div className="mb-1 flex items-center justify-between gap-3 text-sm">
                         <span className="truncate text-gray-300">{row.name}</span>
                         <span className="shrink-0 text-gray-400">
-                          {formatNumber(row.units)} units
+                          {formatNumber(row.units)} on hand ·{" "}
+                          {formatNumber(row.availableUnits)} available ·{" "}
+                          {formatNumber(row.reservedUnits)} reserved
                         </span>
                       </div>
                       <div className="h-2 overflow-hidden rounded-full bg-slate-800">

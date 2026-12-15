@@ -77,6 +77,8 @@ function CheckoutPaymentStatusPage() {
     isRazorpay
       ? razorpayStatus.isPaid
       : isPaid;
+  const reconciliationRequired =
+    isRazorpay && razorpayStatus.reconciliationRequired;
   const activeFailed =
     isRazorpay
       ? razorpayStatus.isFailed
@@ -364,6 +366,7 @@ function CheckoutPaymentStatusPage() {
         orderId={orderId}
         status={normalizedStatus}
         payment={activePayment}
+        reconciliationRequired={reconciliationRequired}
         loading={activeLoading}
         fetching={activeFetching}
         onRetry={handleRetry}

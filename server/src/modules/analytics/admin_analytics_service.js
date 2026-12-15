@@ -1567,6 +1567,9 @@ const getProductStockSummary = async (filters) => {
     .exec();
   return summary || {
     totalStockUnits: 0,
+    onHandStockUnits: 0,
+    reservedStockUnits: 0,
+    availableStockUnits: 0,
     stockItemCount: 0,
     lowStockItems: 0,
     outOfStockItems: 0,
@@ -1641,6 +1644,22 @@ const getProductStockSummary = async (filters) => {
         $group: {
           _id: { product: "$product", variantId: "$variantId" },
           quantity: { $sum: "$quantity" },
+          reservedQuantity: {
+            $sum: { $ifNull: ["$reservedQuantity", 0] },
+          },
+          availableQuantity: {
+            $sum: {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+              ],
+            },
+          },
           product: { $first: "$_analyticsProduct" },
           variant: { $first: "$_variant" },
         },
@@ -1648,6 +1667,8 @@ const getProductStockSummary = async (filters) => {
       {
         $project: {
           quantity: 1,
+          reservedQuantity: 1,
+          availableQuantity: 1,
           lowStockThreshold: {
             $ifNull: ["$product.lowStockThreshold", 0],
           },
@@ -1671,15 +1692,23 @@ const getProductStockSummary = async (filters) => {
       {
         $group: {
           _id: null,
-          totalStockUnits: { $sum: "$quantity" },
+          totalStockUnits: { $sum: "$availableQuantity" },
+          onHandStockUnits: { $sum: "$quantity" },
+          reservedStockUnits: { $sum: "$reservedQuantity" },
+          availableStockUnits: { $sum: "$availableQuantity" },
           stockItemCount: { $sum: 1 },
           lowStockItems: {
             $sum: {
               $cond: [
                 {
                   $and: [
-                    { $gt: ["$quantity", 0] },
-                    { $lte: ["$quantity", "$lowStockThreshold"] },
+                    { $gt: ["$availableQuantity", 0] },
+                    {
+                      $lte: [
+                        "$availableQuantity",
+                        "$lowStockThreshold",
+                      ],
+                    },
                   ],
                 },
                 1,
@@ -1688,23 +1717,29 @@ const getProductStockSummary = async (filters) => {
             },
           },
           outOfStockItems: {
-            $sum: { $cond: [{ $eq: ["$quantity", 0] }, 1, 0] },
+            $sum: {
+              $cond: [{ $eq: ["$availableQuantity", 0] }, 1, 0],
+            },
           },
           currentSellingValue: {
-            $sum: { $multiply: ["$quantity", "$currentPrice"] },
+            $sum: { $multiply: ["$availableQuantity", "$currentPrice"] },
           },
           recordedCostValue: {
             $sum: {
               $cond: [
                 { $gt: ["$costPrice", 0] },
-                { $multiply: ["$quantity", "$costPrice"] },
+                { $multiply: ["$availableQuantity", "$costPrice"] },
                 0,
               ],
             },
           },
           costCoveredUnits: {
             $sum: {
-              $cond: [{ $gt: ["$costPrice", 0] }, "$quantity", 0],
+              $cond: [
+                { $gt: ["$costPrice", 0] },
+                "$availableQuantity",
+                0,
+              ],
             },
           },
         },
@@ -1714,6 +1749,9 @@ const getProductStockSummary = async (filters) => {
       .exec();
     return summary || {
       totalStockUnits: 0,
+      onHandStockUnits: 0,
+      reservedStockUnits: 0,
+      availableStockUnits: 0,
       stockItemCount: 0,
       lowStockItems: 0,
       outOfStockItems: 0,
@@ -1783,6 +1821,22 @@ const getWarehouseStockRows = async (filters) => {
           name: { $first: "$_analyticsWarehouse.name" },
           code: { $first: "$_analyticsWarehouse.code" },
           units: { $sum: "$quantity" },
+          reservedUnits: {
+            $sum: { $ifNull: ["$reservedQuantity", 0] },
+          },
+          availableUnits: {
+            $sum: {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+              ],
+            },
+          },
           assignmentCount: { $sum: 1 },
         },
       },
@@ -1823,6 +1877,8 @@ const getWarehouseStockRows = async (filters) => {
       name: warehouse.name,
       code: warehouse.code,
       units: row?.units || 0,
+      reservedUnits: row?.reservedUnits || 0,
+      availableUnits: row?.availableUnits ?? row?.units ?? 0,
       assignmentCount: row?.assignmentCount || 0,
     };
   });
@@ -1832,6 +1888,8 @@ const getWarehouseStockRows = async (filters) => {
       name: "Legacy / unassigned stock",
       code: null,
       units: legacyStock?.[0]?.units || 0,
+      reservedUnits: 0,
+      availableUnits: legacyStock?.[0]?.units || 0,
       assignmentCount: null,
     });
   }
@@ -1909,8 +1967,18 @@ const getInventorySummary = async (filters) => {
         })
       : Warehouse.countDocuments({ isActive: true }),
   ]);
+  const reservedStockUnits =
+    summary.reservedStockUnits ??
+    stockByWarehouse.reduce((total, row) => total + row.reservedUnits, 0);
+  const availableStockUnits =
+    summary.availableStockUnits ?? summary.totalStockUnits;
   return {
     ...summary,
+    totalStockUnits: availableStockUnits,
+    onHandStockUnits:
+      summary.onHandStockUnits ?? availableStockUnits + reservedStockUnits,
+    reservedStockUnits,
+    availableStockUnits,
     activeWarehouseCount,
     stockByWarehouse,
   };

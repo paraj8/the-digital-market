@@ -25,6 +25,23 @@ const inventorySchema = new mongoose.Schema(
         message: "Inventory quantity must be a whole number",
       },
     },
+    reservedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: [
+        {
+          validator: Number.isInteger,
+          message: "Reserved inventory quantity must be a whole number",
+        },
+        {
+          validator(value) {
+            return value <= this.quantity;
+          },
+          message: "Reserved inventory quantity cannot exceed on-hand quantity",
+        },
+      ],
+    },
     isActive: {
       type: Boolean,
       default: true,

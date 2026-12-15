@@ -1,0 +1,1008 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+const {
+  assertShipmentEligibility,
+  summarizeShipmentProgress,
+  createShipmentService,
+} = require("../src/modules/shipping/shipment_service");
+const { ShippingError } = require("../src/modules/shipping/shipping_errors");
+const Shipment = require("../src/modules/shipping/shipment_model");
+const Order = require("../src/modules/orders/order_model");
+const orderService = require("../src/modules/orders/order_service");
+const adminOrderService = require("../src/modules/orders/admin/admin_order_service");
+const adminMiddleware = require("../src/middleware/admin_middleware");
+
+const objectId = (suffix) => suffix.padStart(24, "0");
+
+const destination = {
+  fullName: "Test Customer",
+  phone: "5550100",
+  addressLine1: "1 Test Road",
+  addressLine2: "",
+  landmark: "",
+  city: "Test City",
+  state: "Test State",
+  country: "India",
+  postalCode: "100001",
+  addressType: "home",
+};
+
+const makeFixture = (warehouseCount = 1) => {
+  const orderId = objectId("1");
+  const quoteId = objectId("2");
+  const reservationId = objectId("3");
+  const productId = objectId("4");
+  const warehouseEntries = Array.from({ length: warehouseCount }, (_, index) => {
+    const warehouseId = objectId(String(index + 5));
+    return {
+      warehouseId,
+      warehouseName: `Warehouse ${index + 1}`,
+      warehouseCode: `WH-${index + 1}`,
+      contactPerson: "Warehouse Contact",
+      phone: "5550101",
+      email: "",
+      addressLine1: "10 Depot Road",
+      addressLine2: "",
+      city: "Origin City",
+      state: "Origin State",
+      postalCode: `20000${index}`,
+      country: "India",
+    };
+  });
+  const allocations = warehouseEntries.map((warehouse, index) => ({
+    orderItemIndex: 0,
+    productId,
+    variantId: null,
+    quantity: 1,
+    warehouse,
+    reservationWarehouseId: warehouse.warehouseId,
+    packageNumber: index + 1,
+  }));
+  const quote = {
+    _id: quoteId,
+    status: "used",
+    boundOrder: orderId,
+    destination,
+    allocations: allocations.map((allocation) => ({
+      orderItemIndex: allocation.orderItemIndex,
+      productId: allocation.productId,
+      variantId: allocation.variantId,
+      quantity: allocation.quantity,
+      warehouse: {
+        ...allocation.warehouse,
+        quantity: allocation.quantity,
+      },
+    })),
+    packagePlan: {
+      packages: allocations.map((allocation) => ({
+        packageNumber: allocation.packageNumber,
+        orderItemIndex: 0,
+        productId,
+        variantId: null,
+        warehouseId: allocation.reservationWarehouseId,
+        quantity: 1,
+        actualWeightKg: 1,
+        volumetricWeightKg: 1,
+        chargeableWeightKg: 1,
+        lengthCm: 10,
+        widthCm: 10,
+        heightCm: 10,
+        volumeCm3: 1000,
+      })),
+    },
+  };
+  const reservation = {
+    _id: reservationId,
+    order: orderId,
+    status: "consumed",
+    consumedAt: new Date("2026-01-01T00:00:00.000Z"),
+    allocations: allocations.map((allocation) => ({
+      orderItemIndex: 0,
+      product: productId,
+      variantId: null,
+      warehouse: allocation.reservationWarehouseId,
+      quantity: 1,
+      warehouseSnapshot: {
+        warehouseName: allocation.warehouse.warehouseName,
+        warehouseCode: allocation.warehouse.warehouseCode,
+        city: allocation.warehouse.city,
+        state: allocation.warehouse.state,
+        postalCode: allocation.warehouse.postalCode,
+        country: allocation.warehouse.country,
+      },
+    })),
+  };
+  const order = {
+    _id: orderId,
+    user: objectId("9"),
+    orderStatus: "confirmed",
+    paymentMethod: "Razorpay",
+    paymentStatus: "paid",
+    paymentProvider: "Razorpay",
+    paymentCaptureStatus: "captured",
+    paymentCapturedAt: new Date("2026-01-01T00:00:00.000Z"),
+    razorpayPaymentId: "pay_captured",
+    inventoryStatus: "deducted",
+    reservationRequired: true,
+    customerShippingCharge: 0,
+    shippingCharge: 0,
+    inventoryReservation: reservationId,
+    shippingQuote: quoteId,
+    shippingDestination: destination,
+    fulfilmentStatus: "ready",
+    items: [
+      {
+        product: productId,
+        variantId: null,
+        quantity: warehouseCount,
+        inventoryMode: "warehouse",
+      },
+    ],
+  };
+  const shipments = [];
+  let nextShipmentNumber = 1;
+  const repository = {
+    async getOrder() {
+      return order;
+    },
+    async getQuote() {
+      return quote;
+    },
+    async getReservation() {
+      return reservation;
+    },
+    async listShipments() {
+      return shipments;
+    },
+    async findShipmentByKey(_orderId, shipmentKey) {
+      return shipments.find((shipment) => shipment.shipmentKey === shipmentKey) || null;
+    },
+    async getShipment(shipmentId) {
+      return shipments.find((shipment) => shipment._id === String(shipmentId)) || null;
+    },
+    async createShipment(document) {
+      if (shipments.some((shipment) => shipment.shipmentKey === document.shipmentKey)) {
+        const error = new Error("duplicate shipment key");
+        error.code = 11000;
+        throw error;
+      }
+      const shipment = {
+        ...document,
+        _id: objectId(String(nextShipmentNumber + 20)),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        attempts: document.attempts.map((attempt) => ({ ...attempt })),
+        tracking: { status: "unknown", lastFetchedAt: null, events: [] },
+        label: { url: null, contentType: null, retrievedAt: null },
+      };
+      nextShipmentNumber += 1;
+      shipments.push(shipment);
+      return shipment;
+    },
+    async saveShipment(shipment) {
+      shipment.updatedAt = new Date();
+      return shipment;
+    },
+    async saveOrder(savedOrder) {
+      Object.assign(order, savedOrder);
+      return order;
+    },
+  };
+  const trackingEventProcessor = {
+    async ingestEvents({ shipmentId }, events) {
+      const shipment = shipments.find((item) => item._id === String(shipmentId));
+      for (const event of events) {
+        const occurredAt = new Date(event.occurredAt);
+        if (!Number.isFinite(occurredAt.getTime())) continue;
+        if (
+          shipment.tracking.status === "delivered" &&
+          event.status !== "delivered"
+        ) {
+          continue;
+        }
+        if (
+          shipment.tracking.lastEventAt &&
+          occurredAt < shipment.tracking.lastEventAt
+        ) {
+          continue;
+        }
+        if (
+          shipment.tracking.lastEventAt &&
+          occurredAt.getTime() ===
+            shipment.tracking.lastEventAt.getTime() &&
+          event.status !== shipment.tracking.status &&
+          event.status !== "delivered"
+        ) {
+          continue;
+        }
+        shipment.tracking.status = event.status;
+        shipment.tracking.lastEventAt = occurredAt;
+        if (
+          [
+            "picked_up",
+            "in_transit",
+            "out_for_delivery",
+            "delivery_attempted",
+            "delivered",
+          ].includes(event.status) &&
+          !shipment.tracking.handedOverAt
+        ) {
+          shipment.tracking.handedOverAt = occurredAt;
+        }
+      }
+      Object.assign(
+        order,
+        summarizeShipmentProgress(
+          shipments,
+          quote.packagePlan.packages.length
+        )
+      );
+    },
+  };
+  return {
+    order,
+    quote,
+    reservation,
+    shipments,
+    repository,
+    trackingEventProcessor,
+  };
+};
+
+const makeProvider = (options = {}) => {
+  const trackingStatuses = new Map();
+  const state = {
+    createCalls: 0,
+    serviceabilityCalls: 0,
+    rateCalls: 0,
+    reconcileCalls: 0,
+    cancelCalls: 0,
+    nextReconciliation: { status: "unknown" },
+    nextCancellationReconciliation: { status: "unknown" },
+    throwOnCreate: false,
+    throwOnCancel: false,
+    acceptThenTimeout: false,
+    trackingStatuses,
+  };
+  const provider = {
+    id: options.id || "carrier_a",
+    getCapabilities: () => ({
+      serviceability: true,
+      rateEstimation: true,
+      shipmentCreation: true,
+      shipmentReconciliation: true,
+      cancellationReconciliation: true,
+      cancellation: true,
+      labelRetrieval: true,
+      tracking: true,
+    }),
+    async serviceability() {
+      state.serviceabilityCalls += 1;
+      return { serviceable: true };
+    },
+    async rateEstimate() {
+      state.rateCalls += 1;
+      return {
+        estimatedCost: 125,
+        currency: "INR",
+        estimatedDeliveryDays: 3,
+        historicalPerformance: null,
+      };
+    },
+    async createShipment() {
+      state.createCalls += 1;
+      if (state.acceptThenTimeout) {
+        state.nextReconciliation = {
+          status: "found",
+          shipmentReference: `ref-${state.createCalls}`,
+          awb: `awb-${state.createCalls}`,
+        };
+        throw new ShippingError(
+          "The courier request timed out.",
+          504,
+          "SHIPPING_PROVIDER_TIMEOUT"
+        );
+      }
+      if (state.throwOnCreate) {
+        throw new ShippingError(
+          "secret-bearing courier response with customer data",
+          504,
+          "SHIPPING_PROVIDER_TIMEOUT"
+        );
+      }
+      return {
+        shipmentReference: `ref-${state.createCalls}`,
+        awb: `awb-${state.createCalls}`,
+        actualCourierCost: { amount: 130, currency: "INR" },
+      };
+    },
+    async reconcileShipment(input) {
+      state.reconcileCalls += 1;
+      return input.reconciliationTarget === "cancellation"
+        ? state.nextCancellationReconciliation
+        : state.nextReconciliation;
+    },
+    async cancelShipment() {
+      state.cancelCalls += 1;
+      if (state.throwOnCancel) {
+        throw new ShippingError(
+          "The courier cancellation request timed out.",
+          504,
+          "SHIPPING_PROVIDER_TIMEOUT"
+        );
+      }
+      return { cancelled: true };
+    },
+    async retrieveLabel() {
+      return {
+        url: "https://labels.example.test/label.pdf",
+        contentType: "application/pdf",
+      };
+    },
+    async trackShipment(input) {
+      const status =
+        state.trackingStatuses.get(input.providerShipmentReference) ||
+        "pre_transit";
+      const statusTimes = {
+        shipment_created: "2026-01-01T00:00:00.000Z",
+        pickup_scheduled: "2026-01-01T01:00:00.000Z",
+        pre_transit: "2026-01-01T02:00:00.000Z",
+        picked_up: "2026-01-01T03:00:00.000Z",
+        in_transit: "2026-01-01T04:00:00.000Z",
+        out_for_delivery: "2026-01-01T05:00:00.000Z",
+        delivery_attempted: "2026-01-01T06:00:00.000Z",
+        exception: "2026-01-01T07:00:00.000Z",
+        lost: "2026-01-01T08:00:00.000Z",
+        delivered: "2026-01-01T09:00:00.000Z",
+      };
+      return {
+        status,
+        events: [
+          {
+            status,
+            eventCode: status,
+            providerEventId: `${input.providerShipmentReference}:${status}`,
+            occurredAt: statusTimes[status],
+          },
+        ],
+      };
+    },
+  };
+  return { provider, state };
+};
+
+const makeService = (fixture, provider, extra = {}) =>
+  createShipmentService({
+    providers: [provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+    configLoader: () => ({
+      scoringWeights: { cost: 0.6, eta: 0.4, performance: 0 },
+    }),
+    now: () => new Date("2026-01-02T00:00:00.000Z"),
+    trackingEventProcessor: fixture.trackingEventProcessor,
+    ...extra,
+  });
+
+test("shipment eligibility requires captured payment and a consumed matching reservation", () => {
+  const fixture = makeFixture();
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote: fixture.quote,
+      reservation: fixture.reservation,
+    })
+  );
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: { ...fixture.order, paymentCaptureStatus: "unknown" },
+        quote: fixture.quote,
+        reservation: fixture.reservation,
+      }),
+    { code: "SHIPMENT_PAYMENT_NOT_CAPTURED" }
+  );
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: fixture.order,
+        quote: fixture.quote,
+        reservation: { ...fixture.reservation, status: "active" },
+      }),
+    { code: "SHIPMENT_RESERVATION_NOT_CONSUMED" }
+  );
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: {
+          ...fixture.order,
+          shippingQuote: null,
+          paymentCaptureStatus: "unknown",
+        },
+        quote: null,
+        reservation: fixture.reservation,
+      }),
+    { code: "SHIPMENT_PAYMENT_NOT_CAPTURED" }
+  );
+});
+
+test("shipment progress stays partial until every required shipment reaches handover and delivery", () => {
+  const shipments = [
+    { bookingState: "booked", tracking: { status: "in_transit" } },
+    { bookingState: "booked", tracking: { status: "pre_transit" } },
+  ];
+  assert.deepEqual(summarizeShipmentProgress(shipments, 2), {
+    orderStatus: "processing",
+    fulfilmentStatus: "partially_shipped",
+  });
+  shipments[1].tracking.status = "in_transit";
+  assert.deepEqual(summarizeShipmentProgress(shipments, 2), {
+    orderStatus: "shipped",
+    fulfilmentStatus: "shipped",
+  });
+  shipments[0].tracking.status = "delivered";
+  shipments[1].tracking.status = "delivered";
+  assert.deepEqual(summarizeShipmentProgress(shipments, 2), {
+    orderStatus: "delivered",
+    fulfilmentStatus: "delivered",
+  });
+});
+
+test("shipment generation is idempotent and preserves separate warehouse shipments", async () => {
+  const fixture = makeFixture(2);
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [first, duplicate] = await Promise.all([
+    service.generateShipments(fixture.order._id, objectId("a")),
+    service.generateShipments(fixture.order._id, objectId("a")),
+  ]);
+  assert.equal(first.length, 2);
+  assert.equal(duplicate.length, 2);
+  assert.equal(fixture.shipments.length, 2);
+  assert.equal(state.createCalls, 2);
+  assert.equal(
+    new Set(fixture.shipments.map((shipment) => shipment.warehouse.warehouseId))
+      .size,
+    2
+  );
+  assert.equal(
+    fixture.shipments.every((shipment) => shipment.bookingState === "booked"),
+    true
+  );
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.fulfilmentStatus, "booked");
+});
+
+test("unknown booking must reconcile to confirmed absence before retry", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.throwOnCreate = true;
+  const service = makeService(fixture, provider);
+  const [unknown] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(unknown.bookingState, "booking_unknown");
+  assert.equal(unknown.attempts[0].status, "unknown");
+  assert.equal(unknown.attempts[0].safeMessage, "Courier request timed out.");
+  assert.doesNotMatch(
+    unknown.attempts[0].safeMessage,
+    /secret|customer data/i
+  );
+  await assert.rejects(
+    service.retryShipment(fixture.order._id, unknown._id),
+    { code: "SHIPMENT_RETRY_NOT_SAFE" }
+  );
+
+  state.nextReconciliation = { status: "not_found" };
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    unknown._id
+  );
+  assert.equal(reconciled.bookingState, "booking_failed");
+  assert.equal(reconciled.attempts.at(-1).retryable, true);
+
+  state.throwOnCreate = false;
+  const retried = await service.retryShipment(
+    fixture.order._id,
+    unknown._id
+  );
+  assert.equal(retried.bookingState, "booked");
+  assert.equal(state.createCalls, 2);
+  assert.equal(state.reconcileCalls, 1);
+});
+
+test("timeout after remote booking reconciles to the existing shipment without a retry", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.acceptThenTimeout = true;
+  const service = makeService(fixture, provider);
+  const [unknown] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(unknown.bookingState, "booking_unknown");
+
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    unknown._id
+  );
+  assert.equal(reconciled.bookingState, "booked");
+  assert.equal(reconciled.providerShipmentReference, "ref-1");
+  assert.equal(reconciled.awb, "awb-1");
+  await assert.rejects(
+    service.retryShipment(fixture.order._id, unknown._id),
+    { code: "SHIPMENT_RETRY_NOT_SAFE" }
+  );
+  assert.equal(state.createCalls, 1);
+});
+
+test("reconciliation that remains ambiguous never enables retry", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.throwOnCreate = true;
+  const service = makeService(fixture, provider);
+  const [unknown] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  const unresolved = await service.reconcileShipment(
+    fixture.order._id,
+    unknown._id
+  );
+  assert.equal(unresolved.bookingState, "booking_unknown");
+  await assert.rejects(
+    service.retryShipment(fixture.order._id, unknown._id),
+    { code: "SHIPMENT_RETRY_NOT_SAFE" }
+  );
+  assert.equal(state.createCalls, 1);
+});
+
+test("reconciliation cannot race an in-progress booking call", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.throwOnCreate = true;
+  const service = makeService(fixture, provider);
+  const [unknown] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  unknown.attempts[unknown.attempts.length - 1].status = "started";
+  unknown.attempts[unknown.attempts.length - 1].requestedAt = new Date(
+    "2026-01-02T00:00:00.000Z"
+  );
+  await assert.rejects(
+    service.reconcileShipment(fixture.order._id, unknown._id),
+    { code: "SHIPMENT_OPERATION_IN_PROGRESS" }
+  );
+  assert.equal(state.reconcileCalls, 0);
+});
+
+test("order and quote assumptions are rechecked before persisting a booking attempt", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  const originalServiceability = provider.serviceability;
+  provider.serviceability = async (...args) => {
+    fixture.quote.packagePlan.packages[0].lengthCm = 11;
+    return originalServiceability(...args);
+  };
+  const service = makeService(fixture, provider);
+  await assert.rejects(
+    service.generateShipments(fixture.order._id, objectId("a")),
+    { code: "SHIPMENT_INPUT_CHANGED" }
+  );
+  assert.equal(fixture.shipments.length, 0);
+});
+
+test("admin courier override requires and records an audit reason", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  const service = makeService(fixture, provider);
+  await assert.rejects(
+    service.generateShipments(fixture.order._id, objectId("a"), {
+      providerId: provider.id,
+      reason: "short",
+    }),
+    { code: "SHIPMENT_OVERRIDE_INVALID" }
+  );
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a"),
+    { providerId: provider.id, reason: "Use the preferred local courier" }
+  );
+  assert.equal(shipment.selection.mode, "admin_override");
+  assert.equal(
+    shipment.selection.override.adminUserId,
+    objectId("a")
+  );
+  assert.equal(
+    shipment.selection.override.reason,
+    "Use the preferred local courier"
+  );
+});
+
+test("supported courier cancellation is recorded without reopening order cancellation", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [booked] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  const cancelled = await service.cancelShipment(
+    fixture.order._id,
+    booked._id
+  );
+  assert.equal(cancelled.bookingState, "cancelled");
+  assert.equal(cancelled.attempts.at(-1).operation, "cancel");
+  assert.equal(cancelled.attempts.at(-1).status, "succeeded");
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.fulfilmentStatus, "shipment_cancelled");
+});
+
+test("delivered shipments cannot be cancelled and cancellation preserves tracking state", async () => {
+  const deliveredFixture = makeFixture();
+  const deliveredProvider = makeProvider();
+  const deliveredService = makeService(
+    deliveredFixture,
+    deliveredProvider.provider
+  );
+  const [deliveredShipment] = await deliveredService.generateShipments(
+    deliveredFixture.order._id,
+    objectId("a")
+  );
+  deliveredShipment.tracking.status = "delivered";
+  await assert.rejects(
+    deliveredService.cancelShipment(
+      deliveredFixture.order._id,
+      deliveredShipment._id
+    ),
+    { code: "SHIPMENT_ALREADY_DELIVERED" }
+  );
+  assert.equal(deliveredProvider.state.cancelCalls, 0);
+
+  const transitFixture = makeFixture();
+  const transitProvider = makeProvider();
+  const transitService = makeService(transitFixture, transitProvider.provider);
+  const [transitShipment] = await transitService.generateShipments(
+    transitFixture.order._id,
+    objectId("a")
+  );
+  transitShipment.tracking.status = "in_transit";
+  const cancelled = await transitService.cancelShipment(
+    transitFixture.order._id,
+    transitShipment._id
+  );
+  assert.equal(cancelled.bookingState, "cancelled");
+  assert.equal(cancelled.tracking.status, "in_transit");
+});
+
+test("failed shipments cannot be cancelled", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  shipment.bookingState = "booking_failed";
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_NOT_BOOKED" }
+  );
+  assert.equal(state.cancelCalls, 0);
+});
+
+test("ambiguous cancellation is reconciled without repeating the cancellation request", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.throwOnCancel = true;
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  const unknown = await service.cancelShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  assert.equal(unknown.bookingState, "cancellation_unknown");
+  assert.equal(unknown.attempts.at(-1).result, "unknown");
+  assert.equal(state.cancelCalls, 1);
+
+  state.nextCancellationReconciliation = { status: "active" };
+  const active = await service.reconcileShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  assert.equal(active.bookingState, "booked");
+  assert.equal(active.attempts.at(-1).reconciliationTarget, "cancellation");
+  assert.equal(active.attempts.at(-1).result, "shipment_active");
+  assert.equal(state.cancelCalls, 1);
+
+  await service.cancelShipment(fixture.order._id, shipment._id);
+  assert.equal(state.cancelCalls, 2);
+});
+
+test("cancellation reconciliation records confirmed cancellation and remains unknown when ambiguous", async () => {
+  for (const result of [
+    { status: "cancelled", expectedState: "cancelled", expectedResult: "cancellation_confirmed" },
+    { status: "unknown", expectedState: "cancellation_unknown", expectedResult: "unknown" },
+  ]) {
+    const fixture = makeFixture();
+    const { provider, state } = makeProvider();
+    state.throwOnCancel = true;
+    const service = makeService(fixture, provider);
+    const [shipment] = await service.generateShipments(
+      fixture.order._id,
+      objectId("a")
+    );
+    await service.cancelShipment(fixture.order._id, shipment._id);
+    state.nextCancellationReconciliation = { status: result.status };
+    const reconciled = await service.reconcileShipment(
+      fixture.order._id,
+      shipment._id
+    );
+    assert.equal(reconciled.bookingState, result.expectedState);
+    assert.equal(reconciled.attempts.at(-1).result, result.expectedResult);
+    assert.equal(state.cancelCalls, 1);
+  }
+});
+
+test("cancellation waits for an active tracking refresh and preserves its delivery update", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  let resolveTracking;
+  let markTrackingStarted;
+  const trackingStarted = new Promise((resolve) => {
+    markTrackingStarted = resolve;
+  });
+  provider.trackShipment = () =>
+    new Promise((resolve) => {
+      resolveTracking = resolve;
+      markTrackingStarted();
+    });
+  const trackingPromise = service.refreshTracking(
+    fixture.order._id,
+    shipment._id
+  );
+  await trackingStarted;
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_OPERATION_IN_PROGRESS" }
+  );
+  resolveTracking({
+    status: "delivered",
+    events: [
+      {
+        status: "delivered",
+        eventCode: "delivered",
+        occurredAt: "2026-01-01T10:00:00.000Z",
+      },
+    ],
+  });
+  await trackingPromise;
+  assert.equal(shipment.tracking.status, "delivered");
+  assert.equal(state.cancelCalls, 0);
+});
+
+test("partial shipment tracking does not mark the order delivered early", async () => {
+  const fixture = makeFixture(2);
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const shipments = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  state.trackingStatuses.set(
+    shipments[0].providerShipmentReference,
+    "in_transit"
+  );
+  state.trackingStatuses.set(
+    shipments[1].providerShipmentReference,
+    "pre_transit"
+  );
+  await service.refreshTracking(fixture.order._id, shipments[0]._id);
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.fulfilmentStatus, "partially_shipped");
+
+  state.trackingStatuses.set(
+    shipments[1].providerShipmentReference,
+    "in_transit"
+  );
+  await service.refreshTracking(fixture.order._id, shipments[1]._id);
+  assert.equal(fixture.order.orderStatus, "shipped");
+
+  state.trackingStatuses.set(
+    shipments[0].providerShipmentReference,
+    "delivered"
+  );
+  await service.refreshTracking(fixture.order._id, shipments[0]._id);
+  assert.equal(fixture.order.orderStatus, "shipped");
+
+  state.trackingStatuses.set(
+    shipments[1].providerShipmentReference,
+    "delivered"
+  );
+  await service.refreshTracking(fixture.order._id, shipments[1]._id);
+  assert.equal(fixture.order.orderStatus, "delivered");
+  assert.equal(fixture.order.fulfilmentStatus, "delivered");
+});
+
+test("tracking refresh preserves previously stored legacy history", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  const legacyEvent = {
+    status: "shipment_created",
+    occurredAt: "2025-12-31T10:00:00.000Z",
+    description: "Existing legacy scan",
+  };
+  shipment.tracking.events.push(legacyEvent);
+  state.trackingStatuses.set(
+    shipment.providerShipmentReference,
+    "in_transit"
+  );
+
+  await service.refreshTracking(fixture.order._id, shipment._id);
+  state.trackingStatuses.set(
+    shipment.providerShipmentReference,
+    "delivered"
+  );
+  await service.refreshTracking(fixture.order._id, shipment._id);
+
+  assert.deepEqual(shipment.tracking.events, [legacyEvent]);
+  assert.equal(shipment.tracking.status, "delivered");
+});
+
+test("shipment schema validates snapshots and has per-order idempotency indexes", async () => {
+  const indexes = Shipment.schema.indexes();
+  assert.ok(
+    indexes.some(
+      ([index, options]) =>
+        index.order === 1 &&
+        index.shipmentKey === 1 &&
+        options.unique === true
+    )
+  );
+  assert.ok(
+    indexes.some(
+      ([index, options]) => index.idempotencyKey === 1 && options.unique === true
+    )
+  );
+  assert.ok(
+    indexes.some(
+      ([index]) => index.bookingState === 1 && index.updatedAt === 1
+    )
+  );
+  const fixture = makeFixture();
+  const warehouse = fixture.quote.allocations[0].warehouse;
+  const shipment = new Shipment({
+    order: fixture.order._id,
+    quote: fixture.quote._id,
+    customer: fixture.order.user,
+    shipmentKey: "a".repeat(64),
+    providerId: "carrier_a",
+    warehouse,
+    destination: fixture.quote.destination,
+    packages: fixture.quote.packagePlan.packages,
+    paymentMode: "prepaid",
+    quotedCourierCost: { amount: 125, currency: "INR" },
+    idempotencyKey: "a".repeat(64),
+    bookingState: "booking_unknown",
+    attempts: [
+      {
+        operation: "book",
+        status: "started",
+        requestedAt: new Date(),
+        idempotencyKey: "a".repeat(64),
+      },
+    ],
+    selection: {
+      mode: "automatic",
+      reason: "Lowest eligible courier cost.",
+    },
+  });
+  await shipment.validate();
+});
+
+test("admin status changes cannot directly set fulfilment states", async () => {
+  const originalFindById = Order.findById;
+  const order = {
+    orderStatus: "confirmed",
+    reservationRequired: true,
+    inventoryStatus: "deducted",
+  };
+  try {
+    Order.findById = async () => order;
+    await assert.rejects(
+      adminOrderService.updateOrderStatus(objectId("1"), "shipped"),
+      { statusCode: 409, code: "ORDER_STATUS_REQUIRES_FULFILMENT_ACTION" }
+    );
+    await assert.rejects(
+      adminOrderService.updateOrderStatus(objectId("1"), "delivered"),
+      { statusCode: 409, code: "ORDER_STATUS_REQUIRES_FULFILMENT_ACTION" }
+    );
+  } finally {
+    Order.findById = originalFindById;
+  }
+});
+
+test("order cancellation is rejected after a booking attempt is persisted", async () => {
+  const originalStartSession = mongoose.startSession;
+  const originalFindById = Order.findById;
+  const originalShipmentExists = Shipment.exists;
+  const order = {
+    _id: objectId("1"),
+    orderStatus: "confirmed",
+    inventoryStatus: "not_deducted",
+    reservationRequired: false,
+    paymentStatus: "pending",
+    async save() {},
+  };
+  mongoose.startSession = async () => ({
+    async withTransaction(operation) {
+      return operation(this);
+    },
+    async endSession() {},
+  });
+  Order.findById = () => ({
+    session: async () => order,
+  });
+  Shipment.exists = () => ({
+    session: async () => ({ _id: objectId("b") }),
+  });
+  try {
+    await assert.rejects(
+      orderService.cancelOrder(order._id),
+      { code: "ORDER_SHIPMENT_ALREADY_STARTED", statusCode: 409 }
+    );
+    assert.equal(order.orderStatus, "confirmed");
+  } finally {
+    mongoose.startSession = originalStartSession;
+    Order.findById = originalFindById;
+    Shipment.exists = originalShipmentExists;
+  }
+});
+
+test("shipment admin authorization remains admin-only", () => {
+  const runMiddleware = (role) => {
+    let statusCode = null;
+    let nextCalled = false;
+    const response = {
+      status(value) {
+        statusCode = value;
+        return this;
+      },
+      json() {
+        return this;
+      },
+    };
+    adminMiddleware(
+      { user: { role } },
+      response,
+      () => {
+        nextCalled = true;
+      }
+    );
+    return { statusCode, nextCalled };
+  };
+  assert.deepEqual(runMiddleware("admin"), {
+    statusCode: null,
+    nextCalled: true,
+  });
+  assert.deepEqual(runMiddleware("staff"), {
+    statusCode: 403,
+    nextCalled: false,
+  });
+});

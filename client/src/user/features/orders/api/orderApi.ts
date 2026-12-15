@@ -42,6 +42,35 @@ export interface OrderSummary {
   createdAt: string;
 }
 
+export interface CustomerTrackingEvent {
+  eventCode: string;
+  status: string;
+  description: string;
+  location: {
+    city: string | null;
+    state: string | null;
+    country: string | null;
+  } | null;
+  occurredAt: string | null;
+  timestampIssue: "missing" | "invalid" | null;
+}
+
+export interface CustomerShipmentTimeline {
+  shipmentId: string;
+  providerId: string;
+  trackingIdentifier: string | null;
+  status: string;
+  bookingState: string;
+  events: CustomerTrackingEvent[];
+}
+
+export interface CustomerOrderTracking {
+  orderId: string;
+  orderStatus: string;
+  fulfilmentStatus: string;
+  shipments: CustomerShipmentTimeline[];
+}
+
 /*
 ====================================
 API RESPONSE TYPES
@@ -91,6 +120,16 @@ export const getOrderById =
         `/orders/${orderId}`
       );
 
+    return response.data.data;
+  };
+
+  export const getOrderTracking = async (
+    orderId: string
+  ): Promise<CustomerOrderTracking> => {
+    const response = await api.get<{
+      success: boolean;
+      data: CustomerOrderTracking;
+    }>(`/orders/${orderId}/tracking`);
     return response.data.data;
   };
 

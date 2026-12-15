@@ -7,6 +7,15 @@ const Order = require(
 const orderService = require(
   "../orders/order_service"
 );
+const { createShippingService } = require(
+  "../shipping/shipping_service"
+);
+const {
+  hasValidOrderServiceabilityEvidence,
+  isPhysicalOrder,
+} = require("../shipping/serviceability_evidence");
+
+const shippingService = createShippingService();
 
 const CASHFREE_BASE_URL =
   "https://sandbox.cashfree.com/pg";
@@ -48,6 +57,23 @@ const createCashfreeOrder = async ({
   notifyUrl,
 }) => {
   try {
+    const candidateOrder = await Order.findById(orderId);
+    if (!candidateOrder) {
+      throw new Error("Order not found");
+    }
+    const serviceabilityEvidence =
+      isPhysicalOrder(candidateOrder) &&
+      !hasValidOrderServiceabilityEvidence(candidateOrder)
+        ? await shippingService.verifyExistingOrderServiceability(
+            candidateOrder
+          )
+        : null;
+    await orderService.beginPaymentAttempt(
+      orderId,
+      "CashFree",
+      null,
+      serviceabilityEvidence
+    );
     const response =
       await axios.post(
         `${CASHFREE_BASE_URL}/orders`,
@@ -86,6 +112,11 @@ const createCashfreeOrder = async ({
         }
       );
 
+    await orderService.finishPaymentAttempt({
+      orderId,
+      provider: "CashFree",
+      providerOrderId: response.data.order_id || orderId,
+    });
     await Order.findByIdAndUpdate(orderId, {
       $set: {
         paymentProvider: "CashFree",

@@ -28,6 +28,107 @@ const parseInventoryMode = (value, fallback = "legacy") => {
   return mode;
 };
 
+const parseBooleanField = (value, fieldName) => {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  throw new Error(`Invalid ${fieldName} value`);
+};
+
+const normalizeProductBooleanFields = (data, current = {}) => {
+  for (const field of [
+    "isDigital",
+    "gstIncluded",
+    "trackInventory",
+    "allowBackorder",
+    "hasVariants",
+    "isActive",
+    "isFeatured",
+    "returnable",
+    "codAvailable",
+  ]) {
+    if (data[field] === undefined) continue;
+    if (data[field] === null || data[field] === "") {
+      delete data[field];
+      continue;
+    }
+    data[field] = parseBooleanField(data[field], field);
+  }
+};
+
+const normalizeShippingFields = (data, current = {}) => {
+  if (data.isDigital === null || data.isDigital === "") {
+    delete data.isDigital;
+  }
+  if (data.isDigital !== undefined && data.isDigital !== null && data.isDigital !== "") {
+    data.isDigital = parseBooleanField(data.isDigital, "isDigital");
+  }
+  const isDigital =
+    data.isDigital ?? current.isDigital ?? false;
+
+  if (data.weightInGrams !== undefined) {
+    const weightInGrams =
+      typeof data.weightInGrams === "number"
+        ? data.weightInGrams
+        : typeof data.weightInGrams === "string" && data.weightInGrams.trim() !== ""
+          ? Number(data.weightInGrams)
+          : NaN;
+    if (!isDigital && (!Number.isFinite(weightInGrams) || weightInGrams <= 0)) {
+      throw new Error("Physical products require a positive weight in grams");
+    }
+    if (isDigital) {
+      delete data.weightInGrams;
+      data.weight = 0;
+    } else {
+      data.weight = weightInGrams / 1000;
+      data.weightUnit = "kg";
+    }
+  } else if (!isDigital && data.weight !== undefined) {
+    // Backward compatibility: legacy API clients continue to send kilograms.
+    // This path intentionally does not reinterpret existing stored values.
+    const weightKg =
+      typeof data.weight === "number"
+        ? data.weight
+        : typeof data.weight === "string" && data.weight.trim() !== ""
+          ? Number(data.weight)
+          : NaN;
+    if (!Number.isFinite(weightKg) || weightKg <= 0) {
+      throw new Error("Physical products require a positive weight in kilograms");
+    }
+    data.weightUnit = "kg";
+  }
+
+  if (!isDigital && data.weightInGrams === undefined && data.weight === undefined) {
+    const currentWeight = Number(current.weight);
+    if (!Number.isFinite(currentWeight) || currentWeight <= 0) {
+      throw new Error("Physical products require a positive weight in grams");
+    }
+  }
+
+  delete data.weightInGrams;
+  if (isDigital) {
+    data.shippingRequired = false;
+    data.shippingChargeType = "free";
+  } else {
+    data.shippingRequired = true;
+    const requestedChargeType = data.shippingChargeType;
+    if (
+      requestedChargeType !== undefined &&
+      !["free", "charge"].includes(requestedChargeType)
+    ) {
+      throw new Error("Invalid shippingChargeType value");
+    }
+    if (requestedChargeType === undefined) {
+      data.shippingChargeType = current.shippingChargeType || "free";
+    }
+  }
+};
+
 const normalizeProductInventoryFlags = (data, current = {}) => {
   for (const field of ["trackInventory", "allowBackorder"]) {
     if (data[field] === undefined) {
@@ -189,14 +290,7 @@ const normalizeVariantData = async (
   productId
 ) => {
   if (data.hasVariants !== undefined) {
-    if (typeof data.hasVariants === "string") {
-      if (!["true", "false"].includes(data.hasVariants)) {
-        throw new Error("Invalid hasVariants value");
-      }
-      data.hasVariants = data.hasVariants === "true";
-    } else if (typeof data.hasVariants !== "boolean") {
-      throw new Error("Invalid hasVariants value");
-    }
+    data.hasVariants = parseBooleanField(data.hasVariants, "hasVariants");
   }
 
   parseArrayField(data, "variantAttributes");
@@ -381,6 +475,8 @@ const createProduct = async (
   adminUser = null
 ) => {
   delete data.legacyStock;
+  normalizeProductBooleanFields(data);
+  normalizeShippingFields(data);
   const inventoryMode = parseInventoryMode(data.inventoryMode);
   const assignments = parseWarehouseAssignments(data);
   if (inventoryMode === "warehouse") {
@@ -663,6 +759,8 @@ const getProductById = async (
       warehouse: entry.warehouse,
       variantId: entry.variantId ? String(entry.variantId) : null,
       quantity: entry.quantity,
+      reservedQuantity: entry.reservedQuantity ?? 0,
+      availableQuantity: entry.availableQuantity ?? entry.quantity,
       initialQuantity: entry.quantity,
     }));
   } else {
@@ -689,6 +787,9 @@ const updateProduct = async (
       "Product not found"
     );
   }
+
+  normalizeProductBooleanFields(data, product);
+  normalizeShippingFields(data, product);
 
   const requestedMode = parseInventoryMode(
     data.inventoryMode,
@@ -1147,4 +1248,7 @@ module.exports = {
   getProductById,
   updateProduct,
   deleteProduct,
+  normalizeShippingFields,
+  normalizeProductBooleanFields,
+  parseBooleanField,
 };

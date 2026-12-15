@@ -1,12 +1,25 @@
 const Address = require("./address_model");
 
+const normalizePostalCode = (value) => {
+  const postalCode =
+    typeof value === "string" ? value.trim() : "";
+  if (!/^[1-9]\d{5}$/.test(postalCode)) {
+    throw new Error("Please enter a valid six-digit PIN code.");
+  }
+  return postalCode;
+};
+
 // Add New Address
 
 const addAddress = async (
   userId,
   data
 ) => {
-  if (data.isDefault) {
+  const normalizedData = {
+    ...data,
+    postalCode: normalizePostalCode(data.postalCode),
+  };
+  if (normalizedData.isDefault) {
     await Address.updateMany(
       { user: userId },
       { isDefault: false }
@@ -14,7 +27,7 @@ const addAddress = async (
   }
 
   return await Address.create({
-    ...data,
+    ...normalizedData,
     user: userId,
   });
 };  
@@ -39,6 +52,12 @@ const updateAddress = async (
   addressId,
   data
 ) => {
+  const normalizedData = {
+    ...data,
+    ...(Object.prototype.hasOwnProperty.call(data, "postalCode")
+      ? { postalCode: normalizePostalCode(data.postalCode) }
+      : {}),
+  };
   const address =
     await Address.findOne({
       _id: addressId,
@@ -51,7 +70,7 @@ const updateAddress = async (
     );
   }
 
-  if (data.isDefault) {
+  if (normalizedData.isDefault) {
     await Address.updateMany(
       { user: userId },
       { isDefault: false }
@@ -60,7 +79,7 @@ const updateAddress = async (
 
   return await Address.findByIdAndUpdate(
     addressId,
-    data,
+    normalizedData,
     {
       new: true,
       runValidators: true,

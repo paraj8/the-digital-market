@@ -24,6 +24,7 @@ import {
   useDeleteProduct,
   useUpdateProduct,
 } from "../../hooks/useAdminProductMutations";
+import { buildAdminProductFormData } from "../../api/adminProductApi";
 import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 
 import type { Product } from "../../../shared/types/product";
@@ -313,98 +314,11 @@ const [viewProductId, setViewProductId] =
     files: File[],
     remainingExistingImages: Product["images"]
   ) => {
-    const formData = new FormData();
-
-    /* ===================================== */
-    /* PRODUCT FIELDS */
-    /* ===================================== */
-
-    Object.entries(form).forEach(
-      ([key, value]) => {
-        if (
-          value === undefined ||
-          value === null
-        ) {
-          return;
-        }
-
-        /*
-         * Category
-         *
-         * The frontend may have either:
-         * - category ObjectId
-         * - populated category object
-         */
-        if (key === "category") {
-          if (
-            typeof value === "object" &&
-            value !== null &&
-            "_id" in value
-          ) {
-            formData.append(
-              "category",
-              String(value._id)
-            );
-          } else if (value) {
-            formData.append(
-              "category",
-              String(value)
-            );
-          }
-
-          return;
-        }
-
-        /*
-         * Arrays such as tags.
-         */
-        if (Array.isArray(value)) {
-          formData.append(
-            key,
-            JSON.stringify(value)
-          );
-
-          return;
-        }
-
-        formData.append(
-          key,
-          String(value)
-        );
-      }
+    const formData = buildAdminProductFormData(
+      form,
+      formMode === "edit" ? remainingExistingImages : [],
+      files
     );
-
-    /* ===================================== */
-    /* EXISTING IMAGES */
-    /* ===================================== */
-
-    /*
-     * Send the images that the user decided
-     * to keep.
-     *
-     * The backend can compare these with
-     * the existing database images and
-     * delete removed Cloudinary images.
-     */
-    if (formMode === "edit") {
-      formData.append(
-        "existingImages",
-        JSON.stringify(
-          remainingExistingImages
-        )
-      );
-    }
-
-    /* ===================================== */
-    /* NEW IMAGES */
-    /* ===================================== */
-
-    files.forEach((file) => {
-      formData.append(
-        "images",
-        file
-      );
-    });
 
     /* ===================================== */
     /* SUBMIT */

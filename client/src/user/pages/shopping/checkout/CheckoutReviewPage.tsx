@@ -1,5 +1,10 @@
 
 import {
+  useMemo,
+  useState,
+} from "react";
+
+import {
   FiArrowLeft,
 } from "react-icons/fi";
 
@@ -9,6 +14,7 @@ import {
 } from "react-router-dom";
 
 import CheckoutHeader from "../../../components/checkout/CheckoutHeader";
+import CheckoutDelivery from "../../../components/checkout/CheckoutDelivery";
 import CheckoutReview from "../../../components/checkout/review/CheckoutReview";
 
 import { useCheckout } from "../../../features/checkout/hooks/useCheckout";
@@ -17,6 +23,21 @@ import { useRazorpay } from "../../../features/razorpay/hooks/useRazorpay";
 import { openRazorpayCheckout } from "../../../features/razorpay/utils/razorpay";
 import { useAvailableDiscounts } from "../../../features/discounts/hooks/useAvailableDiscounts";
 import { calculateDiscountEstimate } from "../../../features/discounts/utils/calculateDiscountEstimate";
+import {
+  useShippingQuote,
+} from "../../../features/checkout/hooks/useShippingQuote";
+import { useCheckoutServiceability } from "../../../features/checkout/hooks/useCheckoutServiceability";
+import { useShippingQuoteExpiry } from "../../../features/checkout/hooks/useShippingQuoteExpiry";
+import type { ShippingQuoteResponse } from "../../../features/checkout/types/shipping";
+import {
+  buildShippingCheckoutRequest,
+  getShippingCheckoutKey,
+  getShippingErrorMessage,
+  getShippingQuoteErrorCode,
+  hasPhysicalItems,
+  isServiceabilityStateValid,
+  isShippingCheckoutEnabled,
+} from "../../../features/checkout/shippingCheckout";
 
 function CheckoutReviewPage() {
   const { state } = useLocation();
@@ -31,6 +52,7 @@ function CheckoutReviewPage() {
   const {
     items,
     selectedAddress,
+    selectedAddressId,
     summary,
     placeOrder,
     isLoading,
@@ -38,6 +60,62 @@ function CheckoutReviewPage() {
     orderError,
     paymentMethod,
   } = useCheckout(state);
+  const {
+    mutateAsync: requestShippingQuote,
+    isPending: requestingShippingQuote,
+    error: shippingQuoteRequestError,
+  } = useShippingQuote();
+  const [shippingQuote, setShippingQuote] =
+    useState<ShippingQuoteResponse | null>(
+      state?.shippingQuote ?? null
+    );
+  const [shippingQuoteInputKey, setShippingQuoteInputKey] =
+    useState<string | null>(
+      state?.shippingQuoteInputKey ?? null
+    );
+  const [shippingQuoteError, setShippingQuoteError] =
+    useState<string | null>(null);
+  const checkoutMode =
+    state?.mode === "buyNow" ? "buyNow" : "cart";
+  const shippingRequest = useMemo(
+    () =>
+      buildShippingCheckoutRequest(
+        selectedAddressId,
+        checkoutMode,
+        items
+      ),
+    [selectedAddressId, checkoutMode, items]
+  );
+  const currentShippingInputKey = useMemo(
+    () =>
+      shippingRequest
+        ? getShippingCheckoutKey(
+            shippingRequest,
+            items,
+            selectedAddress
+          )
+        : null,
+    [shippingRequest, items, selectedAddress]
+  );
+  const requiresShipping = hasPhysicalItems(items);
+  const {
+    state: serviceabilityState,
+    isChecking: checkingServiceability,
+    verify: verifyServiceability,
+  } = useCheckoutServiceability(
+    shippingRequest,
+    currentShippingInputKey,
+    requiresShipping
+  );
+  const quoteExpired = useShippingQuoteExpiry(
+    shippingQuote?._id,
+    shippingQuote?.expiresAt
+  );
+  const currentQuoteIsValid =
+    isShippingCheckoutEnabled &&
+    shippingQuote !== null &&
+    shippingQuoteInputKey === currentShippingInputKey &&
+    !quoteExpired;
   const {
     data: availableDiscounts = [],
     isError: isDiscountQueryError,
@@ -88,7 +166,6 @@ function CheckoutReviewPage() {
     if (isPaymentLoading) {
       return;
     }
-
     navigate("/checkout", {
       state,
     });
@@ -104,7 +181,9 @@ function CheckoutReviewPage() {
     creatingOrder ||
     creatingCashfreeOrder ||
     creatingRazorpayOrder ||
-    verifyingRazorpayPayment;
+    verifyingRazorpayPayment ||
+    checkingServiceability ||
+    (isShippingCheckoutEnabled && requestingShippingQuote);
 
   /*
   ====================================
@@ -120,8 +199,51 @@ function CheckoutReviewPage() {
     if (isPaymentLoading) {
       return;
     }
+    setShippingQuoteError(null);
 
     try {
+      if (!selectedAddressId || !shippingRequest || !currentShippingInputKey) {
+        return;
+      }
+
+      let activeServiceabilityEvidenceId:
+        | string
+        | undefined;
+      if (requiresShipping) {
+        const serviceabilityResponse = isServiceabilityStateValid(
+          serviceabilityState,
+          currentShippingInputKey,
+          true,
+          Date.now()
+        )
+          ? serviceabilityState.response
+          : await verifyServiceability();
+        if (!serviceabilityResponse) {
+          return;
+        }
+        activeServiceabilityEvidenceId =
+          serviceabilityResponse.serviceabilityEvidenceId;
+      }
+
+      let activeShippingQuoteId: string | undefined;
+      if (isShippingCheckoutEnabled) {
+        const quoteHasNotExpired =
+          shippingQuote !== null &&
+          new Date(shippingQuote.expiresAt).getTime() > Date.now();
+        let validQuote =
+          currentQuoteIsValid && quoteHasNotExpired
+            ? shippingQuote
+            : null;
+        if (!validQuote) {
+          setShippingQuoteError(null);
+          validQuote =
+            await requestShippingQuote(shippingRequest);
+          setShippingQuote(validQuote);
+          setShippingQuoteInputKey(currentShippingInputKey);
+        }
+        activeShippingQuoteId = validQuote._id;
+      }
+
       /*
       --------------------------------
       STEP 1
@@ -133,7 +255,9 @@ function CheckoutReviewPage() {
         await placeOrder(
           typeof state?.couponCode === "string"
             ? state.couponCode.trim()
-            : undefined
+            : undefined,
+          activeShippingQuoteId,
+          activeServiceabilityEvidenceId
         );
 
       if (!order) {
@@ -312,6 +436,47 @@ function CheckoutReviewPage() {
         paymentSessionId
       );
     } catch (error) {
+      const errorCode = getShippingQuoteErrorCode(error);
+      if (
+        errorCode === "SHIPPING_SERVICEABILITY_EVIDENCE_EXPIRED" ||
+        errorCode === "SHIPPING_SERVICEABILITY_EVIDENCE_MISMATCH" ||
+        errorCode === "SHIPPING_SERVICEABILITY_EVIDENCE_CLAIM_FAILED"
+      ) {
+        await verifyServiceability();
+        return;
+      }
+      if (
+        isShippingCheckoutEnabled &&
+        shippingRequest &&
+        [
+          "SHIPPING_QUOTE_EXPIRED",
+          "SHIPPING_QUOTE_FINGERPRINT_MISMATCH",
+          "SHIPPING_QUOTE_CHECKOUT_MISMATCH",
+          "SHIPPING_QUOTE_INPUT_CHANGED",
+        ].includes(errorCode || "")
+      ) {
+        try {
+          if (requiresShipping) {
+            const serviceability = await verifyServiceability();
+            if (!serviceability) {
+              return;
+            }
+          }
+          const refreshedQuote =
+            await requestShippingQuote(shippingRequest);
+          setShippingQuote(refreshedQuote);
+          setShippingQuoteInputKey(currentShippingInputKey);
+          setShippingQuoteError(
+            "Checkout details changed. The delivery quote was refreshed; confirm again to continue."
+          );
+          return;
+        } catch (refreshError) {
+          setShippingQuoteError(
+            getShippingErrorMessage(refreshError)
+          );
+          return;
+        }
+      }
       console.error(
         "Payment initialization failed:",
         error
@@ -388,10 +553,20 @@ function CheckoutReviewPage() {
   */
 
   const displayError =
-    orderError ||
-    cashfreeError ||
-    razorpayCreateError ||
-    razorpayVerifyError;
+    shippingQuoteError ||
+    (shippingQuoteRequestError
+      ? getShippingErrorMessage(shippingQuoteRequestError)
+      : null) ||
+    (orderError instanceof Error ? orderError.message : null) ||
+    (cashfreeError
+      ? getShippingErrorMessage(cashfreeError)
+      : null) ||
+    (razorpayCreateError
+      ? getShippingErrorMessage(razorpayCreateError)
+      : null) ||
+    (razorpayVerifyError
+      ? getShippingErrorMessage(razorpayVerifyError)
+      : null);
 
   /*
   ====================================
@@ -435,6 +610,25 @@ function CheckoutReviewPage() {
         )}
       />
 
+      {(requiresShipping || isShippingCheckoutEnabled) && (
+        <div className="mt-6">
+          <CheckoutDelivery
+            enabled={isShippingCheckoutEnabled}
+            showServiceability={requiresShipping}
+            quote={currentQuoteIsValid ? shippingQuote : null}
+            loading={
+              checkingServiceability ||
+              (isShippingCheckoutEnabled &&
+                requestingShippingQuote)
+            }
+            error={shippingQuoteError}
+            serviceabilityStatus={serviceabilityState.status}
+            serviceabilityMessage={serviceabilityState.message}
+            onRetryServiceability={verifyServiceability}
+          />
+        </div>
+      )}
+
       {/* Error */}
 
       {displayError && (
@@ -450,9 +644,7 @@ function CheckoutReviewPage() {
             text-red-400
           "
         >
-          {displayError instanceof Error
-            ? displayError.message
-            : "Unable to initialize payment. Please try again."}
+          {displayError}
         </div>
       )}
 
@@ -475,8 +667,43 @@ function CheckoutReviewPage() {
               : null
           }
           paymentMethod={paymentMethod}
+          showShipping={
+            requiresShipping || isShippingCheckoutEnabled
+          }
+          deliveryEstimate={
+            currentQuoteIsValid && shippingQuote
+              ? (() => {
+                  const selectedOption =
+                    shippingQuote.providerOptions.find(
+                      (option) =>
+                        option.providerId ===
+                          shippingQuote.selectedCourier &&
+                        option.selected
+                    );
+                  if (
+                    selectedOption?.estimatedDeliveryDays === null ||
+                    selectedOption?.estimatedDeliveryDays === undefined
+                  ) {
+                    return null;
+                  }
+                  const days =
+                    selectedOption.estimatedDeliveryDays;
+                  return `${days} business ${days === 1 ? "day" : "days"}`;
+                })()
+              : null
+          }
           onConfirm={handleConfirm}
-          confirming={isPaymentLoading}
+          confirming={
+            creatingOrder ||
+            creatingCashfreeOrder ||
+            creatingRazorpayOrder ||
+            verifyingRazorpayPayment
+          }
+          verificationPending={
+            checkingServiceability ||
+            (isShippingCheckoutEnabled &&
+              requestingShippingQuote)
+          }
         />
       </div>
     </div>

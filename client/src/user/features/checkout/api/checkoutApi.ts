@@ -15,6 +15,10 @@ export interface CreateCheckoutOrderRequest {
 
   couponCode?: string;
 
+  shippingQuoteId?: string;
+
+  serviceabilityEvidenceId?: string;
+
   paymentMethod: PaymentMethod;
 
   mode: "cart" | "buyNow";
@@ -51,9 +55,38 @@ export interface CheckoutOrder {
     price: number;
     quantity: number;
     subtotal: number;
+    inventoryMode?: "legacy" | "warehouse" | "untracked";
+    stockDeductedQuantity?: number;
+    allocations?: {
+      warehouseId: string;
+      warehouseName: string;
+      warehouseCode: string;
+      quantity: number;
+    }[];
   }[];
 
   shippingAddress: string;
+  shippingDestination?: {
+    fullName: string;
+    phone: string;
+    addressLine1: string;
+    addressLine2?: string;
+    landmark?: string;
+    city: string;
+    state: string;
+    country: string;
+    postalCode: string;
+    addressType: "home" | "office" | "other";
+  } | null;
+  inventoryReservation?: string | null;
+  reservationExpiresAt?: string | null;
+  fulfilmentStatus?:
+    | "not_started"
+    | "reserved"
+    | "ready"
+    | "expired"
+    | "reconciliation_required";
+  reservationRequired?: boolean;
 
   coupon: string | null;
 
@@ -66,6 +99,11 @@ export interface CheckoutOrder {
   tax: number;
 
   shippingCharge: number;
+  customerShippingCharge?: number;
+  shippingMethod?: "none" | "free" | "charge";
+  shippingQuote?: string | null;
+  paymentAmountPaise?: number | null;
+  paymentCurrency?: string | null;
 
   totalAmount: number;
 

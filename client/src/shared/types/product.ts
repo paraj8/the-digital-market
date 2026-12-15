@@ -38,6 +38,8 @@ export interface ProductWarehouseAssignment {
   variantId: string | null;
   variantAttributes?: Record<string, string> | null;
   quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
   initialQuantity?: number;
 }
 
@@ -81,10 +83,13 @@ export interface Product {
 
   // Shipping
   weight: number;
+  weightUnit?: "kg";
+  weightInGrams?: number;
   length: number;
   width: number;
   height: number;
   shippingRequired: boolean;
+  shippingChargeType?: "free" | "charge";
   shippingClass: "light" | "medium" | "heavy";
 
   // Product Type

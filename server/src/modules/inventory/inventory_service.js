@@ -6,6 +6,9 @@ const InventoryAdjustment = require("./inventory_adjustment_model");
 
 const MAX_QUANTITY = 1_000_000;
 
+const getInventoryAvailableQuantity = (inventory) =>
+  Math.max(0, inventory.quantity - (inventory.reservedQuantity ?? 0));
+
 const createInventoryError = (message, statusCode = 400) => {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -187,7 +190,19 @@ const refreshProductStockSummary = async (productId, session) => {
     {
       $group: {
         _id: "$variantId",
-        quantity: { $sum: "$quantity" },
+        quantity: {
+          $sum: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  "$quantity",
+                  { $ifNull: ["$reservedQuantity", 0] },
+                ],
+              },
+            ],
+          },
+        },
       },
     },
   ])
@@ -216,8 +231,8 @@ const refreshProductStockSummary = async (productId, session) => {
   return product;
 };
 
-const getProductInventory = async (productId) =>
-  Inventory.find({
+const getProductInventory = async (productId) => {
+  const rows = await Inventory.find({
     product: productId,
     isActive: true,
   })
@@ -227,6 +242,12 @@ const getProductInventory = async (productId) =>
     )
     .sort({ warehouse: 1, variantId: 1 })
     .lean();
+  return rows.map((row) => ({
+    ...row,
+    reservedQuantity: row.reservedQuantity ?? 0,
+    availableQuantity: getInventoryAvailableQuantity(row),
+  }));
+};
 
 const getAvailableStock = async (
   productId,
@@ -255,7 +276,24 @@ const getAvailableStock = async (
     },
     { $unwind: "$warehouseRecord" },
     { $match: { "warehouseRecord.isActive": true } },
-    { $group: { _id: null, quantity: { $sum: "$quantity" } } },
+    {
+      $group: {
+        _id: null,
+        quantity: {
+          $sum: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  "$quantity",
+                  { $ifNull: ["$reservedQuantity", 0] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
   ]);
   if (session) {
     aggregate.session(session);
@@ -377,6 +415,13 @@ const syncProductAssignments = async ({
     }
     const current = existingByKey.get(key);
     const previousQuantity = current?.quantity ?? 0;
+    const reservedQuantity = current?.reservedQuantity ?? 0;
+    if (assignment.quantity < reservedQuantity) {
+      throw createInventoryError(
+        `Warehouse stock cannot be reduced below the ${reservedQuantity} reserved units.`,
+        409
+      );
+    }
 
     if (
       !warehouse.isActive &&
@@ -503,10 +548,21 @@ const adjustInventory = async ({
   if (inventory) {
     const filter = {
       _id: inventory._id,
-      quantity:
-        delta < 0
-          ? { $gte: Math.abs(delta) }
-          : { $lte: MAX_QUANTITY - delta },
+      ...(delta < 0
+        ? {
+            $expr: {
+              $gte: [
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+                Math.abs(delta),
+              ],
+            },
+          }
+        : { quantity: { $lte: MAX_QUANTITY - delta } }),
     };
     inventory = await Inventory.findOneAndUpdate(
       filter,
@@ -622,7 +678,17 @@ const deductWarehouseItem = async ({
     product: product._id,
     variantId: variantId ?? null,
     isActive: true,
-    quantity: { $gt: 0 },
+    $expr: {
+      $gt: [
+        {
+          $subtract: [
+            "$quantity",
+            { $ifNull: ["$reservedQuantity", 0] },
+          ],
+        },
+        0,
+      ],
+    },
   }).session(session);
   const warehouseIds = inventoryRows.map((entry) => entry.warehouse);
   const warehouses = await Warehouse.find({
@@ -635,7 +701,7 @@ const deductWarehouseItem = async ({
   const stocks = inventoryRows
     .map((entry) => ({
       entry,
-      quantity: entry.quantity,
+      quantity: getInventoryAvailableQuantity(entry),
       warehouse: warehousesById.get(String(entry.warehouse)),
     }))
     .filter((stock) => stock.warehouse);
@@ -648,7 +714,22 @@ const deductWarehouseItem = async ({
       {
         _id: allocation.entry._id,
         isActive: true,
-        quantity: { $gte: allocation.quantity },
+        $expr: {
+          $gte: [
+            {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+              ],
+            },
+            allocation.quantity,
+          ],
+        },
       },
       { $inc: { quantity: -allocation.quantity } },
       { new: true, session }
@@ -825,6 +906,18 @@ const listInventory = async ({
     { $unwind: "$warehouseRecord" },
     {
       $addFields: {
+        reservedQuantity: { $ifNull: ["$reservedQuantity", 0] },
+        availableQuantity: {
+          $max: [
+            0,
+            {
+              $subtract: [
+                "$quantity",
+                { $ifNull: ["$reservedQuantity", 0] },
+              ],
+            },
+          ],
+        },
         variant: {
           $first: {
             $filter: {
@@ -856,17 +949,17 @@ const listInventory = async ({
     });
   }
   if (status === "out-of-stock") {
-    pipeline.push({ $match: { quantity: 0 } });
+    pipeline.push({ $match: { availableQuantity: 0 } });
   }
   if (status === "low-stock") {
     pipeline.push({
       $match: {
         $expr: {
           $and: [
-            { $gt: ["$quantity", 0] },
+            { $gt: ["$availableQuantity", 0] },
             {
               $lte: [
-                "$quantity",
+                "$availableQuantity",
                 { $ifNull: ["$productRecord.lowStockThreshold", 5] },
               ],
             },
@@ -891,6 +984,8 @@ const listInventory = async ({
           $project: {
             _id: 1,
             quantity: 1,
+            reservedQuantity: 1,
+            availableQuantity: 1,
             isActive: 1,
             updatedAt: 1,
             variantId: 1,
@@ -1124,6 +1219,7 @@ const listAdjustments = async ({
 
 module.exports = {
   MAX_QUANTITY,
+  getInventoryAvailableQuantity,
   createInventoryError,
   parseObjectId,
   validateQuantity,

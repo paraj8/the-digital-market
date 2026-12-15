@@ -1,0 +1,1894 @@
+const crypto = require("crypto");
+const mongoose = require("mongoose");
+const Order = require("../orders/order_model");
+const InventoryReservation = require("../inventory/inventory_reservation_model");
+const ShippingQuote = require("./shipping_quote_model");
+const Shipment = require("./shipment_model");
+const { runMongoTransaction } = require("../../services/mongo_transaction_service");
+const { getShippingConfig } = require("./shipping_config");
+const { selectCourier } = require("./courier_selection_service");
+const { ShippingError } = require("./shipping_errors");
+const { assertProviderContract } = require("./shipping_provider_contract");
+const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
+const { summarizeShipmentProgress } = require("./shipment_progress");
+const { createTrackingEventService } = require("./tracking_event_service");
+
+const ID_FIELDS = [
+  "fullName",
+  "phone",
+  "addressLine1",
+  "addressLine2",
+  "landmark",
+  "city",
+  "state",
+  "country",
+  "postalCode",
+  "addressType",
+];
+const createShipmentError = (
+  message,
+  statusCode = 409,
+  code = "SHIPMENT_INVALID"
+) => new ShippingError(message, statusCode, code);
+
+const idString = (value) => (value == null ? null : String(value));
+
+const sameReference = (left, right) =>
+  idString(left?._id ?? left) === idString(right?._id ?? right);
+
+const findStartedAttempt = (shipment, operation) =>
+  [...shipment.attempts]
+    .reverse()
+    .find(
+      (attempt) =>
+        attempt.operation === operation && attempt.status === "started"
+    );
+
+const queryWithSession = (query, session) =>
+  session && typeof query.session === "function"
+    ? query.session(session)
+    : query;
+
+const createDefaultRepository = ({
+  orderModel = Order,
+  quoteModel = ShippingQuote,
+  reservationModel = InventoryReservation,
+  shipmentModel = Shipment,
+} = {}) => ({
+  async getOrder(orderId, session) {
+    return queryWithSession(orderModel.findById(orderId), session);
+  },
+  async getQuote(quoteId, session) {
+    return queryWithSession(quoteModel.findById(quoteId), session);
+  },
+  async getReservation(orderId, session) {
+    return queryWithSession(
+      reservationModel.findOne({ order: orderId }),
+      session
+    );
+  },
+  async listShipments(orderId, session) {
+    return queryWithSession(
+      shipmentModel.find({ order: orderId }).sort({ createdAt: 1 }),
+      session
+    );
+  },
+  async findShipmentByKey(orderId, shipmentKey, session) {
+    return queryWithSession(
+      shipmentModel.findOne({ order: orderId, shipmentKey }),
+      session
+    );
+  },
+  async getShipment(shipmentId, session) {
+    return queryWithSession(shipmentModel.findById(shipmentId), session);
+  },
+  async createShipment(document, session) {
+    const [shipment] = await shipmentModel.create([document], { session });
+    return shipment;
+  },
+  async saveShipment(shipment, session) {
+    await shipment.save({ session });
+    return shipment;
+  },
+  async saveOrder(order, session) {
+    await order.save({ session });
+    return order;
+  },
+});
+
+const comparableDestination = (destination) =>
+  Object.fromEntries(
+    ID_FIELDS.map((field) => [field, String(destination?.[field] ?? "")])
+  );
+
+const comparableWarehouse = (warehouse) => ({
+  warehouseId: idString(warehouse?.warehouseId),
+  warehouseName: String(warehouse?.warehouseName ?? ""),
+  warehouseCode: String(warehouse?.warehouseCode ?? ""),
+  city: String(warehouse?.city ?? ""),
+  state: String(warehouse?.state ?? ""),
+  postalCode: String(warehouse?.postalCode ?? ""),
+  country: String(warehouse?.country ?? ""),
+});
+
+const allocationKey = ({
+  orderItemIndex,
+  productId,
+  product,
+  variantId,
+  warehouseId,
+  warehouse,
+}) =>
+  [
+    orderItemIndex,
+    idString(productId ?? product),
+    idString(variantId),
+    idString(warehouseId ?? warehouse),
+  ].join(":");
+
+const aggregateAllocations = (allocations, getKey) => {
+  const totals = new Map();
+  for (const allocation of allocations || []) {
+    const key = getKey(allocation);
+    const quantity = Number(allocation.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw createShipmentError(
+        "Saved warehouse allocation details are invalid.",
+        409,
+        "SHIPMENT_ALLOCATION_INVALID"
+      );
+    }
+    totals.set(key, (totals.get(key) || 0) + quantity);
+  }
+  return totals;
+};
+
+const assertShipmentEligibility = ({ order, quote, reservation }) => {
+  if (!order || order.paymentStatus !== "paid") {
+    throw createShipmentError(
+      "Only paid orders can be shipped.",
+      409,
+      "SHIPMENT_PAYMENT_REQUIRED"
+    );
+  }
+  if (
+    order.paymentMethod !== "Razorpay" ||
+    order.paymentProvider !== "Razorpay" ||
+    order.paymentCaptureStatus !== "captured" ||
+    !order.paymentCapturedAt ||
+    !order.razorpayPaymentId
+  ) {
+    throw createShipmentError(
+      "A captured Razorpay payment is required before shipment booking.",
+      409,
+      "SHIPMENT_PAYMENT_NOT_CAPTURED"
+    );
+  }
+  if (
+    order.customerShippingCharge !== 0 ||
+    order.shippingCharge !== 0
+  ) {
+    throw createShipmentError(
+      "Customer shipping charges must remain zero.",
+      409,
+      "SHIPMENT_CUSTOMER_CHARGE_INVALID"
+    );
+  }
+  if (order.orderStatus === "cancelled") {
+    throw createShipmentError(
+      "Cancelled orders cannot be shipped.",
+      409,
+      "SHIPMENT_ORDER_CANCELLED"
+    );
+  }
+  if (
+    !["confirmed", "processing", "shipped", "delivered"].includes(
+      order.orderStatus
+    ) ||
+    [
+      "expired",
+      "reconciliation_required",
+      "reserved",
+      "not_started",
+    ].includes(order.fulfilmentStatus)
+  ) {
+    throw createShipmentError(
+      "The order is not in a fulfilment-ready state.",
+      409,
+      "SHIPMENT_ORDER_NOT_READY"
+    );
+  }
+  if (
+    order.reservationRequired !== true ||
+    order.inventoryStatus !== "deducted" ||
+    !order.inventoryReservation ||
+    !reservation ||
+    !sameReference(reservation.order, order._id) ||
+    !sameReference(reservation._id, order.inventoryReservation) ||
+    reservation.status !== "consumed" ||
+    !reservation.consumedAt
+  ) {
+    throw createShipmentError(
+      "A successfully consumed inventory reservation is required before shipment booking.",
+      409,
+      "SHIPMENT_RESERVATION_NOT_CONSUMED"
+    );
+  }
+  if (
+    !quote ||
+    !sameReference(order.shippingQuote, quote._id) ||
+    quote.status !== "used" ||
+    !sameReference(quote.boundOrder, order._id)
+  ) {
+    throw createShipmentError(
+      "A quote bound to this order is required before shipment booking.",
+      409,
+      "SHIPMENT_QUOTE_INVALID"
+    );
+  }
+  if (
+    !order.shippingDestination ||
+    JSON.stringify(comparableDestination(order.shippingDestination)) !==
+      JSON.stringify(comparableDestination(quote.destination))
+  ) {
+    throw createShipmentError(
+      "The saved order destination does not match the shipping quote.",
+      409,
+      "SHIPMENT_DESTINATION_MISMATCH"
+    );
+  }
+
+  const quotedAllocations = (quote.allocations || []).map((allocation) => ({
+    orderItemIndex: allocation.orderItemIndex,
+    productId: allocation.productId,
+    variantId: allocation.variantId,
+    warehouseId: allocation.warehouse?.warehouseId,
+    quantity: allocation.quantity,
+  }));
+  const quoteTotals = aggregateAllocations(quotedAllocations, allocationKey);
+  const reservationTotals = aggregateAllocations(
+    reservation.allocations,
+    allocationKey
+  );
+  if (
+    quoteTotals.size === 0 ||
+    quoteTotals.size !== reservationTotals.size ||
+    [...quoteTotals].some(
+      ([key, quantity]) => reservationTotals.get(key) !== quantity
+    )
+  ) {
+    throw createShipmentError(
+      "The consumed reservation does not match the quoted warehouse allocations.",
+      409,
+      "SHIPMENT_ALLOCATION_MISMATCH"
+    );
+  }
+  const reservationByKey = new Map(
+    reservation.allocations.map((allocation) => [
+      allocationKey(allocation),
+      allocation,
+    ])
+  );
+  for (const allocation of quote.allocations || []) {
+    const item = order.items?.[allocation.orderItemIndex];
+    const key = allocationKey({
+      orderItemIndex: allocation.orderItemIndex,
+      productId: allocation.productId,
+      variantId: allocation.variantId,
+      warehouseId: allocation.warehouse?.warehouseId,
+    });
+    const reserved = reservationByKey.get(key);
+    const quoteWarehouse = comparableWarehouse({
+      warehouseId: allocation.warehouse?.warehouseId,
+      ...allocation.warehouse,
+    });
+    const reservedWarehouse = comparableWarehouse({
+      warehouseId: reserved?.warehouse,
+      ...reserved?.warehouseSnapshot,
+    });
+    if (
+      Number(allocation.warehouse?.quantity) !== allocation.quantity ||
+      !item ||
+      item.inventoryMode !== "warehouse" ||
+      idString(item.product) !== idString(allocation.productId) ||
+      idString(item.variantId) !== idString(allocation.variantId) ||
+      !reserved ||
+      JSON.stringify(quoteWarehouse) !== JSON.stringify(reservedWarehouse)
+    ) {
+      throw createShipmentError(
+        "The reservation warehouse snapshot does not match the saved quote.",
+        409,
+        "SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH"
+      );
+    }
+  }
+
+  const packages = quote.packagePlan?.packages || [];
+  const packageTotals = aggregateAllocations(
+    packages.map((packageItem) => ({
+      orderItemIndex: packageItem.orderItemIndex,
+      productId: packageItem.productId,
+      variantId: packageItem.variantId,
+      warehouseId: packageItem.warehouseId,
+      quantity: packageItem.quantity,
+    })),
+    allocationKey
+  );
+  if (
+    [...packageTotals].some(
+      ([key, quantity]) =>
+        !quoteTotals.has(key) || quantity > quoteTotals.get(key)
+    )
+  ) {
+    throw createShipmentError(
+      "The saved package plan does not match the warehouse allocation.",
+      409,
+      "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH"
+    );
+  }
+  for (const [index, item] of (order.items || []).entries()) {
+    const allocatedQuantity = [...quoteTotals.entries()]
+      .filter(([key]) => Number(key.split(":")[0]) === index)
+      .reduce((sum, [, quantity]) => sum + quantity, 0);
+    const packagedQuantity = [...packageTotals.entries()]
+      .filter(([key]) => Number(key.split(":")[0]) === index)
+      .reduce((sum, [, quantity]) => sum + quantity, 0);
+    const expectedPackageQuantity =
+      item.shippingRequired === false ? 0 : item.quantity;
+    if (
+      (item.inventoryMode === "warehouse" &&
+        allocatedQuantity !== item.quantity) ||
+      packagedQuantity !== expectedPackageQuantity
+    ) {
+      throw createShipmentError(
+        "The saved warehouse allocations and package plan do not match the order items.",
+        409,
+        "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH"
+      );
+    }
+  }
+  for (const packageItem of packages) {
+    if (
+      ![
+        packageItem.actualWeightKg,
+        packageItem.volumetricWeightKg,
+        packageItem.chargeableWeightKg,
+        packageItem.lengthCm,
+        packageItem.widthCm,
+        packageItem.heightCm,
+        packageItem.volumeCm3,
+      ].every((value) => Number.isFinite(value) && value > 0)
+    ) {
+      throw createShipmentError(
+        "A package has invalid weight or dimensions.",
+        409,
+        "SHIPMENT_PACKAGE_MEASUREMENTS_INVALID"
+      );
+    }
+  }
+};
+
+const groupQuotePackages = (quote) => {
+  const groups = new Map();
+  for (const packageItem of quote.packagePlan.packages) {
+    const warehouseId = idString(packageItem.warehouseId);
+    if (!groups.has(warehouseId)) {
+      const allocation = (quote.allocations || []).find(
+        (candidate) =>
+          idString(candidate.warehouse?.warehouseId) === warehouseId
+      );
+      if (!allocation?.warehouse) {
+        throw createShipmentError(
+          "A package is missing its warehouse snapshot.",
+          409,
+          "SHIPMENT_WAREHOUSE_SNAPSHOT_MISSING"
+        );
+      }
+      groups.set(warehouseId, {
+        warehouse: {
+          ...allocation.warehouse.toObject?.(),
+          ...allocation.warehouse,
+        },
+        packages: [],
+      });
+    }
+    groups.get(warehouseId).packages.push(packageItem);
+  }
+  return [...groups.entries()].map(([warehouseId, group]) => ({
+    warehouseId,
+    ...group,
+  }));
+};
+
+const makeShipmentKey = (orderId, quoteId, group) =>
+  crypto
+    .createHash("sha256")
+    .update(
+      [
+        String(orderId),
+        String(quoteId),
+        group.warehouseId,
+        ...group.packages
+          .map(
+            (packageItem) =>
+              `${packageItem.packageNumber}:${packageItem.orderItemIndex}`
+          )
+          .sort(),
+      ].join("|")
+    )
+    .digest("hex");
+
+const packageSignature = (packageItem) => ({
+  packageNumber: packageItem.packageNumber,
+  orderItemIndex: packageItem.orderItemIndex,
+  productId: idString(packageItem.productId),
+  variantId: idString(packageItem.variantId),
+  warehouseId: idString(packageItem.warehouseId),
+  quantity: packageItem.quantity,
+  actualWeightKg: packageItem.actualWeightKg,
+  volumetricWeightKg: packageItem.volumetricWeightKg,
+  chargeableWeightKg: packageItem.chargeableWeightKg,
+  lengthCm: packageItem.lengthCm,
+  widthCm: packageItem.widthCm,
+  heightCm: packageItem.heightCm,
+  volumeCm3: packageItem.volumeCm3,
+});
+
+const assertShipmentMatchesQuote = (shipment, quote) => {
+  const warehouseId = idString(shipment.warehouse?.warehouseId);
+  const quoteAllocation = (quote.allocations || []).find(
+    (allocation) =>
+      idString(allocation.warehouse?.warehouseId) === warehouseId
+  );
+  const quotePackages = (quote.packagePlan?.packages || [])
+    .filter((packageItem) => idString(packageItem.warehouseId) === warehouseId)
+    .map(packageSignature)
+    .sort((left, right) => left.packageNumber - right.packageNumber);
+  const savedPackages = (shipment.packages || [])
+    .map(packageSignature)
+    .sort((left, right) => left.packageNumber - right.packageNumber);
+  if (
+    !sameReference(shipment.quote, quote._id) ||
+    JSON.stringify(quotePackages) !== JSON.stringify(savedPackages) ||
+    !quoteAllocation ||
+    JSON.stringify(comparableWarehouse(shipment.warehouse)) !==
+      JSON.stringify(
+        comparableWarehouse({
+          warehouseId,
+          ...quoteAllocation.warehouse,
+        })
+      ) ||
+    JSON.stringify(comparableDestination(shipment.destination)) !==
+      JSON.stringify(comparableDestination(quote.destination))
+  ) {
+    throw createShipmentError(
+      "The shipment snapshot no longer matches the saved quote.",
+      409,
+      "SHIPMENT_QUOTE_ASSUMPTIONS_CHANGED"
+    );
+  }
+};
+
+const shipmentInputFingerprint = ({ order, quote, reservation }) => {
+  const allocations = (reservation.allocations || [])
+    .map((allocation) => ({
+      key: allocationKey(allocation),
+      quantity: allocation.quantity,
+      warehouseSnapshot: allocation.warehouseSnapshot,
+    }))
+    .sort((left, right) => left.key.localeCompare(right.key));
+  const packages = (quote.packagePlan?.packages || [])
+    .map(packageSignature)
+    .sort((left, right) => left.packageNumber - right.packageNumber);
+  const items = (order.items || []).map((item) => ({
+    product: idString(item.product),
+    variantId: idString(item.variantId),
+    quantity: item.quantity,
+    inventoryMode: item.inventoryMode,
+    shippingRequired: item.shippingRequired !== false,
+  }));
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        orderId: idString(order._id),
+        paymentStatus: order.paymentStatus,
+        paymentProvider: order.paymentProvider,
+        paymentCaptureStatus: order.paymentCaptureStatus,
+        paymentCapturedAt: order.paymentCapturedAt,
+        reservationStatus: reservation.status,
+        consumedAt: reservation.consumedAt,
+        destination: comparableDestination(quote.destination),
+        allocations,
+        packages,
+        items,
+      })
+    )
+    .digest("hex");
+};
+
+const providerRequest = (group, destination, idempotencyKey) => ({
+  ...(idempotencyKey
+    ? {
+        clientReference: idempotencyKey,
+        idempotencyKey,
+      }
+    : {}),
+  warehouse: group.warehouse,
+  destination,
+  paymentMode: "prepaid",
+  packages: group.packages.map((packageItem) => ({
+    packageNumber: packageItem.packageNumber,
+    quantity: packageItem.quantity,
+    actualWeightKg: packageItem.actualWeightKg,
+    volumetricWeightKg: packageItem.volumetricWeightKg,
+    chargeableWeightKg: packageItem.chargeableWeightKg,
+    lengthCm: packageItem.lengthCm,
+    widthCm: packageItem.widthCm,
+    heightCm: packageItem.heightCm,
+  })),
+});
+
+const capabilitiesFor = (provider) => {
+  const capabilities = provider.getCapabilities() || {};
+  return {
+    shipmentCreation: capabilities.shipmentCreation === true,
+    shipmentReconciliation:
+      capabilities.shipmentReconciliation === true,
+    cancellationReconciliation:
+      capabilities.cancellationReconciliation === true,
+    cancellation: capabilities.cancellation === true,
+    labelRetrieval: capabilities.labelRetrieval === true,
+    tracking: capabilities.tracking === true,
+    trackingWebhookVerification:
+      capabilities.trackingWebhookVerification === true,
+  };
+};
+
+const selectProviderForGroup = async ({
+  providers,
+  group,
+  destination,
+  scoringWeights,
+  override,
+}) => {
+  const supported = providers
+    .map((provider) => assertProviderContract(provider))
+    .filter((provider) => {
+      const capabilities = capabilitiesFor(provider);
+      return (
+        capabilities.shipmentCreation &&
+        provider.getCapabilities().serviceability === true &&
+        provider.getCapabilities().rateEstimation === true
+      );
+    });
+
+  if (override) {
+    const provider = supported.find((candidate) => candidate.id === override.providerId);
+    if (!provider) {
+      const candidate = providers.find(
+        (item) => item.id === override.providerId
+      );
+      if (candidate?.id === "delhivery") {
+        throw new ShippingError(
+          "Delhivery shipment booking is unavailable until its account API contract is verified and configured.",
+          503,
+          "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
+        );
+      }
+      throw createShipmentError(
+        "The requested courier does not support verified shipment booking.",
+        422,
+        "SHIPMENT_PROVIDER_UNAVAILABLE"
+      );
+    }
+    return selectProvider(provider, group, destination, scoringWeights, override);
+  }
+
+  if (supported.length === 0) {
+    if (providers.some((provider) => provider.id === "delhivery")) {
+      throw new ShippingError(
+        "Delhivery shipment booking is unavailable until its account API contract is verified and configured.",
+        503,
+        "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
+      );
+    }
+    throw createShipmentError(
+      "No configured courier supports shipment booking.",
+      503,
+      "SHIPMENT_PROVIDER_UNAVAILABLE"
+    );
+  }
+
+  const rates = await Promise.all(
+    supported.map(async (provider) => {
+      const request = providerRequest(group, destination, "");
+      const serviceability = await provider.serviceability(request);
+      if (!serviceability.serviceable) {
+        return {
+          providerId: provider.id,
+          serviceable: false,
+          reason: serviceability.reason || "Route is not serviceable.",
+        };
+      }
+      const rate = await provider.rateEstimate(request);
+      return {
+        providerId: provider.id,
+        serviceable: true,
+        estimatedCost: rate.estimatedCost,
+        currency: rate.currency,
+        estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
+        historicalPerformance: rate.historicalPerformance ?? null,
+      };
+    })
+  );
+  const selection = selectCourier(rates, scoringWeights);
+  const provider = supported.find(
+    (candidate) => candidate.id === selection.providerId
+  );
+  const selectedRate = rates.find(
+    (rate) => rate.providerId === selection.providerId
+  );
+  return {
+    provider,
+    rate: selectedRate,
+    selection: {
+      mode: "automatic",
+      reason: selection.reason,
+      comparisons: selection.comparisons,
+      override: null,
+    },
+  };
+};
+
+const selectProvider = async (
+  provider,
+  group,
+  destination,
+  _scoringWeights,
+  override
+) => {
+  const request = providerRequest(group, destination, "");
+  const serviceability = await provider.serviceability(request);
+  if (!serviceability.serviceable) {
+    throw createShipmentError(
+      "The override courier is not serviceable for this warehouse and destination.",
+      409,
+      "SHIPMENT_OVERRIDE_NOT_SERVICEABLE"
+    );
+  }
+  const rate = await provider.rateEstimate(request);
+  return {
+    provider,
+    rate: {
+      providerId: provider.id,
+      serviceable: true,
+      estimatedCost: rate.estimatedCost,
+      currency: rate.currency,
+      estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
+      historicalPerformance: rate.historicalPerformance ?? null,
+      selected: true,
+      reason: "Selected by an authorized admin override.",
+    },
+    selection: {
+      mode: "admin_override",
+      reason: override.reason,
+      comparisons: [
+        {
+          providerId: provider.id,
+          serviceable: true,
+          estimatedCost: rate.estimatedCost,
+          currency: rate.currency,
+          estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
+          historicalPerformance: rate.historicalPerformance ?? null,
+          selected: true,
+          reason: "Selected by an authorized admin override.",
+        },
+      ],
+      override: {
+        adminUserId: override.adminUserId,
+        reason: override.reason,
+        createdAt: override.createdAt,
+      },
+    },
+  };
+};
+
+const normalizeOverride = (override, adminUserId, now) => {
+  if (override == null) {
+    return null;
+  }
+  const providerId =
+    typeof override.providerId === "string" ? override.providerId.trim() : "";
+  const reason =
+    typeof override.reason === "string" ? override.reason.trim() : "";
+  if (
+    !mongoose.Types.ObjectId.isValid(String(adminUserId)) ||
+    !/^[a-z0-9][a-z0-9_-]{1,63}$/i.test(providerId) ||
+    reason.length < 10 ||
+    reason.length > 500
+  ) {
+    throw createShipmentError(
+      "Courier override requires a valid provider ID and a reason of 10 to 500 characters.",
+      400,
+      "SHIPMENT_OVERRIDE_INVALID"
+    );
+  }
+  return {
+    providerId,
+    reason,
+    adminUserId,
+    createdAt: now,
+  };
+};
+
+const ensureProviderResponse = (response) => {
+  if (
+    !response ||
+    typeof response.shipmentReference !== "string" ||
+    !response.shipmentReference.trim() ||
+    (response.awb != null && typeof response.awb !== "string") ||
+    (response.actualCourierCost != null &&
+      (!Number.isFinite(response.actualCourierCost.amount) ||
+        response.actualCourierCost.amount < 0 ||
+        typeof response.actualCourierCost.currency !== "string"))
+  ) {
+    throw new ShippingError(
+      "The courier response could not be confirmed.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+};
+
+const SAFE_PROVIDER_FAILURES = {
+  SHIPPING_PROVIDER_TIMEOUT: "Courier request timed out.",
+  SHIPPING_PROVIDER_REJECTED: "Courier rejected the shipping request.",
+  SHIPPING_PROVIDER_RATE_LIMITED: "Courier rate limit was reached.",
+  SHIPPING_PROVIDER_UNAVAILABLE: "Courier is temporarily unavailable.",
+  SHIPPING_PROVIDER_RESPONSE_INVALID:
+    "Courier response could not be safely confirmed.",
+  SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED:
+    "Delhivery tracking response mapping is not verified; no tracking events were accepted.",
+  SHIPPING_TRACKING_WAYBILL_INVALID:
+    "A valid waybill is required to request tracking.",
+  DELHIVERY_API_CONTRACT_NOT_CONFIGURED:
+    "Delhivery booking is disabled until the account API contract is verified.",
+  SHIPPING_OPERATION_UNSUPPORTED:
+    "The selected courier does not support this operation.",
+};
+
+const safeProviderFailure = (error) => {
+  const code =
+    error instanceof ShippingError &&
+    Object.prototype.hasOwnProperty.call(
+      SAFE_PROVIDER_FAILURES,
+      error.code
+    )
+      ? error.code
+      : "SHIPPING_PROVIDER_OUTCOME_UNKNOWN";
+  return {
+    code,
+    message:
+      SAFE_PROVIDER_FAILURES[code] ||
+      "The courier outcome could not be confirmed. Reconcile before retrying.",
+  };
+};
+
+const isDuplicateKeyError = (error) =>
+  error?.code === 11000 || error?.code === "11000";
+
+const createShipmentService = ({
+  providers = [createDelhiveryAdapter()],
+  repository = createDefaultRepository(),
+  transactionRunner = runMongoTransaction,
+  configLoader = getShippingConfig,
+  now = () => new Date(),
+  trackingEventProcessor = createTrackingEventService(),
+} = {}) => {
+  const getContext = async (orderId, session) => {
+    if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
+      throw createShipmentError(
+        "Order ID is invalid.",
+        400,
+        "SHIPMENT_ORDER_ID_INVALID"
+      );
+    }
+    const order = await repository.getOrder(orderId, session);
+    if (!order) {
+      throw createShipmentError("Order was not found.", 404, "ORDER_NOT_FOUND");
+    }
+    let quote;
+    let reservation;
+    let shipments;
+    if (session) {
+      quote = order.shippingQuote
+        ? await repository.getQuote(order.shippingQuote, session)
+        : null;
+      reservation = order.inventoryReservation
+        ? await repository.getReservation(order._id, session)
+        : null;
+      shipments = await repository.listShipments(order._id, session);
+    } else {
+      [quote, reservation, shipments] = await Promise.all([
+        order.shippingQuote
+          ? repository.getQuote(order.shippingQuote)
+          : null,
+        order.inventoryReservation
+          ? repository.getReservation(order._id)
+          : null,
+        repository.listShipments(order._id),
+      ]);
+    }
+    assertShipmentEligibility({ order, quote, reservation });
+    return { order, quote, reservation, shipments };
+  };
+
+  const persistShipmentAndOrder = async (
+    orderId,
+    shipmentId,
+    mutateShipment,
+    { progress = true } = {}
+  ) =>
+    transactionRunner(async (session) => {
+      const context = await getContext(orderId, session);
+      const shipment = await repository.getShipment(shipmentId, session);
+      if (!shipment || !sameReference(shipment.order, context.order._id)) {
+        throw createShipmentError(
+          "Shipment was not found for this order.",
+          404,
+          "SHIPMENT_NOT_FOUND"
+        );
+      }
+      assertShipmentMatchesQuote(shipment, context.quote);
+      await mutateShipment(shipment, context, session);
+      await repository.saveShipment(shipment, session);
+      if (progress) {
+        const allShipments = await repository.listShipments(
+          context.order._id,
+          session
+        );
+        const expectedCount = groupQuotePackages(context.quote).length;
+        const state = summarizeShipmentProgress(allShipments, expectedCount);
+        context.order.orderStatus = state.orderStatus;
+        context.order.fulfilmentStatus = state.fulfilmentStatus;
+        await repository.saveOrder(context.order, session);
+      }
+      return shipment;
+    });
+
+  const executeBookingAttempt = async ({
+    orderId,
+    shipmentId,
+    provider,
+    request,
+  }) => {
+    try {
+      const response = await provider.createShipment(request);
+      ensureProviderResponse(response);
+      return await persistShipmentAndOrder(
+        orderId,
+        shipmentId,
+        (shipment) => {
+          shipment.bookingState = "booked";
+          shipment.providerShipmentReference =
+            response.shipmentReference.trim();
+          shipment.awb = response.awb?.trim() || null;
+          if (response.actualCourierCost) {
+            shipment.actualCourierCost = response.actualCourierCost;
+          }
+          const attempt = shipment.attempts.at(-1);
+          attempt.status = "succeeded";
+          attempt.finishedAt = now();
+          attempt.providerShipmentReference =
+            shipment.providerShipmentReference;
+          attempt.awb = shipment.awb;
+          attempt.errorCode = null;
+          attempt.safeMessage = null;
+          attempt.retryable = false;
+        }
+      );
+    } catch (error) {
+      const failure = safeProviderFailure(error);
+      return persistShipmentAndOrder(
+        orderId,
+        shipmentId,
+        (shipment) => {
+          shipment.bookingState = "booking_unknown";
+          const attempt = shipment.attempts.at(-1);
+          attempt.status = "unknown";
+          attempt.finishedAt = now();
+          attempt.errorCode = failure.code;
+          attempt.safeMessage = failure.message;
+          attempt.retryable = false;
+        }
+      );
+    }
+  };
+
+  const buildPlans = async (
+    context,
+    override,
+    groups = groupQuotePackages(context.quote)
+  ) => {
+    if (groups.length === 0) {
+      throw createShipmentError(
+        "This order has no warehouse shipment groups.",
+        409,
+        "SHIPMENT_PACKAGES_MISSING"
+      );
+    }
+    const config = configLoader();
+    return Promise.all(
+      groups.map(async (group) => {
+        const chosen = await selectProviderForGroup({
+          providers,
+          group,
+          destination: context.quote.destination,
+          scoringWeights: config.scoringWeights,
+          override,
+        });
+        const shipmentKey = makeShipmentKey(
+          context.order._id,
+          context.quote._id,
+          group
+        );
+        return {
+          group,
+          provider: chosen.provider,
+          rate: chosen.rate,
+          selection: chosen.selection,
+          shipmentKey,
+          idempotencyKey: shipmentKey,
+        };
+      })
+    );
+  };
+
+  const stageShipmentAttempts = async ({
+    orderId,
+    plans,
+    override,
+    inputFingerprint,
+  }) =>
+    transactionRunner(async (session) => {
+      const context = await getContext(orderId, session);
+      if (
+        shipmentInputFingerprint(context) !== inputFingerprint
+      ) {
+        throw createShipmentError(
+          "The order, reservation, or shipping quote changed while shipment booking was prepared.",
+          409,
+          "SHIPMENT_INPUT_CHANGED"
+        );
+      }
+      const staged = [];
+      const createdAt = now();
+      for (const plan of plans) {
+        const existing = await repository.findShipmentByKey(
+          context.order._id,
+          plan.shipmentKey,
+          session
+        );
+        if (existing) {
+          staged.push({ shipment: existing, shouldBook: false });
+          continue;
+        }
+        if (!["confirmed", "processing"].includes(context.order.orderStatus)) {
+          throw createShipmentError(
+            "All shipment groups have already progressed beyond booking.",
+            409,
+            "SHIPMENT_ALREADY_IN_PROGRESS"
+          );
+        }
+        const capabilities = capabilitiesFor(plan.provider);
+        const shipment = await repository.createShipment(
+          {
+            order: context.order._id,
+            quote: context.quote._id,
+            customer: context.order.user,
+            shipmentKey: plan.shipmentKey,
+            providerId: plan.provider.id,
+            providerCapabilities: capabilities,
+            warehouse: {
+              warehouseId: plan.group.warehouseId,
+              ...plan.group.warehouse,
+            },
+            destination: context.quote.destination,
+            packages: plan.group.packages,
+            paymentMode: "prepaid",
+            quotedCourierCost: {
+              amount: plan.rate.estimatedCost,
+              currency: plan.rate.currency,
+            },
+            providerShipmentReference: null,
+            awb: null,
+            idempotencyKey: plan.idempotencyKey,
+            bookingState: "booking_unknown",
+            attempts: [
+              {
+                operation: "book",
+                status: "started",
+                requestedAt: createdAt,
+                idempotencyKey: plan.idempotencyKey,
+              },
+            ],
+            selection: {
+              ...plan.selection,
+              override: override || null,
+            },
+          },
+          session
+        );
+        staged.push({
+          shipment,
+          shouldBook: true,
+          provider: plan.provider,
+          request: providerRequest(
+            plan.group,
+            context.quote.destination,
+            plan.idempotencyKey
+          ),
+        });
+      }
+      if (staged.some((entry) => entry.shouldBook)) {
+        context.order.orderStatus = "processing";
+        context.order.fulfilmentStatus = "booking_unknown";
+        await repository.saveOrder(context.order, session);
+      }
+      return staged;
+    });
+
+  const findOrderAndShipment = async (orderId, shipmentId) => {
+    if (
+      !mongoose.Types.ObjectId.isValid(String(orderId)) ||
+      !mongoose.Types.ObjectId.isValid(String(shipmentId))
+    ) {
+      throw createShipmentError(
+        "Shipment or order ID is invalid.",
+        400,
+        "SHIPMENT_ID_INVALID"
+      );
+    }
+    const context = await getContext(orderId);
+    const shipment = await repository.getShipment(shipmentId);
+    if (!shipment || !sameReference(shipment.order, context.order._id)) {
+      throw createShipmentError(
+        "Shipment was not found for this order.",
+        404,
+        "SHIPMENT_NOT_FOUND"
+      );
+    }
+    assertShipmentMatchesQuote(shipment, context.quote);
+    const provider = providers.find(
+      (candidate) => candidate.id === shipment.providerId
+    );
+    if (!provider) {
+      throw createShipmentError(
+        "The shipment courier is no longer configured.",
+        503,
+        "SHIPMENT_PROVIDER_UNAVAILABLE"
+      );
+    }
+    assertProviderContract(provider);
+    return { ...context, shipment, provider };
+  };
+
+  const startAttempt = async (
+    orderId,
+    shipmentId,
+    operation,
+    {
+      nextState,
+      retryable = false,
+      expectedState = null,
+      expectedLastAttemptStatus = null,
+      reconciliationTarget = null,
+      rejectDelivered = false,
+    } = {}
+  ) =>
+    transactionRunner(async (session) => {
+      const context = await getContext(orderId, session);
+      const shipment = await repository.getShipment(shipmentId, session);
+      if (!shipment || !sameReference(shipment.order, context.order._id)) {
+        throw createShipmentError(
+          "Shipment was not found for this order.",
+          404,
+          "SHIPMENT_NOT_FOUND"
+        );
+      }
+      assertShipmentMatchesQuote(shipment, context.quote);
+      if (rejectDelivered && shipment.tracking?.status === "delivered") {
+        throw createShipmentError(
+          "A delivered shipment cannot be cancelled.",
+          409,
+          "SHIPMENT_ALREADY_DELIVERED"
+        );
+      }
+      if (
+        (expectedState && shipment.bookingState !== expectedState) ||
+        (expectedLastAttemptStatus &&
+          shipment.attempts.at(-1)?.status !== expectedLastAttemptStatus)
+      ) {
+        throw createShipmentError(
+          "The shipment state changed before this operation could start.",
+          409,
+          "SHIPMENT_STATE_CHANGED"
+        );
+      }
+      const lastAttempt = shipment.attempts.at(-1);
+      const activeTrackingAttempt = findStartedAttempt(
+        shipment,
+        "tracking"
+      );
+      if (
+        operation === "cancel" &&
+        activeTrackingAttempt &&
+        now().getTime() -
+          new Date(activeTrackingAttempt.requestedAt).getTime() <
+          2 * 60 * 1000
+      ) {
+        throw createShipmentError(
+          "A tracking refresh is in progress; retry cancellation after it completes.",
+          409,
+          "SHIPMENT_OPERATION_IN_PROGRESS"
+        );
+      }
+      if (
+        ["book", "reconcile"].includes(operation) &&
+        ["book", "reconcile", "cancel"].includes(
+          lastAttempt?.operation
+        ) &&
+        lastAttempt.status === "started" &&
+        now().getTime() - new Date(lastAttempt.requestedAt).getTime() <
+          2 * 60 * 1000
+      ) {
+        throw createShipmentError(
+          "A reconciliation attempt is already in progress.",
+          409,
+          "SHIPMENT_OPERATION_IN_PROGRESS"
+        );
+      }
+      const requestedAt = now();
+      shipment.attempts.push({
+        operation,
+        reconciliationTarget,
+        status: "started",
+        requestedAt,
+        idempotencyKey: shipment.idempotencyKey,
+        retryable,
+      });
+      if (nextState) {
+        shipment.bookingState = nextState;
+      }
+      await repository.saveShipment(shipment, session);
+      if (["book", "reconcile"].includes(operation)) {
+        context.order.orderStatus = "processing";
+        context.order.fulfilmentStatus = "booking_unknown";
+        await repository.saveOrder(context.order, session);
+      }
+      return shipment;
+    });
+
+  const finishAuxiliaryAttempt = async (
+    orderId,
+    shipmentId,
+    operation,
+    mutateShipment
+  ) =>
+    transactionRunner(async (session) => {
+      const context = await getContext(orderId, session);
+      const shipment = await repository.getShipment(shipmentId, session);
+      if (!shipment || !sameReference(shipment.order, context.order._id)) {
+        throw createShipmentError(
+          "Shipment was not found for this order.",
+          404,
+          "SHIPMENT_NOT_FOUND"
+        );
+      }
+      assertShipmentMatchesQuote(shipment, context.quote);
+      const attempt = findStartedAttempt(shipment, operation);
+      if (!attempt) {
+        throw createShipmentError(
+          "The shipment operation attempt is no longer active.",
+          409,
+          "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+        );
+      }
+      await mutateShipment(shipment, context, attempt);
+      attempt.finishedAt = now();
+      await repository.saveShipment(shipment, session);
+      return shipment;
+    });
+
+  return {
+    async listTrackingHistory(orderId, shipmentId) {
+      if (
+        !mongoose.Types.ObjectId.isValid(String(orderId)) ||
+        !mongoose.Types.ObjectId.isValid(String(shipmentId))
+      ) {
+        throw createShipmentError(
+          "Shipment or order ID is invalid.",
+          400,
+          "SHIPMENT_ID_INVALID"
+        );
+      }
+      const [order, shipment] = await Promise.all([
+        repository.getOrder(orderId),
+        repository.getShipment(shipmentId),
+      ]);
+      if (!order || !shipment || !sameReference(shipment.order, order._id)) {
+        throw createShipmentError(
+          "Shipment was not found for this order.",
+          404,
+          "SHIPMENT_NOT_FOUND"
+        );
+      }
+      const [events, receipts] = await Promise.all([
+        trackingEventProcessor.listEventsForShipment(shipment._id),
+        trackingEventProcessor.listReceiptsForShipment(shipment._id),
+      ]);
+      return {
+        events: events.map((event) => ({
+          _id: idString(event._id),
+          providerId: event.providerId,
+          providerEventId: event.providerEventId || null,
+          eventCode: event.eventCode,
+          status: event.status,
+          occurredAt: event.occurredAt || null,
+          timestampIssue: event.timestampIssue || null,
+          description: event.description,
+          location: event.location || null,
+          source: event.source,
+          receivedAt: event.receivedAt,
+          processingStatus: event.processingStatus,
+          processingAttempts: event.processingAttempts,
+          processedAt: event.processedAt || null,
+          failureCode: event.failureCode || null,
+          safeFailureMessage: event.safeFailureMessage || null,
+          ignoredReason: event.ignoredReason || null,
+        })),
+        receipts: receipts.map((receipt) => ({
+          _id: idString(receipt._id),
+          source: receipt.source,
+          actor: idString(receipt.actor),
+          providerEventId: receipt.providerEventId || null,
+          receivedAt: receipt.receivedAt,
+          outcome: receipt.outcome,
+          failureCode: receipt.failureCode || null,
+          safeMessage: receipt.safeMessage || null,
+          processedAt: receipt.processedAt || null,
+        })),
+      };
+    },
+
+    async retryTrackingEvent(orderId, shipmentId, eventId, adminUserId) {
+      if (
+        !mongoose.Types.ObjectId.isValid(String(orderId)) ||
+        !mongoose.Types.ObjectId.isValid(String(shipmentId)) ||
+        !mongoose.Types.ObjectId.isValid(String(eventId))
+      ) {
+        throw createShipmentError(
+          "Shipment, order, or tracking event ID is invalid.",
+          400,
+          "SHIPMENT_ID_INVALID"
+        );
+      }
+      const [order, shipment, event] = await Promise.all([
+        repository.getOrder(orderId),
+        repository.getShipment(shipmentId),
+        trackingEventProcessor.getEventById(eventId),
+      ]);
+      if (
+        !order ||
+        !shipment ||
+        !sameReference(shipment.order, order._id) ||
+        !event ||
+        !sameReference(event.shipment, shipment._id)
+      ) {
+        throw createShipmentError(
+          "Tracking event was not found for this shipment.",
+          404,
+          "TRACKING_EVENT_NOT_FOUND"
+        );
+      }
+      return trackingEventProcessor.retryFailedEvent(eventId, adminUserId);
+    },
+
+    async generateShipments(orderId, adminUserId, rawOverride = null) {
+      const context = await getContext(orderId);
+      if ((context.quote.packagePlan?.packages || []).length === 0) {
+        return context.shipments;
+      }
+      const override = normalizeOverride(
+        rawOverride,
+        adminUserId,
+        now()
+      );
+      const groups = groupQuotePackages(context.quote);
+      const existingByGroup = await Promise.all(
+        groups.map((group) =>
+          repository.findShipmentByKey(
+            context.order._id,
+            makeShipmentKey(context.order._id, context.quote._id, group)
+          )
+        )
+      );
+      const missingGroups = groups.filter(
+        (_group, index) => !existingByGroup[index]
+      );
+      if (missingGroups.length === 0) {
+        return context.shipments;
+      }
+      const inputFingerprint = shipmentInputFingerprint(context);
+      const plans = await buildPlans(context, override, missingGroups);
+      let staged;
+      try {
+        staged = await stageShipmentAttempts({
+          orderId,
+          plans,
+          override,
+          inputFingerprint,
+        });
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) {
+          throw error;
+        }
+        const shipments = await repository.listShipments(orderId);
+        if (
+          plans.some(
+            (plan) =>
+              !shipments.some(
+                (shipment) =>
+                  shipment.shipmentKey === plan.shipmentKey
+              )
+          )
+        ) {
+          throw error;
+        }
+        return shipments;
+      }
+
+      for (const entry of staged) {
+        if (entry.shouldBook) {
+          await executeBookingAttempt({
+            orderId,
+            shipmentId: entry.shipment._id,
+            provider: entry.provider,
+            request: entry.request,
+          });
+        }
+      }
+      return repository.listShipments(orderId);
+    },
+
+    async listShipments(orderId) {
+      if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
+        throw createShipmentError(
+          "Order ID is invalid.",
+          400,
+          "SHIPMENT_ORDER_ID_INVALID"
+        );
+      }
+      const order = await repository.getOrder(orderId);
+      if (!order) {
+        throw createShipmentError("Order was not found.", 404, "ORDER_NOT_FOUND");
+      }
+      return repository.listShipments(order._id);
+    },
+
+    async reconcileShipment(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      const reconciliationTarget =
+        context.shipment.bookingState === "booking_unknown"
+          ? "booking"
+          : context.shipment.bookingState === "cancellation_unknown"
+            ? "cancellation"
+            : null;
+      if (!reconciliationTarget) {
+        throw createShipmentError(
+          "Only an unknown booking or cancellation can be reconciled.",
+          409,
+          "SHIPMENT_NOT_AMBIGUOUS"
+        );
+      }
+      const reconciliationCapabilities = capabilitiesFor(context.provider);
+      if (
+        reconciliationTarget === "booking"
+          ? !reconciliationCapabilities.shipmentReconciliation
+          : !reconciliationCapabilities.cancellationReconciliation
+      ) {
+        throw new ShippingError(
+          `${context.provider.id} does not support verified shipment reconciliation.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      const shipment = await startAttempt(
+        orderId,
+        shipmentId,
+        "reconcile",
+        {
+          expectedState: context.shipment.bookingState,
+          reconciliationTarget,
+        }
+      );
+      try {
+        const result = await context.provider.reconcileShipment({
+          reconciliationTarget,
+          clientReference: shipment.idempotencyKey,
+          idempotencyKey: shipment.idempotencyKey,
+          providerShipmentReference: shipment.providerShipmentReference,
+          awb: shipment.awb,
+        });
+        const validStatuses =
+          reconciliationTarget === "booking"
+            ? ["found", "not_found", "unknown"]
+            : ["cancelled", "active", "unknown"];
+        if (!result || !validStatuses.includes(result.status)) {
+          throw new ShippingError(
+            "The courier reconciliation response could not be confirmed.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
+        return persistShipmentAndOrder(
+          orderId,
+          shipmentId,
+          (current) => {
+            const attempt = findStartedAttempt(current, "reconcile");
+            if (!attempt) {
+              throw createShipmentError(
+                "The reconciliation attempt is no longer active.",
+                409,
+                "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+              );
+            }
+            attempt.finishedAt = now();
+            attempt.reconciliationTarget = reconciliationTarget;
+            if (reconciliationTarget === "cancellation") {
+              if (result.status === "cancelled") {
+                current.bookingState = "cancelled";
+                attempt.status = "succeeded";
+                attempt.result = "cancellation_confirmed";
+                attempt.errorCode = null;
+                attempt.safeMessage = null;
+              } else if (result.status === "active") {
+                current.bookingState = "booked";
+                attempt.status = "succeeded";
+                attempt.result = "shipment_active";
+                attempt.errorCode = null;
+                attempt.safeMessage =
+                  "The courier confirmed the shipment remains active.";
+              } else {
+                current.bookingState = "cancellation_unknown";
+                attempt.status = "unknown";
+                attempt.result = "unknown";
+                attempt.errorCode = "SHIPMENT_RECONCILIATION_UNKNOWN";
+                attempt.safeMessage =
+                  "The courier could not confirm cancellation. Do not repeat the cancellation request.";
+              }
+              return;
+            }
+            if (result.status === "found") {
+              if (
+                typeof result.shipmentReference !== "string" ||
+                !result.shipmentReference.trim()
+              ) {
+                attempt.status = "unknown";
+                attempt.result = "unknown";
+                attempt.errorCode = "SHIPPING_PROVIDER_RESPONSE_INVALID";
+                attempt.safeMessage =
+                  "The courier found a shipment but returned no usable reference.";
+                current.bookingState = "booking_unknown";
+                return;
+              }
+              current.bookingState = "booked";
+              current.providerShipmentReference =
+                result.shipmentReference.trim();
+              current.awb = result.awb?.trim() || null;
+              attempt.status = "succeeded";
+              attempt.result = "booking_confirmed";
+              attempt.providerShipmentReference =
+                current.providerShipmentReference;
+              attempt.awb = current.awb;
+            } else if (result.status === "not_found") {
+              current.bookingState = "booking_failed";
+              attempt.status = "not_found";
+              attempt.result = "booking_not_found";
+              attempt.retryable = true;
+              attempt.errorCode = "SHIPMENT_BOOKING_NOT_FOUND";
+              attempt.safeMessage =
+                "The courier confirmed that no shipment was created. A safe retry is available.";
+            } else {
+              current.bookingState = "booking_unknown";
+              attempt.status = "unknown";
+              attempt.result = "unknown";
+              attempt.errorCode = "SHIPMENT_RECONCILIATION_UNKNOWN";
+              attempt.safeMessage =
+                "The courier could not confirm the booking. Reconcile again before retrying.";
+            }
+          }
+        );
+      } catch (error) {
+        const failure = safeProviderFailure(error);
+        return persistShipmentAndOrder(
+          orderId,
+          shipmentId,
+          (current) => {
+            current.bookingState =
+              reconciliationTarget === "cancellation"
+                ? "cancellation_unknown"
+                : "booking_unknown";
+            const attempt = findStartedAttempt(current, "reconcile");
+            if (!attempt) {
+              throw createShipmentError(
+                "The reconciliation attempt is no longer active.",
+                409,
+                "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+              );
+            }
+            attempt.status = "unknown";
+            attempt.result = "unknown";
+            attempt.finishedAt = now();
+            attempt.reconciliationTarget = reconciliationTarget;
+            attempt.errorCode = failure.code;
+            attempt.safeMessage = failure.message;
+            attempt.retryable = false;
+          }
+        );
+      }
+    },
+
+    async retryShipment(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      const lastAttempt = context.shipment.attempts.at(-1);
+      if (
+        context.shipment.bookingState !== "booking_failed" ||
+        lastAttempt?.status !== "not_found" ||
+        lastAttempt.retryable !== true
+      ) {
+        throw createShipmentError(
+          "A shipment can only be retried after reconciliation confirms no booking exists.",
+          409,
+          "SHIPMENT_RETRY_NOT_SAFE"
+        );
+      }
+      if (!capabilitiesFor(context.provider).shipmentCreation) {
+        throw new ShippingError(
+          `${context.provider.id} does not support verified shipment creation.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      const group = {
+        warehouseId: idString(context.shipment.warehouse.warehouseId),
+        warehouse: context.shipment.warehouse,
+        packages: context.shipment.packages,
+      };
+      const request = providerRequest(
+        group,
+        context.shipment.destination,
+        context.shipment.idempotencyKey
+      );
+      const serviceability = await context.provider.serviceability(request);
+      if (!serviceability.serviceable) {
+        throw createShipmentError(
+          "The route is no longer serviceable for this shipment.",
+          409,
+          "SHIPMENT_ROUTE_NOT_SERVICEABLE"
+        );
+      }
+      await context.provider.rateEstimate(request);
+      const shipment = await startAttempt(
+        orderId,
+        shipmentId,
+        "book",
+        {
+          nextState: "booking_unknown",
+          retryable: false,
+          expectedState: "booking_failed",
+          expectedLastAttemptStatus: "not_found",
+        }
+      );
+      return executeBookingAttempt({
+        orderId,
+        shipmentId,
+        provider: context.provider,
+        request,
+      }).then(() => repository.getShipment(shipment._id));
+    },
+
+    async refreshTracking(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      if (context.shipment.bookingState !== "booked") {
+        throw createShipmentError(
+          "Tracking is available only for a booked shipment.",
+          409,
+          "SHIPMENT_NOT_BOOKED"
+        );
+      }
+      if (!capabilitiesFor(context.provider).tracking) {
+        throw new ShippingError(
+          `${context.provider.id} does not support verified tracking.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      await startAttempt(orderId, shipmentId, "tracking", {
+        expectedState: "booked",
+      });
+      try {
+        assertShipmentMatchesQuote(
+          context.shipment,
+          context.quote
+        );
+        const tracking = await context.provider.trackShipment({
+          providerShipmentReference:
+            context.shipment.providerShipmentReference,
+          awb: context.shipment.awb,
+        });
+        if (
+          !tracking ||
+          !Array.isArray(tracking.events)
+        ) {
+          throw new ShippingError(
+            "The courier tracking response could not be normalized.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
+        await trackingEventProcessor.ingestEvents(
+          {
+            providerId: context.shipment.providerId,
+            providerAccountReference:
+              context.shipment.providerAccountReference,
+            providerTrackingIdentifier:
+              context.shipment.awb ||
+              context.shipment.providerShipmentReference,
+            shipmentId: context.shipment._id,
+            source: "polling",
+          },
+          tracking.events,
+          { processImmediately: true }
+        );
+        return transactionRunner(async (session) => {
+          const current = await repository.getShipment(shipmentId, session);
+          if (!current || !sameReference(current.order, orderId)) {
+            throw createShipmentError(
+              "Shipment was not found for this order.",
+              404,
+              "SHIPMENT_NOT_FOUND"
+            );
+          }
+          if (
+            !["booked", "cancellation_unknown"].includes(
+              current.bookingState
+            )
+          ) {
+            throw createShipmentError(
+              "Tracking cannot be refreshed after the shipment has been cancelled.",
+              409,
+              "SHIPMENT_NOT_ACTIVE"
+            );
+          }
+          current.tracking.lastFetchedAt = now();
+          const attempt = findStartedAttempt(current, "tracking");
+          if (!attempt) {
+            throw createShipmentError(
+              "The tracking attempt is no longer active.",
+              409,
+              "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+            );
+          }
+          attempt.status = "succeeded";
+          attempt.finishedAt = now();
+          await repository.saveShipment(current, session);
+          return current;
+        });
+      } catch (error) {
+        const failure = safeProviderFailure(error);
+        return finishAuxiliaryAttempt(
+          orderId,
+          shipmentId,
+          "tracking",
+          (current, _context, attempt) => {
+            attempt.status = "failed";
+            attempt.errorCode = failure.code;
+            attempt.safeMessage = failure.message;
+          }
+        );
+      }
+    },
+
+    async retrieveLabel(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      if (context.shipment.bookingState !== "booked") {
+        throw createShipmentError(
+          "A label is available only for a booked shipment.",
+          409,
+          "SHIPMENT_NOT_BOOKED"
+        );
+      }
+      if (!capabilitiesFor(context.provider).labelRetrieval) {
+        throw new ShippingError(
+          `${context.provider.id} does not support verified label retrieval.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      await startAttempt(orderId, shipmentId, "label");
+      try {
+        const label = await context.provider.retrieveLabel({
+          providerShipmentReference:
+            context.shipment.providerShipmentReference,
+          awb: context.shipment.awb,
+        });
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(label.url);
+        } catch {
+          throw new ShippingError(
+            "The courier label response could not be normalized.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
+        if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password) {
+          throw new ShippingError(
+            "The courier label response could not be normalized.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
+        return finishAuxiliaryAttempt(
+          orderId,
+          shipmentId,
+          "label",
+          (current, _context, attempt) => {
+            current.label = {
+              url: parsedUrl.toString(),
+              contentType: label.contentType || null,
+              retrievedAt: now(),
+            };
+            attempt.status = "succeeded";
+          }
+        );
+      } catch (error) {
+        const failure = safeProviderFailure(error);
+        return finishAuxiliaryAttempt(
+          orderId,
+          shipmentId,
+          "label",
+          (current, _context, attempt) => {
+            attempt.status = "failed";
+            attempt.errorCode = failure.code;
+            attempt.safeMessage = failure.message;
+          }
+        );
+      }
+    },
+
+    async cancelShipment(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      if (context.shipment.tracking?.status === "delivered") {
+        throw createShipmentError(
+          "A delivered shipment cannot be cancelled.",
+          409,
+          "SHIPMENT_ALREADY_DELIVERED"
+        );
+      }
+      if (context.shipment.bookingState !== "booked") {
+        throw createShipmentError(
+          "Only a booked shipment can be cancelled.",
+          409,
+          "SHIPMENT_NOT_BOOKED"
+        );
+      }
+      if (!capabilitiesFor(context.provider).cancellation) {
+        throw new ShippingError(
+          `${context.provider.id} does not support verified cancellation.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      const shipment = await startAttempt(
+        orderId,
+        shipmentId,
+        "cancel",
+        {
+          nextState: "cancellation_unknown",
+          expectedState: "booked",
+          rejectDelivered: true,
+        }
+      );
+      try {
+        const result = await context.provider.cancelShipment({
+          providerShipmentReference:
+            shipment.providerShipmentReference,
+          awb: shipment.awb,
+          idempotencyKey: shipment.idempotencyKey,
+        });
+        if (!result || result.cancelled !== true) {
+          throw new ShippingError(
+            "The courier did not confirm shipment cancellation.",
+            502,
+            "SHIPPING_PROVIDER_OUTCOME_UNKNOWN"
+          );
+        }
+        return persistShipmentAndOrder(
+          orderId,
+          shipmentId,
+          (current) => {
+            const attempt = findStartedAttempt(current, "cancel");
+            if (!attempt) {
+              throw createShipmentError(
+                "The cancellation attempt is no longer active.",
+                409,
+                "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+              );
+            }
+            attempt.finishedAt = now();
+            if (current.bookingState !== "cancellation_unknown") {
+              throw createShipmentError(
+                "The shipment state changed while cancellation was in progress.",
+                409,
+                "SHIPMENT_STATE_CHANGED"
+              );
+            }
+            if (current.tracking?.status === "delivered") {
+              current.bookingState = "cancellation_unknown";
+              attempt.status = "unknown";
+              attempt.result = "cancellation_conflict";
+              attempt.errorCode = "SHIPMENT_CANCELLATION_CONFLICT";
+              attempt.safeMessage =
+                "The courier confirmed cancellation, but tracking confirms delivery. Shipment state requires manual reconciliation.";
+              return;
+            }
+            current.bookingState = "cancelled";
+            attempt.status = "succeeded";
+            attempt.result = "cancellation_confirmed";
+            attempt.errorCode = null;
+            attempt.safeMessage = null;
+            attempt.providerShipmentReference =
+              current.providerShipmentReference;
+            attempt.awb = current.awb;
+          }
+        );
+      } catch (error) {
+        const failure = safeProviderFailure(error);
+        return persistShipmentAndOrder(
+          orderId,
+          shipmentId,
+          (current) => {
+            current.bookingState = "cancellation_unknown";
+            const attempt = findStartedAttempt(current, "cancel");
+            if (!attempt) {
+              throw createShipmentError(
+                "The cancellation attempt is no longer active.",
+                409,
+                "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+              );
+            }
+            attempt.status = "unknown";
+            attempt.result = "unknown";
+            attempt.finishedAt = now();
+            attempt.errorCode = failure.code;
+            attempt.safeMessage = failure.message;
+            attempt.retryable = false;
+          }
+        );
+      }
+    },
+  };
+};
+
+module.exports = {
+  assertShipmentEligibility,
+  groupQuotePackages,
+  makeShipmentKey,
+  normalizeOverride,
+  summarizeShipmentProgress,
+  createDefaultRepository,
+  createShipmentService,
+};

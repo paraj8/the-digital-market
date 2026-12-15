@@ -287,7 +287,7 @@ function WarehouseInventoryFields({
                       </label>
 
                       <label className="text-xs text-gray-400">
-                        Stock quantity
+                        On-hand quantity
                         <input
                           type="number"
                           min="0"
@@ -300,6 +300,11 @@ function WarehouseInventoryFields({
                           }
                           className="product-input mt-1"
                         />
+                        <span className="mt-1 block text-[11px] text-gray-500">
+                          {assignment.reservedQuantity ?? 0} reserved ·{" "}
+                          {assignment.availableQuantity ??
+                            assignment.quantity} available
+                        </span>
                       </label>
 
                       <button

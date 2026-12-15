@@ -23,8 +23,11 @@ interface CheckoutReviewProps {
   couponDiscount: number;
   discountQueryError: string | null;
   paymentMethod: PaymentMethod;
+  deliveryEstimate?: string | null;
+  showShipping?: boolean;
   onConfirm: () => void | Promise<void>;
   confirming?: boolean;
+  verificationPending?: boolean;
 }
 
 function CheckoutReview({
@@ -37,13 +40,17 @@ function CheckoutReview({
   couponDiscount,
   discountQueryError,
   paymentMethod,
+  deliveryEstimate = null,
+  showShipping = true,
   onConfirm,
   confirming = false,
+  verificationPending = false,
 }: CheckoutReviewProps) {
   const isDisabled =
     !address ||
     items.length === 0 ||
-    confirming;
+    confirming ||
+    verificationPending;
 
   return (
     <div
@@ -347,19 +354,30 @@ function CheckoutReview({
 
           {/* Shipping */}
 
-          <div className="flex justify-between">
-            <span className="text-slate-400">
-              Shipping
-            </span>
+          {showShipping && (
+            <div className="flex justify-between">
+              <span className="text-slate-400">
+                Shipping
+              </span>
 
-            <span>
-              {summary.shipping === 0
-                ? "Free"
-                : `₹${summary.shipping.toLocaleString(
-                    "en-IN"
-                  )}`}
-            </span>
-          </div>
+              <span>
+                {summary.shipping === 0
+                  ? "Free"
+                  : `₹${summary.shipping.toLocaleString(
+                      "en-IN"
+                    )}`}
+              </span>
+            </div>
+          )}
+
+          {deliveryEstimate && (
+            <div className="flex justify-between">
+              <span className="text-slate-400">
+                Estimated Delivery
+              </span>
+              <span>{deliveryEstimate}</span>
+            </div>
+          )}
 
           {/* Total */}
 
@@ -408,7 +426,16 @@ function CheckoutReview({
           disabled:opacity-50
         "
       >
-        {confirming ? (
+        {verificationPending ? (
+          <>
+            <FiLoader
+              size={18}
+              className="animate-spin"
+            />
+
+            Checking delivery...
+          </>
+        ) : confirming ? (
           <>
             <FiLoader
               size={18}

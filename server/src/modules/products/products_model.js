@@ -196,6 +196,14 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
 
+    // Storage unit for this persisted weight. Existing rows default to kg;
+    // kilogram is never inferred from grams on reads.
+    weightUnit: {
+      type: String,
+      enum: ["kg"],
+      default: "kg",
+    },
+
     length: {
       type: Number,
       default: 0,
@@ -223,6 +231,13 @@ const productSchema = new mongoose.Schema(
       type: String,
       enum: ["light", "medium", "heavy"],
       default: "light",
+    },
+
+    // Safe default for existing products: do not charge the customer.
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
     },
 
     // Product Type

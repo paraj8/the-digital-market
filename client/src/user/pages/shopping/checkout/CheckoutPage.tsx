@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useLocation,
   useNavigate,
@@ -13,6 +13,18 @@ import CheckoutPayment from "../../../components/checkout/CheckoutPayment";
 import CheckoutSummary from "../../../components/checkout/CheckoutSummary";
 
 import { useCheckout } from "../../../features/checkout/hooks/useCheckout";
+import { useShippingQuote } from "../../../features/checkout/hooks/useShippingQuote";
+import { useCheckoutServiceability } from "../../../features/checkout/hooks/useCheckoutServiceability";
+import { useShippingQuoteExpiry } from "../../../features/checkout/hooks/useShippingQuoteExpiry";
+import type { ShippingQuoteResponse } from "../../../features/checkout/types/shipping";
+import {
+  buildShippingCheckoutRequest,
+  getShippingCheckoutKey,
+  getShippingErrorMessage,
+  hasPhysicalItems,
+  isServiceabilityStateValid,
+  isShippingCheckoutEnabled,
+} from "../../../features/checkout/shippingCheckout";
 
 function CheckoutPage() {
   const { state } = useLocation();
@@ -21,6 +33,7 @@ function CheckoutPage() {
   const {
     items,
     addresses,
+    selectedAddress,
 
     selectedAddressId,
     setSelectedAddressId,
@@ -29,6 +42,113 @@ function CheckoutPage() {
     paymentMethod,
     setPaymentMethod,
   } = useCheckout(state);
+  const {
+    mutateAsync: requestShippingQuote,
+    isPending: requestingShippingQuote,
+  } = useShippingQuote();
+  const [shippingQuote, setShippingQuote] =
+    useState<ShippingQuoteResponse | null>(null);
+  const [shippingQuoteInputKey, setShippingQuoteInputKey] =
+    useState<string | null>(null);
+  const [shippingQuoteError, setShippingQuoteError] = useState<{
+    inputKey: string | null;
+    message: string;
+  } | null>(null);
+  const [isContinuing, setIsContinuing] = useState(false);
+  const checkoutMode =
+    state?.mode === "buyNow" ? "buyNow" : "cart";
+  const shippingRequest = useMemo(
+    () =>
+      buildShippingCheckoutRequest(
+        selectedAddressId,
+        checkoutMode,
+        items
+      ),
+    [selectedAddressId, checkoutMode, items]
+  );
+  const currentShippingInputKey = useMemo(
+    () =>
+      shippingRequest
+        ? getShippingCheckoutKey(
+            shippingRequest,
+            items,
+            selectedAddress
+          )
+        : null,
+    [shippingRequest, items, selectedAddress]
+  );
+  const requiresShipping = hasPhysicalItems(items);
+  const {
+    state: serviceabilityState,
+    isChecking: checkingServiceability,
+    isValid: currentServiceabilityIsValid,
+    verify: verifyServiceability,
+  } = useCheckoutServiceability(
+    shippingRequest,
+    currentShippingInputKey,
+    requiresShipping
+  );
+  const quoteExpired = useShippingQuoteExpiry(
+    shippingQuote?._id,
+    shippingQuote?.expiresAt
+  );
+  const currentQuoteIsValid =
+    isShippingCheckoutEnabled &&
+    shippingQuote !== null &&
+    shippingQuoteInputKey === currentShippingInputKey &&
+    !quoteExpired;
+  const currentShippingQuoteError =
+    shippingQuoteError?.inputKey === currentShippingInputKey
+      ? shippingQuoteError.message
+      : null;
+
+  useEffect(() => {
+    if (
+      !isShippingCheckoutEnabled ||
+      !shippingRequest ||
+      !currentShippingInputKey ||
+      !currentServiceabilityIsValid
+    ) {
+      return;
+    }
+
+    const quoteIsCurrent =
+      shippingQuote !== null &&
+      shippingQuoteInputKey === currentShippingInputKey &&
+      new Date(shippingQuote.expiresAt).getTime() > Date.now();
+    if (quoteIsCurrent) {
+      return;
+    }
+
+    let active = true;
+    void requestShippingQuote(shippingRequest)
+      .then((nextQuote) => {
+        if (active) {
+          setShippingQuote(nextQuote);
+          setShippingQuoteInputKey(currentShippingInputKey);
+          setShippingQuoteError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setShippingQuoteError({
+            inputKey: currentShippingInputKey,
+            message: getShippingErrorMessage(error),
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    currentServiceabilityIsValid,
+    currentShippingInputKey,
+    requestShippingQuote,
+    shippingQuote,
+    shippingQuoteInputKey,
+    shippingRequest,
+  ]);
 
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(
     typeof state?.couponCode === "string" && state.couponCode.trim()
@@ -39,20 +159,68 @@ function CheckoutPage() {
     typeof state?.couponDiscount === "number" ? state.couponDiscount : 0
   );
 
-  const handleContinueToReview = () => {
-    if (!selectedAddressId) {
+  const handleContinueToReview = async () => {
+    if (!selectedAddressId || isContinuing) {
       return;
     }
+    setIsContinuing(true);
+    try {
+      const activeServiceabilityResponse = requiresShipping
+        ? isServiceabilityStateValid(
+            serviceabilityState,
+            currentShippingInputKey,
+            true,
+            Date.now()
+          )
+          ? serviceabilityState.response
+          : await verifyServiceability()
+        : null;
+      if (requiresShipping && !activeServiceabilityResponse) {
+        return;
+      }
 
-    navigate("/checkout/review", {
-      state: {
-        ...state,
-        selectedAddressId,
-        couponCode: appliedCouponCode || undefined,
-        couponDiscount,
-        paymentMethod,
-      },
-    });
+      const quoteIsNotExpired =
+        shippingQuote !== null &&
+        new Date(shippingQuote.expiresAt).getTime() > Date.now();
+      if (
+        isShippingCheckoutEnabled &&
+        (!currentQuoteIsValid || !quoteIsNotExpired)
+      ) {
+        setShippingQuoteError({
+          inputKey: currentShippingInputKey,
+          message:
+            "A current delivery quote is required before continuing.",
+        });
+        return;
+      }
+
+      navigate("/checkout/review", {
+        state: {
+          ...state,
+          selectedAddressId,
+          couponCode: appliedCouponCode || undefined,
+          couponDiscount,
+          paymentMethod,
+          serviceabilityEvidenceId:
+            activeServiceabilityResponse
+              ?.serviceabilityEvidenceId,
+          serviceabilityEvidenceExpiresAt:
+            activeServiceabilityResponse
+              ?.serviceabilityEvidenceExpiresAt,
+          serviceabilityInputKey: currentShippingInputKey,
+          ...(currentQuoteIsValid && shippingQuote
+            ? {
+                shippingQuote,
+                shippingQuoteId: shippingQuote._id,
+                shippingQuoteExpiresAt: shippingQuote.expiresAt,
+                shippingQuoteInputKey,
+              }
+            : {}),
+        },
+      });
+    } finally {
+      setIsContinuing(false);
+    }
   };
 
   return (
@@ -90,7 +258,18 @@ function CheckoutPage() {
             }
           />
 
-          <CheckoutDelivery />
+          {(requiresShipping || isShippingCheckoutEnabled) && (
+            <CheckoutDelivery
+              enabled={isShippingCheckoutEnabled}
+              showServiceability={requiresShipping}
+              quote={currentQuoteIsValid ? shippingQuote : null}
+              loading={isContinuing}
+              error={currentShippingQuoteError}
+              serviceabilityStatus={serviceabilityState.status}
+              serviceabilityMessage={serviceabilityState.message}
+              onRetryServiceability={verifyServiceability}
+            />
+          )}
 
           <CheckoutPayment
             paymentMethod={paymentMethod}
@@ -123,6 +302,21 @@ function CheckoutPage() {
             initialCouponDiscount={couponDiscount}
             onCouponChange={setAppliedCouponCode}
             onCouponDiscountChange={setCouponDiscount}
+            loading={
+              checkingServiceability ||
+              (isShippingCheckoutEnabled &&
+                requestingShippingQuote) ||
+              isContinuing
+            }
+            freeShipping={isShippingCheckoutEnabled}
+            showShipping={
+              requiresShipping || isShippingCheckoutEnabled
+            }
+            disabled={
+              !selectedAddressId ||
+              !currentServiceabilityIsValid ||
+              (isShippingCheckoutEnabled && !currentQuoteIsValid)
+            }
             onPlaceOrder={
               handleContinueToReview
             }

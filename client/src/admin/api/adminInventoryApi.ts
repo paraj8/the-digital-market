@@ -3,6 +3,8 @@ import api from "../../api/axios";
 export interface InventoryItem {
   _id: string;
   quantity: number;
+  reservedQuantity?: number;
+  availableQuantity?: number;
   isActive: boolean;
   updatedAt: string;
   variantId: string | null;

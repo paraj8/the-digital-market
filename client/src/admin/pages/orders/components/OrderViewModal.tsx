@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { useAdminOrder } from "../../../hooks/useAdminOrder";
+import ShipmentOperations from "./ShipmentOperations";
 
 interface OrderViewModalProps {
   isOpen: boolean;
@@ -27,6 +28,8 @@ function OrderViewModal({
     loading,
     error,
   } = useAdminOrder(orderId);
+  const shippingDestination =
+    order?.shippingDestination ?? order?.shippingAddress;
 
   if (!isOpen) {
     return null;
@@ -275,6 +278,32 @@ function OrderViewModal({
                       {order.paymentMethod}
                     </p>
                   </div>
+
+                  <div
+                    className="
+                      rounded-xl
+                      border
+                      border-white/10
+                      bg-slate-900/60
+                      p-4
+                    "
+                  >
+                    <div className="flex items-center gap-2">
+                      <Package
+                        size={16}
+                        className="text-violet-400"
+                      />
+                      <span className="text-xs text-gray-500">
+                        Fulfilment
+                      </span>
+                    </div>
+                    <p className="mt-2 text-sm font-medium capitalize text-gray-200">
+                      {(order.fulfilmentStatus ?? "not_started").replace(
+                        /_/g,
+                        " "
+                      )}
+                    </p>
+                  </div>
                 </div>
 
                 {/* =====================================
@@ -393,6 +422,19 @@ function OrderViewModal({
                                 {item.quantity}
                               </span>
                             </div>
+
+                            {item.allocations &&
+                              item.allocations.length > 0 && (
+                                <p className="mt-2 text-xs text-gray-500">
+                                  Warehouse allocation:{" "}
+                                  {item.allocations
+                                    .map(
+                                      (allocation) =>
+                                        `${allocation.warehouseName} (${allocation.warehouseCode}) × ${allocation.quantity}`
+                                    )
+                                    .join(", ")}
+                                </p>
+                              )}
                           </div>
 
                           {/* SUBTOTAL */}
@@ -481,42 +523,42 @@ function OrderViewModal({
                       "
                     >
                       <p className="font-medium text-gray-200">
-                        {order.shippingAddress.fullName}
+                        {shippingDestination?.fullName}
                       </p>
 
                       <p>
-                        {order.shippingAddress.phone}
+                        {shippingDestination?.phone}
                       </p>
 
                       <p className="mt-2">
-                        {order.shippingAddress.addressLine1}
+                        {shippingDestination?.addressLine1}
                       </p>
 
-                      {order.shippingAddress.addressLine2 && (
+                      {shippingDestination?.addressLine2 && (
                         <p>
-                          {order.shippingAddress.addressLine2}
+                          {shippingDestination.addressLine2}
                         </p>
                       )}
 
-                      {order.shippingAddress.landmark && (
+                      {shippingDestination?.landmark && (
                         <p>
                           Landmark:{" "}
-                          {order.shippingAddress.landmark}
+                          {shippingDestination.landmark}
                         </p>
                       )}
 
                       <p>
-                        {order.shippingAddress.city},{" "}
-                        {order.shippingAddress.state}
+                        {shippingDestination?.city},{" "}
+                        {shippingDestination?.state}
                       </p>
 
                       <p>
-                        {order.shippingAddress.country} -{" "}
-                        {order.shippingAddress.postalCode}
+                        {shippingDestination?.country} -{" "}
+                        {shippingDestination?.postalCode}
                       </p>
 
                       <p className="mt-2 capitalize text-gray-500">
-                        {order.shippingAddress.addressType}
+                        {shippingDestination?.addressType}
                       </p>
                     </div>
                   </section>
@@ -711,6 +753,8 @@ function OrderViewModal({
 
                   </div>
                 </div>
+
+                <ShipmentOperations order={order} />
 
                 {/* =====================================
                     UPDATED DATE

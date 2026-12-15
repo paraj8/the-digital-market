@@ -8,12 +8,14 @@ interface PaymentStatusDetailsProps {
     | "cancelled"
     | "expired"
     | null;
+  reconciliationRequired?: boolean;
 }
 
 function PaymentStatusDetails({
   orderId,
   amount,
   status,
+  reconciliationRequired = false,
 }: PaymentStatusDetailsProps) {
   /*
   ====================================
@@ -58,7 +60,9 @@ function PaymentStatusDetails({
             ${statusColor[currentStatus]}
           `}
         >
-          {statusLabel[currentStatus]}
+          {reconciliationRequired && currentStatus === "paid"
+            ? "Payment Received - Order Review Required"
+            : statusLabel[currentStatus]}
         </h2>
 
         {currentStatus === "pending" && (
@@ -70,8 +74,9 @@ function PaymentStatusDetails({
 
         {currentStatus === "paid" && (
           <p className="mt-2 text-sm text-slate-400">
-            Your payment has been successfully
-            received.
+            {reconciliationRequired
+              ? "Your payment was received. The order needs review and will not be fulfilled until resolved."
+              : "Your payment has been successfully received."}
           </p>
         )}
 

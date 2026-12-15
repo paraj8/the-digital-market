@@ -217,6 +217,45 @@ const updateOrderStatus =
       error.statusCode = 409;
       throw error;
     }
+    if (order.orderStatus === orderStatus) {
+      return order;
+    }
+    if (["processing", "shipped", "delivered"].includes(orderStatus)) {
+      const error = new Error(
+        order.reservationRequired &&
+          order.inventoryStatus !== "deducted"
+          ? "This order cannot be fulfilled until its reserved inventory is consumed."
+          : "Processing, shipped, and delivered states are managed by explicit shipment operations."
+      );
+      error.statusCode = 409;
+      error.code =
+        order.reservationRequired &&
+        order.inventoryStatus !== "deducted"
+          ? "ORDER_INVENTORY_NOT_READY"
+          : "ORDER_STATUS_REQUIRES_FULFILMENT_ACTION";
+      throw error;
+    }
+    if (orderStatus !== "confirmed" || order.orderStatus !== "pending") {
+      const error = new Error(
+        "This order status cannot be set directly."
+      );
+      error.statusCode = 409;
+      error.code = "ORDER_STATUS_TRANSITION_INVALID";
+      throw error;
+    }
+    if (
+      order.paymentStatus !== "paid" ||
+      (order.reservationRequired &&
+        (order.inventoryStatus !== "deducted" ||
+          order.fulfilmentStatus !== "ready"))
+    ) {
+      const error = new Error(
+        "Only paid orders with ready inventory can be confirmed."
+      );
+      error.statusCode = 409;
+      error.code = "ORDER_STATUS_TRANSITION_INVALID";
+      throw error;
+    }
 
     /*
     Update status

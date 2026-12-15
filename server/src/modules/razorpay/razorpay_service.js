@@ -3,6 +3,17 @@ const Razorpay = require("razorpay");
 
 const Order = require("../orders/order_model");
 const orderService = require("../orders/order_service");
+const { createShippingService } = require("../shipping/shipping_service");
+const {
+  hasValidOrderServiceabilityEvidence,
+  isPhysicalOrder,
+} = require("../shipping/serviceability_evidence");
+const {
+  getRazorpayPaymentExpectation,
+  providerPaymentMatchesOrder,
+} = require("./razorpay_amount");
+
+const shippingService = createShippingService();
 
 const getRazorpay = () => {
   if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
@@ -19,42 +30,95 @@ const createRazorpayOrder = async ({
   orderId,
   userId,
 }) => {
-  const order = await Order.findOne({
+  const razorpay = getRazorpay();
+  const candidateOrder = await Order.findOne({
     _id: orderId,
     user: userId,
   });
-
-  if (!order) {
+  if (!candidateOrder) {
     throw new Error("Order not found");
   }
-  if (order.paymentMethod !== "Razorpay") {
-    throw new Error("This order does not use Razorpay");
+  if (
+    candidateOrder.paymentMethod !== "Razorpay" ||
+    candidateOrder.orderStatus === "cancelled"
+  ) {
+    throw new Error("Order not found or payment provider does not match");
   }
+  if (candidateOrder.paymentStatus === "paid") {
+    throw new Error("This order is already paid");
+  }
+  if (candidateOrder.paymentProcessing) {
+    const error = new Error(
+      "A payment attempt is already being processed."
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+  const serviceabilityEvidence =
+    isPhysicalOrder(candidateOrder) &&
+    !hasValidOrderServiceabilityEvidence(candidateOrder)
+      ? await shippingService.verifyExistingOrderServiceability(
+          candidateOrder
+        )
+      : null;
+  const order = await orderService.beginPaymentAttempt(
+    orderId,
+    "Razorpay",
+    userId,
+    serviceabilityEvidence
+  );
   if (order.paymentStatus === "paid") {
     throw new Error("This order is already paid");
   }
-  if (!Number.isFinite(order.totalAmount) || order.totalAmount <= 0) {
-    throw new Error("Invalid order amount");
+  const paymentExpectation =
+    getRazorpayPaymentExpectation(order);
+  if (
+    !paymentExpectation.matchesOrderTotal ||
+    paymentExpectation.currency !== "INR"
+  ) {
+    const error = new Error(
+      "Saved order payment amount does not match the order total."
+    );
+    error.statusCode = 409;
+    error.code = "RAZORPAY_ORDER_AMOUNT_MISMATCH";
+    throw error;
   }
 
   if (order.razorpayOrderId) {
-    const existing = await getRazorpay().orders.fetch(order.razorpayOrderId);
+    const existing = await razorpay.orders.fetch(order.razorpayOrderId);
     if (
-      existing &&
-      existing.status !== "paid" &&
-      Number(existing.amount) === Math.round(order.totalAmount * 100)
-    ) {
-      return {
-        keyId: process.env.RAZORPAY_KEY_ID,
-        razorpayOrderId: existing.id,
+      !existing ||
+      existing.id !== order.razorpayOrderId ||
+      !providerPaymentMatchesOrder(order, {
         amount: existing.amount,
-        currency: existing.currency || "INR",
-      };
+        currency: existing.currency,
+        orderId: existing.id,
+      })
+    ) {
+      const error = new Error(
+        "Stored Razorpay order amount or currency does not match the saved order."
+      );
+      error.statusCode = 409;
+      error.code = "RAZORPAY_ORDER_AMOUNT_MISMATCH";
+      throw error;
     }
+    await orderService.finishPaymentAttempt({
+      orderId: order._id,
+      provider: "Razorpay",
+      providerOrderId: existing.id,
+      amountPaise: Number(existing.amount),
+      currency: existing.currency,
+    });
+    return {
+      keyId: process.env.RAZORPAY_KEY_ID,
+      razorpayOrderId: existing.id,
+      amount: Number(existing.amount),
+      currency: existing.currency,
+    };
   }
 
-  const razorpayOrder = await getRazorpay().orders.create({
-    amount: Math.round(order.totalAmount * 100),
+  const razorpayOrder = await razorpay.orders.create({
+    amount: paymentExpectation.amountPaise,
     currency: "INR",
     receipt: String(order._id),
     notes: {
@@ -62,10 +126,28 @@ const createRazorpayOrder = async ({
       user_id: String(order.user),
     },
   });
+  if (
+    !razorpayOrder?.id ||
+    !providerPaymentMatchesOrder(order, {
+      amount: razorpayOrder.amount,
+      currency: razorpayOrder.currency,
+    })
+  ) {
+    const error = new Error(
+      "Razorpay returned an order with an unexpected amount or currency."
+    );
+    error.statusCode = 502;
+    error.code = "RAZORPAY_ORDER_RESPONSE_INVALID";
+    throw error;
+  }
 
-  order.razorpayOrderId = razorpayOrder.id;
-  order.paymentProvider = "Razorpay";
-  await order.save();
+  await orderService.finishPaymentAttempt({
+    orderId: order._id,
+    provider: "Razorpay",
+    providerOrderId: razorpayOrder.id,
+    amountPaise: Number(razorpayOrder.amount),
+    currency: razorpayOrder.currency,
+  });
 
   return {
     keyId: process.env.RAZORPAY_KEY_ID,
@@ -137,33 +219,54 @@ const verifyRazorpayPayment = async ({
     razorpay.payments.fetch(razorpayPaymentId),
   ]);
 
-  if (payment.order_id !== razorpayOrderId) {
+  if (
+    payment.order_id !== razorpayOrderId ||
+    razorpayOrder.id !== razorpayOrderId
+  ) {
     throw new Error("Razorpay payment does not belong to this order");
   }
-  if (
-    Number(razorpayOrder.amount) !==
-    Math.round(order.totalAmount * 100)
-  ) {
-    throw new Error("Razorpay payment amount does not match the order");
-  }
-  if (
-    Number(payment.amount) !==
-    Math.round(order.totalAmount * 100)
-  ) {
-    throw new Error("Razorpay payment amount does not match the order");
-  }
-  if (razorpayOrder.currency !== "INR" || payment.currency !== "INR") {
-    throw new Error("Invalid Razorpay payment currency");
-  }
-  if (!["captured", "authorized"].includes(payment.status)) {
-    throw new Error("Razorpay payment is not successful");
+  if (payment.status !== "captured") {
+    const error = new Error(
+      "Razorpay payment has not been captured; fulfilment is unavailable."
+    );
+    error.statusCode = 409;
+    error.code = "RAZORPAY_PAYMENT_NOT_CAPTURED";
+    throw error;
   }
 
-  const completed = await orderService.completePaidOrder(orderId, {
+  const paymentDetails = {
     provider: "Razorpay",
     transactionId: razorpayPaymentId,
     razorpayOrderId,
     razorpayPaymentId,
+    amountPaise: Number.isSafeInteger(Number(payment.amount))
+      ? Number(payment.amount)
+      : null,
+    currency: payment.currency,
+    captureStatus: payment.status,
+  };
+  const amountsMatch =
+    providerPaymentMatchesOrder(order, {
+      amount: razorpayOrder.amount,
+      currency: razorpayOrder.currency,
+      orderId: razorpayOrder.id,
+    }) &&
+    providerPaymentMatchesOrder(order, {
+      amount: payment.amount,
+      currency: payment.currency,
+      orderId: payment.order_id,
+    });
+  if (!amountsMatch) {
+    return orderService.savePaidReconciliationException(
+      orderId,
+      paymentDetails,
+      "Captured Razorpay payment amount or currency does not match the saved order.",
+      { preserveOrderStatus: order.orderStatus === "cancelled" }
+    );
+  }
+
+  const completed = await orderService.completePaidOrder(orderId, {
+    ...paymentDetails,
   });
 
   return completed;

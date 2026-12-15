@@ -13,6 +13,14 @@ app.use(
 
 app.use(helmet());
 
+app.use(
+  "/api/v1/shipping/webhooks",
+  express.raw({ type: "*/*", limit: "100kb" }),
+  (req, _res, next) => {
+    req.rawBody = req.body;
+    next();
+  }
+);
 app.use(express.json({
   verify: (req, _res, buffer) => {
     if (req.originalUrl.includes("/razorpay/webhook")) {

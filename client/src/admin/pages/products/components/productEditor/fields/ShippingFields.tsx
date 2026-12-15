@@ -22,7 +22,7 @@ function ShippingFields({
         </h3>
 
         <p className="mt-1 text-xs text-gray-400">
-          Configure product shipping information.
+          Enter measurements for one packed, ready-to-ship unit.
         </p>
       </div>
 
@@ -30,14 +30,15 @@ function ShippingFields({
         {/* Weight */}
         <div>
           <label className="mb-2 block text-sm font-medium text-gray-300">
-            Weight
+            Weight (g)
           </label>
 
           <input
             type="number"
-            name="weight"
-            min="0"
-            value={form.weight ?? ""}
+            name="weightInGrams"
+            min="1"
+            step="1"
+            value={form.weightInGrams ?? ""}
             onChange={onChange}
             placeholder="0"
             className="product-input"
@@ -47,7 +48,7 @@ function ShippingFields({
         {/* Length */}
         <div>
           <label className="mb-2 block text-sm font-medium text-gray-300">
-            Length
+            Length (cm)
           </label>
 
           <input
@@ -64,7 +65,7 @@ function ShippingFields({
         {/* Width */}
         <div>
           <label className="mb-2 block text-sm font-medium text-gray-300">
-            Width
+            Width (cm)
           </label>
 
           <input
@@ -81,7 +82,7 @@ function ShippingFields({
         {/* Height */}
         <div>
           <label className="mb-2 block text-sm font-medium text-gray-300">
-            Height
+            Height (cm)
           </label>
 
           <input
@@ -110,6 +111,22 @@ function ShippingFields({
             <option value="light">Light</option>
             <option value="medium">Medium</option>
             <option value="heavy">Heavy</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-2 block text-sm font-medium text-gray-300">
+            Shipping option
+          </label>
+          <select
+            name="shippingChargeType"
+            value={form.shippingChargeType ?? "free"}
+            onChange={onChange}
+            disabled={form.isDigital === true}
+            className="product-input"
+          >
+            <option value="free">Free Shipping</option>
+            <option value="charge">Shipping on Charge</option>
           </select>
         </div>
       </div>
