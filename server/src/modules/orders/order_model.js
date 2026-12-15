@@ -81,6 +81,22 @@ const orderItemSchema =
         default: "legacy",
       },
 
+      shippingRequired: {
+        type: Boolean,
+        default: true,
+      },
+
+      isDigital: {
+        type: Boolean,
+        default: false,
+      },
+
+      shippingChargeType: {
+        type: String,
+        enum: ["free", "charge"],
+        default: "free",
+      },
+
       stockDeductedQuantity: {
         type: Number,
         default: 0,
@@ -96,6 +112,66 @@ const orderItemSchema =
       _id: false,
     }
   );
+
+const shippingDestinationSchema = new mongoose.Schema(
+  {
+    fullName: { type: String, required: true },
+    phone: { type: String, required: true },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    landmark: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    country: { type: String, required: true },
+    postalCode: { type: String, required: true },
+    addressType: {
+      type: String,
+      enum: ["home", "office", "other"],
+      default: "home",
+    },
+  },
+  { _id: false }
+);
+
+const shippingServiceabilityEvidenceSchema = new mongoose.Schema(
+  {
+    evidenceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    providerId: {
+      type: String,
+      enum: ["delhivery"],
+      required: true,
+    },
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    addressId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Address",
+      required: true,
+    },
+    pinCode: {
+      type: String,
+      required: true,
+      match: /^[1-9]\d{5}$/,
+    },
+    serviceable: { type: Boolean, required: true },
+    prepaidSupported: { type: Boolean, required: true },
+    pickupSupported: { type: Boolean, required: true },
+    outOfDeliveryArea: { type: Boolean, required: true },
+    addressFingerprint: { type: String, required: true },
+    orderItemsFingerprint: { type: String, required: true },
+    inputFingerprint: { type: String, default: null },
+    verifiedAt: { type: Date, required: true },
+    expiresAt: { type: Date, required: true },
+    boundAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
 
 const orderSchema =
   new mongoose.Schema(
@@ -132,6 +208,73 @@ const orderSchema =
           mongoose.Schema.Types.ObjectId,
         ref: "Address",
         required: true,
+      },
+
+      shippingDestination: {
+        type: shippingDestinationSchema,
+        default: null,
+        immutable: true,
+      },
+
+      shippingMethod: {
+        type: String,
+        enum: ["none", "free", "charge"],
+        default: "none",
+        immutable: true,
+      },
+
+      shippingQuote: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "ShippingQuote",
+        default: null,
+        immutable: true,
+      },
+
+      shippingServiceabilityEvidence: {
+        type: shippingServiceabilityEvidenceSchema,
+        default: null,
+      },
+
+      customerShippingCharge: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      inventoryReservation: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "InventoryReservation",
+        default: null,
+      },
+
+      reservationExpiresAt: {
+        type: Date,
+        default: null,
+      },
+
+      reservationRequired: {
+        type: Boolean,
+        default: false,
+      },
+
+      fulfilmentStatus: {
+        type: String,
+        enum: [
+          "not_started",
+          "reserved",
+          "ready",
+          "expired",
+          "reconciliation_required",
+          "booking",
+          "booking_unknown",
+          "booked",
+          "partially_shipped",
+          "shipped",
+          "delivered",
+          "shipment_cancelled",
+          "tracking_exception",
+        ],
+        default: "not_started",
       },
 
       /*
@@ -182,6 +325,38 @@ const orderSchema =
       totalAmount: {
         type: Number,
         required: true,
+      },
+
+      paymentAmountPaise: {
+        type: Number,
+        default: null,
+        min: 1,
+        validate: {
+          validator: (value) =>
+            value === null || Number.isSafeInteger(value),
+          message: "Payment amount must be a safe whole number of paise.",
+        },
+      },
+
+      paymentCurrency: {
+        type: String,
+        default: null,
+      },
+
+      paymentAmountLockedAt: {
+        type: Date,
+        default: null,
+      },
+
+      paymentCaptureStatus: {
+        type: String,
+        enum: ["unknown", "captured"],
+        default: "unknown",
+      },
+
+      paymentCapturedAt: {
+        type: Date,
+        default: null,
       },
 
       /*
@@ -314,6 +489,62 @@ orderSchema.index({ orderStatus: 1, createdAt: -1, _id: -1 });
 orderSchema.index({ paymentStatus: 1, createdAt: -1, _id: -1 });
 orderSchema.index({ "items.product": 1, paymentStatus: 1, createdAt: -1 });
 orderSchema.index({ paymentStatus: 1, user: 1 });
+
+orderSchema.pre("validate", function () {
+  if (
+    this.isModified("totalAmount") &&
+    (this.razorpayOrderId || this.paymentAmountLockedAt)
+  ) {
+    const error = new Error(
+      "Order total cannot change after the Razorpay payment order is created."
+    );
+    error.code = "ORDER_PAYMENT_AMOUNT_LOCKED";
+    throw error;
+  }
+});
+
+orderSchema.pre(
+  ["updateOne", "updateMany", "findOneAndUpdate"],
+  async function () {
+    const update = this.getUpdate() || {};
+    const modifiesTotal =
+      Object.prototype.hasOwnProperty.call(update, "totalAmount") ||
+      ["$set", "$inc", "$unset", "$mul", "$min", "$max", "$rename"].some(
+        (operator) =>
+          update[operator] &&
+          Object.prototype.hasOwnProperty.call(
+            update[operator],
+            "totalAmount"
+          )
+      );
+    if (!modifiesTotal) {
+      return;
+    }
+
+    const lockedOrderQuery = this.model.exists({
+      $and: [
+        this.getFilter(),
+        {
+          $or: [
+            { razorpayOrderId: { $ne: null } },
+            { paymentAmountLockedAt: { $ne: null } },
+          ],
+        },
+      ],
+    });
+    const session = this.getOptions().session;
+    if (session) {
+      lockedOrderQuery.session(session);
+    }
+    if (await lockedOrderQuery) {
+      const error = new Error(
+        "Order total cannot change after the Razorpay payment order is created."
+      );
+      error.code = "ORDER_PAYMENT_AMOUNT_LOCKED";
+      throw error;
+    }
+  }
+);
 
 module.exports = mongoose.model(
   "Order",

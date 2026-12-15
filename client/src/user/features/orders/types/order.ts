@@ -35,6 +35,15 @@ export interface OrderItem {
   quantity: number;
 
   subtotal: number;
+
+  inventoryMode?: "legacy" | "warehouse" | "untracked";
+  stockDeductedQuantity?: number;
+  allocations?: {
+    warehouseId: string;
+    warehouseName: string;
+    warehouseCode: string;
+    quantity: number;
+  }[];
 }
 
 export interface ShippingAddress {
@@ -71,6 +80,24 @@ export interface Order {
   items: OrderItem[];
 
   shippingAddress: ShippingAddress;
+  shippingDestination?: ShippingAddress | null;
+  inventoryReservation?: string | null;
+  reservationExpiresAt?: string | null;
+  reservationRequired?: boolean;
+  fulfilmentStatus?:
+    | "not_started"
+    | "reserved"
+    | "ready"
+    | "expired"
+    | "reconciliation_required"
+    | "booking"
+    | "booking_unknown"
+    | "booked"
+    | "partially_shipped"
+    | "shipped"
+    | "delivered"
+    | "shipment_cancelled"
+    | "tracking_exception";
 
   coupon: string | null;
 
@@ -81,6 +108,7 @@ export interface Order {
   additionalDiscount?: number;
 
   shippingCharge: number;
+  shippingMethod?: "none" | "free" | "charge";
 
   tax: number;
 

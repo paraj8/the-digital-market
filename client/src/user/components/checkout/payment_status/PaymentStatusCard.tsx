@@ -43,6 +43,7 @@ interface PaymentStatusCardProps {
   onContinue?: () => void;
 
   onBackToOrders?: () => void;
+  reconciliationRequired?: boolean;
 }
 
 /*
@@ -60,6 +61,7 @@ function PaymentStatusCard({
   onRetry,
   onContinue,
   onBackToOrders,
+  reconciliationRequired = false,
 }: PaymentStatusCardProps) {
   /*
   ====================================
@@ -111,17 +113,19 @@ function PaymentStatusCard({
   */
 
   const title =
-    normalizedStatus === "paid"
-      ? "Payment Successful"
-      : normalizedStatus === "failed"
-        ? "Payment Failed"
-        : normalizedStatus === "cancelled"
-          ? "Payment Cancelled"
-          : normalizedStatus === "expired"
-            ? "Payment Expired"
-            : loading && !status
-              ? "Checking Payment..."
-              : "Processing Payment";
+    normalizedStatus === "paid" && reconciliationRequired
+      ? "Payment Received - Order Review Required"
+      : normalizedStatus === "paid"
+        ? "Payment Successful"
+        : normalizedStatus === "failed"
+          ? "Payment Failed"
+          : normalizedStatus === "cancelled"
+            ? "Payment Cancelled"
+            : normalizedStatus === "expired"
+              ? "Payment Expired"
+              : loading && !status
+                ? "Checking Payment..."
+                : "Processing Payment";
 
   /*
   ====================================
@@ -133,7 +137,9 @@ function PaymentStatusCard({
     loading && !status
       ? "Please wait while we check your payment status."
       : normalizedStatus === "paid"
-        ? "Your payment has been successfully received."
+        ? reconciliationRequired
+          ? "Your payment was received. The order needs review before it can be fulfilled."
+          : "Your payment has been successfully received."
         : normalizedStatus === "failed"
           ? "Your payment could not be completed."
           : normalizedStatus === "cancelled"
@@ -260,6 +266,7 @@ function PaymentStatusCard({
           orderId={displayOrderId}
           amount={displayAmount}
           status={normalizedStatus}
+          reconciliationRequired={reconciliationRequired}
         />
       </div>
 

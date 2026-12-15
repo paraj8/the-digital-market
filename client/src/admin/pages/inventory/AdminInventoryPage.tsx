@@ -46,8 +46,11 @@ function AdjustmentDialog({
       setError("Enter a non-zero whole number. Use a negative number to reduce stock.");
       return;
     }
-    if (item.quantity + parsedDelta < 0) {
-      setError("An adjustment cannot reduce inventory below zero.");
+    if (
+      item.quantity + parsedDelta <
+      (item.reservedQuantity ?? 0)
+    ) {
+      setError("An adjustment cannot reduce inventory below reserved stock.");
       return;
     }
     setError("");
@@ -76,8 +79,13 @@ function AdjustmentDialog({
           {variantLabel ? ` · ${variantLabel}` : ""}
         </p>
         <p className="mt-2 text-sm text-gray-300">
-          {item.warehouse.name} ({item.warehouse.code}) · current quantity{" "}
-          <strong className="text-white">{item.quantity}</strong>
+          {item.warehouse.name} ({item.warehouse.code}) · on hand{" "}
+          <strong className="text-white">{item.quantity}</strong>, reserved{" "}
+          <strong className="text-white">{item.reservedQuantity ?? 0}</strong>,
+          available{" "}
+          <strong className="text-white">
+            {item.availableQuantity ?? item.quantity}
+          </strong>
         </p>
 
         <label className="mt-5 block text-sm text-gray-300">
@@ -142,14 +150,15 @@ function InventoryStatus({ item }: { item: InventoryItem }) {
       </span>
     );
   }
-  if (item.quantity === 0) {
+  const availableQuantity = item.availableQuantity ?? item.quantity;
+  if (availableQuantity === 0) {
     return (
       <span className="rounded-full bg-red-500/10 px-2.5 py-1 text-xs text-red-300">
         Out of stock
       </span>
     );
   }
-  if (item.quantity <= item.product.lowStockThreshold) {
+  if (availableQuantity <= item.product.lowStockThreshold) {
     return (
       <span className="rounded-full bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
         Low stock
@@ -404,7 +413,7 @@ function AdminInventoryPage() {
                 <tr>
                   <th className="px-4 py-3">Product / variant</th>
                   <th className="px-4 py-3">Warehouse</th>
-                  <th className="px-4 py-3">On hand</th>
+                  <th className="px-4 py-3">On hand / available</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Updated</th>
                   <th className="px-4 py-3 text-right">Action</th>
@@ -426,7 +435,11 @@ function AdminInventoryPage() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-sm font-semibold text-white">
-                      {item.quantity}
+                      <div>{item.quantity} on hand</div>
+                      <div className="text-xs font-normal text-gray-400">
+                        {item.reservedQuantity ?? 0} reserved ·{" "}
+                        {item.availableQuantity ?? item.quantity} available
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <InventoryStatus item={item} />
@@ -472,6 +485,10 @@ function AdminInventoryPage() {
                     </p>
                     <p className="mt-1 text-sm text-gray-300">
                       On hand: <strong className="text-white">{item.quantity}</strong>
+                    </p>
+                    <p className="text-xs text-gray-500">
+                      Reserved: {item.reservedQuantity ?? 0} · Available:{" "}
+                      {item.availableQuantity ?? item.quantity}
                     </p>
                   </div>
                   <button

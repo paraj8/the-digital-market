@@ -23,6 +23,9 @@ interface CheckoutSummaryProps {
   onCouponDiscountChange?: (amount: number) => void;
 
   loading?: boolean;
+  disabled?: boolean;
+  freeShipping?: boolean;
+  showShipping?: boolean;
 
   onPlaceOrder?: () => void;
 }
@@ -42,6 +45,9 @@ function CheckoutSummary({
   onCouponChange,
   onCouponDiscountChange,
   loading = false,
+  disabled = false,
+  freeShipping = false,
+  showShipping = true,
   onPlaceOrder,
 }: CheckoutSummaryProps) {
   const {
@@ -203,10 +209,12 @@ function CheckoutSummary({
         </div>
       )}
 
-      <SummaryRow
-        label="Shipping"
-        value={formatPrice(shipping)}
-      />
+      {showShipping && (
+        <SummaryRow
+          label="Shipping"
+          value={freeShipping ? "Free" : formatPrice(shipping)}
+        />
+      )}
 
       <SummaryRow
         label="Coupon Discount"
@@ -229,6 +237,7 @@ function CheckoutSummary({
 
       <PlaceOrderButton
         loading={loading}
+        disabled={disabled}
         onClick={onPlaceOrder}
       />
     </CheckoutSection>

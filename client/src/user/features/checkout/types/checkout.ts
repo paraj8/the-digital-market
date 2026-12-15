@@ -7,6 +7,7 @@ export interface CheckoutAddress {
 
   addressLine1: string;
   addressLine2?: string;
+  landmark?: string;
 
   city: string;
   state: string;
@@ -14,6 +15,7 @@ export interface CheckoutAddress {
   postalCode: string;
 
   country: string;
+  addressType?: "home" | "office" | "other";
 
   isDefault?: boolean;
 }
@@ -35,6 +37,8 @@ export interface CheckoutItem {
   salePrice: number;
 
   quantity: number;
+
+  shippingRequired?: boolean;
 
   variantId?: string;
   attributes?: Record<string, string>;

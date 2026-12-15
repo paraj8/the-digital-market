@@ -1,0 +1,127 @@
+const { ShippingError } = require("./shipping_errors");
+
+const validateMeasurements = (product, config) => {
+  const measurements = {
+    weight: product.weight,
+    length: product.length,
+    width: product.width,
+    height: product.height,
+  };
+  if (
+    Object.values(measurements).some(
+      (value) => !Number.isFinite(value) || value <= 0
+    )
+  ) {
+    throw new ShippingError(
+      `Valid packed-unit weight and dimensions are required for ${product.title || "a shippable product"}.`,
+      422,
+      "SHIPPING_MEASUREMENTS_REQUIRED"
+    );
+  }
+  if (config.weightUnit !== "kg" || config.dimensionUnit !== "cm") {
+    throw new ShippingError(
+      "Package planning requires kilogram and centimetre measurements.",
+      503,
+      "SHIPPING_CONFIGURATION_INVALID"
+    );
+  }
+  return measurements;
+};
+
+const buildPackagePlan = (allocations, config) => {
+  if (!Array.isArray(allocations)) {
+    throw new ShippingError(
+      "Warehouse allocation preview is invalid.",
+      500,
+      "SHIPPING_ALLOCATION_INVALID"
+    );
+  }
+
+  const packages = [];
+  for (const allocation of allocations) {
+    const product = allocation.product;
+    if (
+      !product ||
+      product.isDigital === true ||
+      product.shippingRequired === false
+    ) {
+      continue;
+    }
+    const measurements = validateMeasurements(product, config);
+    if (!Number.isInteger(allocation.quantity) || allocation.quantity < 1) {
+      throw new ShippingError(
+        "Package allocation quantity must be a positive whole number.",
+        422,
+        "SHIPPING_ALLOCATION_INVALID"
+      );
+    }
+
+    const dimensions = {
+      lengthCm: measurements.length + 2 * config.dimensionOverheadCm,
+      widthCm: measurements.width + 2 * config.dimensionOverheadCm,
+      heightCm: measurements.height + 2 * config.dimensionOverheadCm,
+    };
+    const actualWeightKg =
+      measurements.weight + config.packagingWeightOverheadKg;
+    if (
+      dimensions.lengthCm > config.maxPackageLengthCm ||
+      dimensions.widthCm > config.maxPackageWidthCm ||
+      dimensions.heightCm > config.maxPackageHeightCm ||
+      actualWeightKg > config.maxPackageWeightKg
+    ) {
+      throw new ShippingError(
+        `A packed unit of ${product.title || "a shippable product"} exceeds configured package limits.`,
+        422,
+        "SHIPPING_PACKAGE_LIMIT_EXCEEDED"
+      );
+    }
+
+    for (let unitIndex = 0; unitIndex < allocation.quantity; unitIndex += 1) {
+      if (packages.length >= config.maxPackagesPerShipment) {
+        throw new ShippingError(
+          "The shipment exceeds SHIPPING_MAX_PACKAGES_PER_SHIPMENT.",
+          422,
+          "SHIPPING_PACKAGE_COUNT_EXCEEDED"
+        );
+      }
+      const volumeCm3 =
+        dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
+      const volumetricWeightKg =
+        volumeCm3 / config.volumetricDivisorCm3PerKg;
+      packages.push({
+        packageNumber: packages.length + 1,
+        orderItemIndex: allocation.orderItemIndex,
+        productId: String(product._id),
+        variantId: allocation.variantId
+          ? String(allocation.variantId)
+          : null,
+        warehouseId: String(allocation.warehouseId),
+        warehouseName: allocation.warehouseName,
+        warehouseCode: allocation.warehouseCode,
+        quantity: 1,
+        shippingChargeType:
+          product.shippingChargeType === "charge" ? "charge" : "free",
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg: Math.max(
+          actualWeightKg,
+          volumetricWeightKg
+        ),
+        ...dimensions,
+        volumeCm3,
+      });
+    }
+  }
+
+  return {
+    packingMethod: "one_ready_to_ship_unit_per_package",
+    packingNote:
+      "Package weight is estimated from the measured unit plus configured overhead. One ready-to-ship unit is planned per package; this plan does not optimize physical carton packing.",
+    packages,
+  };
+};
+
+module.exports = {
+  validateMeasurements,
+  buildPackagePlan,
+};

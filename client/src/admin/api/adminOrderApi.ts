@@ -34,6 +34,14 @@ export interface AdminOrder {
     price: number;
     quantity: number;
     subtotal: number;
+    inventoryMode?: "legacy" | "warehouse" | "untracked";
+    stockDeductedQuantity?: number;
+    allocations?: {
+      warehouseId: string;
+      warehouseName: string;
+      warehouseCode: string;
+      quantity: number;
+    }[];
   }[];
 
   shippingAddress: {
@@ -49,6 +57,18 @@ export interface AdminOrder {
     postalCode: string;
     addressType: "home" | "office" | "other";
   };
+  shippingDestination?: {
+    fullName: string;
+    phone: string;
+    addressLine1: string;
+    addressLine2?: string;
+    landmark?: string;
+    city: string;
+    state: string;
+    country: string;
+    postalCode: string;
+    addressType: "home" | "office" | "other";
+  } | null;
 
   coupon: {
     _id: string;
@@ -64,11 +84,31 @@ export interface AdminOrder {
   tax: number;
   totalAmount: number;
 
-  paymentMethod: "CashFree";
+  paymentMethod: "CashFree" | "Razorpay";
 
   paymentStatus: AdminPaymentStatus;
 
   orderStatus: AdminOrderStatus;
+  inventoryReservation?: string | null;
+  reservationExpiresAt?: string | null;
+  reservationRequired?: boolean;
+  inventoryStatus?: "not_deducted" | "deducted" | "restored";
+  fulfilmentStatus?:
+    | "not_started"
+    | "reserved"
+    | "ready"
+    | "expired"
+    | "reconciliation_required"
+    | "booking"
+    | "booking_unknown"
+    | "booked"
+    | "partially_shipped"
+    | "shipped"
+    | "delivered"
+    | "shipment_cancelled"
+    | "tracking_exception";
+  paymentCaptureStatus?: "unknown" | "captured";
+  paymentCapturedAt?: string | null;
 
   notes: string;
 
@@ -101,6 +141,181 @@ export interface GetAllOrdersParams {
   status?: AdminOrderStatus | "all";
   paymentStatus?: AdminPaymentStatus | "all";
   search?: string;
+}
+
+export interface AdminShipment {
+  _id: string;
+  order: string;
+  quote: string;
+  shipmentKey: string;
+  providerId: string;
+  providerCapabilities: {
+    shipmentCreation: boolean;
+    shipmentReconciliation: boolean;
+    cancellationReconciliation: boolean;
+    cancellation: boolean;
+    labelRetrieval: boolean;
+    tracking: boolean;
+    trackingWebhookVerification?: boolean;
+  };
+  warehouse: {
+    warehouseId: string;
+    warehouseName: string;
+    warehouseCode: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    country: string;
+  };
+  destination: {
+    fullName: string;
+    phone: string;
+    addressLine1: string;
+    addressLine2?: string;
+    landmark?: string;
+    city: string;
+    state: string;
+    country: string;
+    postalCode: string;
+  };
+  packages: {
+    packageNumber: number;
+    orderItemIndex: number;
+    productId: string;
+    variantId: string | null;
+    warehouseId: string;
+    quantity: number;
+    actualWeightKg: number;
+    volumetricWeightKg: number;
+    chargeableWeightKg: number;
+    lengthCm: number;
+    widthCm: number;
+    heightCm: number;
+  }[];
+  paymentMode: "prepaid";
+  quotedCourierCost: { amount: number; currency: string };
+  actualCourierCost?: { amount: number | null; currency: string | null };
+  providerShipmentReference: string | null;
+  awb: string | null;
+  idempotencyKey: string;
+  bookingState:
+    | "booking_unknown"
+    | "booked"
+    | "booking_failed"
+    | "cancellation_unknown"
+    | "cancelled";
+  attempts: {
+    operation: "book" | "reconcile" | "cancel" | "tracking" | "label";
+    status: "started" | "succeeded" | "unknown" | "not_found" | "failed";
+    requestedAt: string;
+    finishedAt: string | null;
+    errorCode: string | null;
+    safeMessage: string | null;
+    retryable: boolean;
+  }[];
+  selection: {
+    mode: "automatic" | "admin_override";
+    reason: string;
+    comparisons: {
+      providerId: string;
+      serviceable: boolean;
+      estimatedCost: number | null;
+      currency: string | null;
+      selected: boolean;
+      reason: string | null;
+    }[];
+    override?: {
+      adminUserId: string | null;
+      reason: string | null;
+      createdAt: string | null;
+    };
+  };
+  label?: {
+    url: string | null;
+    contentType: string | null;
+    retrievedAt: string | null;
+  };
+  tracking: {
+    status:
+      | "shipment_created"
+      | "pickup_scheduled"
+      | "picked_up"
+      | "pre_transit"
+      | "in_transit"
+      | "out_for_delivery"
+      | "delivery_attempted"
+      | "delivered"
+      | "exception"
+      | "lost"
+      | "unknown";
+    lastFetchedAt: string | null;
+    lastEventAt?: string | null;
+    handedOverAt?: string | null;
+    events: {
+      status: string;
+      occurredAt: string | null;
+      description: string;
+    }[];
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminShipmentResponse {
+  success: boolean;
+  data: AdminShipment;
+}
+
+export interface AdminShipmentsResponse {
+  success: boolean;
+  data: AdminShipment[];
+}
+
+export interface AdminTrackingEvent {
+  _id: string;
+  providerId: string;
+  providerEventId: string | null;
+  eventCode: string;
+  status: string;
+  occurredAt: string | null;
+  timestampIssue: "missing" | "invalid" | null;
+  description: string;
+  location: {
+    city?: string | null;
+    state?: string | null;
+    country?: string | null;
+    postalCode?: string | null;
+  } | null;
+  source: "webhook" | "polling" | "manual";
+  receivedAt: string;
+  processingStatus: "pending" | "processing" | "accepted" | "ignored" | "failed";
+  processingAttempts: number;
+  processedAt: string | null;
+  failureCode: string | null;
+  safeFailureMessage: string | null;
+  ignoredReason: string | null;
+}
+
+export interface AdminTrackingReceipt {
+  _id: string;
+  source: "webhook" | "polling" | "manual" | "invalid";
+  actor: string | null;
+  providerEventId: string | null;
+  receivedAt: string;
+  outcome: "received" | "accepted" | "duplicate" | "ignored" | "failed";
+  failureCode: string | null;
+  safeMessage: string | null;
+  processedAt: string | null;
+}
+
+export interface AdminShipmentTrackingHistory {
+  events: AdminTrackingEvent[];
+  receipts: AdminTrackingReceipt[];
+}
+
+export interface ShipmentCourierOverride {
+  providerId: string;
+  reason: string;
 }
 
 /*
@@ -179,3 +394,73 @@ export const getOrderById =
 
     return response.data;
   };
+
+export const getOrderShipments = async (
+    orderId: string
+): Promise<AdminShipmentsResponse> => {
+    const response = await API.get<AdminShipmentsResponse>(
+      `/admin/orders/${orderId}/shipments`
+    );
+    return response.data;
+};
+
+export const generateOrderShipments = async (
+    orderId: string,
+    override?: ShipmentCourierOverride
+): Promise<AdminShipmentsResponse> => {
+    const response = await API.post<AdminShipmentsResponse>(
+      `/admin/orders/${orderId}/shipments`,
+      override ? { override } : {}
+    );
+    return response.data;
+};
+
+const shipmentAction = async (
+    orderId: string,
+    shipmentId: string,
+    action: "retry" | "reconcile" | "tracking/refresh" | "label/refresh" | "cancel"
+): Promise<AdminShipmentResponse> => {
+    const response = await API.post<AdminShipmentResponse>(
+      `/admin/orders/${orderId}/shipments/${shipmentId}/${action}`
+    );
+    return response.data;
+};
+
+export const retryShipment = (orderId: string, shipmentId: string) =>
+    shipmentAction(orderId, shipmentId, "retry");
+
+export const reconcileShipment = (orderId: string, shipmentId: string) =>
+    shipmentAction(orderId, shipmentId, "reconcile");
+
+export const refreshShipmentTracking = (
+    orderId: string,
+    shipmentId: string
+) => shipmentAction(orderId, shipmentId, "tracking/refresh");
+
+export const getShipmentTrackingHistory = async (
+  orderId: string,
+  shipmentId: string
+): Promise<AdminShipmentTrackingHistory> => {
+  const response = await API.get<{
+    success: boolean;
+    data: AdminShipmentTrackingHistory;
+  }>(`/admin/orders/${orderId}/shipments/${shipmentId}/tracking-events`);
+  return response.data.data;
+};
+
+export const retryShipmentTrackingEvent = async (
+  orderId: string,
+  shipmentId: string,
+  eventId: string
+) => {
+  const response = await API.post(
+    `/admin/orders/${orderId}/shipments/${shipmentId}/tracking-events/${eventId}/retry`
+  );
+  return response.data;
+};
+
+export const refreshShipmentLabel = (orderId: string, shipmentId: string) =>
+    shipmentAction(orderId, shipmentId, "label/refresh");
+
+export const cancelShipment = (orderId: string, shipmentId: string) =>
+    shipmentAction(orderId, shipmentId, "cancel");

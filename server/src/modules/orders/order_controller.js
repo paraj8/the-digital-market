@@ -1,4 +1,10 @@
 const orderService = require("./order_service");
+const {
+  createTrackingQueryService,
+  TrackingQueryError,
+} = require("../shipping/tracking_query_service");
+
+const trackingQueryService = createTrackingQueryService();
 
 /*
 ====================================
@@ -31,11 +37,12 @@ const createOrder = async (
       error
     );
 
-    return res.status(400).json({
+    return res.status(error.statusCode || 400).json({
       success: false,
 
       message:
         error.message,
+      code: error.code,
     });
   }
 };
@@ -113,8 +120,28 @@ const getOrderById = async (
   }
 };
 
+const getOrderTracking = async (req, res) => {
+  try {
+    const data = await trackingQueryService.getCustomerOrderTracking(
+      req.user.id,
+      req.params.id
+    );
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    const known = error instanceof TrackingQueryError;
+    return res.status(known ? error.statusCode : 500).json({
+      success: false,
+      code: known ? error.code : "TRACKING_QUERY_FAILED",
+      message: known
+        ? error.message
+        : "Order tracking could not be loaded.",
+    });
+  }
+};
+
 module.exports = {
   createOrder,
   getOrders,
   getOrderById,
+  getOrderTracking,
 };

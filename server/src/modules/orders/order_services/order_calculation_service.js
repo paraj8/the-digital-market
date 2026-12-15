@@ -50,6 +50,17 @@ const buildOrderItems = (
 
           inventoryMode: product.inventoryMode ?? "legacy",
 
+          shippingRequired: product.shippingRequired !== false,
+
+          isDigital: product.isDigital === true,
+
+          shippingChargeType:
+            product.isDigital === true
+              ? "free"
+              : product.shippingChargeType === "charge"
+                ? "charge"
+                : "free",
+
           image:
             product.images?.[0]?.url ||
             "",

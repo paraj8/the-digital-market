@@ -6,6 +6,23 @@ const routes = require("./routes");
 const cloudinary = require("./config/cloudinary");
 const http = require("http");
 const initializeSocket = require("./modules/communication/socket/socket");
+const {
+  startInventoryReservationScheduler,
+} = require("./modules/inventory/inventory_reservation_scheduler");
+const Shipment = require("./modules/shipping/shipment_model");
+const TrackingEvent = require("./modules/shipping/tracking_event_model");
+const TrackingEventReceipt = require(
+  "./modules/shipping/tracking_event_receipt_model"
+);
+const TrackingWebhookDelivery = require(
+  "./modules/shipping/tracking_webhook_delivery_model"
+);
+const ShippingServiceabilityEvidence = require(
+  "./modules/shipping/serviceability_evidence_model"
+);
+const {
+  startTrackingWorkerScheduler,
+} = require("./modules/shipping/tracking_worker_scheduler");
 
 // API Routes
 app.use("/api/v1", routes);
@@ -16,7 +33,24 @@ const io = initializeSocket(server);
 app.set("io", io);
 
 // Database
-connectDB();
+const startServer = async () => {
+  await connectDB();
+  await Promise.all([
+    Shipment.createIndexes(),
+    TrackingEvent.createIndexes(),
+    TrackingEventReceipt.createIndexes(),
+    TrackingWebhookDelivery.createIndexes(),
+    ShippingServiceabilityEvidence.createIndexes(),
+  ]);
+  console.log("✅ Required shipping indexes are ready");
+  startInventoryReservationScheduler();
+  startTrackingWorkerScheduler();
+  server.listen(PORT, () => {
+    console.log(
+      `🚀 Server running on http://localhost:${PORT}`
+    );
+  });
+};
 
 cloudinary.api
   .ping()
@@ -27,8 +61,7 @@ cloudinary.api
     console.error("❌ Cloudinary connection failed:", error.message);
   });
 
-server.listen(PORT, () => {
-  console.log(
-    `🚀 Server running on http://localhost:${PORT}`
-  );
+startServer().catch((error) => {
+  console.error("❌ Server startup failed:", error);
+  process.exitCode = 1;
 });

@@ -61,6 +61,9 @@ export function useRazorpayPaymentStatus(orderId?: string, enabled = true) {
     payment: query.data?.data ?? null,
     isPending: status === "pending",
     isPaid: status === "paid",
+    reconciliationRequired:
+      query.data?.data?.application_fulfilment_status ===
+      "reconciliation_required",
     isFailed: status === "failed",
     loading: query.isLoading,
     fetching: query.isFetching,

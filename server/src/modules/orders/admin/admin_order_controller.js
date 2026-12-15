@@ -2,6 +2,38 @@
 const adminOrderService = require(
   "./admin_order_service"
 );
+const { createShipmentService } = require("../../shipping/shipment_service");
+const { ShippingError } = require("../../shipping/shipping_errors");
+const {
+  TrackingEventError,
+} = require("../../shipping/tracking_event_service");
+const shipmentService = createShipmentService();
+
+const handleShipmentError = (res, error) => {
+  const knownShippingError =
+    error instanceof ShippingError || error instanceof TrackingEventError;
+  const transactionUnavailable =
+    error?.code === "TRANSACTIONS_UNAVAILABLE";
+  return res
+    .status(
+      knownShippingError
+        ? error.statusCode
+        : transactionUnavailable
+          ? 503
+          : 500
+    )
+    .json({
+      success: false,
+      code:
+        knownShippingError || transactionUnavailable
+          ? error.code
+          : "SHIPMENT_OPERATION_FAILED",
+      message:
+        knownShippingError || transactionUnavailable
+          ? error.message
+          : "The shipment operation could not be completed.",
+    });
+};
 
 /*
 ====================================
@@ -131,9 +163,126 @@ const updateOrderStatus =
     }
   };
 
+const listShipments = async (req, res) => {
+  try {
+    const shipments = await shipmentService.listShipments(req.params.id);
+    return res.status(200).json({ success: true, data: shipments });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const generateShipments = async (req, res) => {
+  try {
+    const shipments = await shipmentService.generateShipments(
+      req.params.id,
+      req.user._id,
+      req.body?.override ?? null
+    );
+    return res.status(200).json({ success: true, data: shipments });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const retryShipment = async (req, res) => {
+  try {
+    const shipment = await shipmentService.retryShipment(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const reconcileShipment = async (req, res) => {
+  try {
+    const shipment = await shipmentService.reconcileShipment(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const refreshShipmentTracking = async (req, res) => {
+  try {
+    const shipment = await shipmentService.refreshTracking(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const getShipmentTrackingHistory = async (req, res) => {
+  try {
+    const data = await shipmentService.listTrackingHistory(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const retryShipmentTrackingEvent = async (req, res) => {
+  try {
+    const data = await shipmentService.retryTrackingEvent(
+      req.params.id,
+      req.params.shipmentId,
+      req.params.eventId,
+      req.user._id
+    );
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const retrieveShipmentLabel = async (req, res) => {
+  try {
+    const shipment = await shipmentService.retrieveLabel(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const cancelShipment = async (req, res) => {
+  try {
+    const shipment = await shipmentService.cancelShipment(
+      req.params.id,
+      req.params.shipmentId
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
 module.exports = {
   getAllOrders,
   updateOrderStatus,
-  getOrderById
+  getOrderById,
+  listShipments,
+  generateShipments,
+  retryShipment,
+  reconcileShipment,
+  refreshShipmentTracking,
+  getShipmentTrackingHistory,
+  retryShipmentTrackingEvent,
+  retrieveShipmentLabel,
+  cancelShipment,
 };
 

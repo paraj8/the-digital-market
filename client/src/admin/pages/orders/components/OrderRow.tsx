@@ -149,29 +149,21 @@ function OrderRow({
             "
             title="Update order status"
           >
-            <option value="pending">
-              Pending
+            <option value={order.orderStatus}>
+              {statusLabel}
             </option>
-
-            <option value="confirmed">
-              Confirmed
-            </option>
-
-            <option value="processing">
-              Processing
-            </option>
-
-            <option value="shipped">
-              Shipped
-            </option>
-
-            <option value="delivered">
-              Delivered
-            </option>
-
-            <option value="cancelled">
-              Cancelled
-            </option>
+            {order.orderStatus === "pending" &&
+              order.paymentStatus === "paid" &&
+              (!order.reservationRequired ||
+                (order.inventoryStatus === "deducted" &&
+                  order.fulfilmentStatus === "ready")) && (
+                <option value="confirmed">Confirmed</option>
+              )}
+            {order.orderStatus !== "cancelled" && (
+              <option value="cancelled">
+                Cancelled
+              </option>
+            )}
           </select>
 
         </div>

@@ -25,6 +25,12 @@ export interface RazorpayPaymentStatusResponse {
   data: {
     application_order_status: "pending" | "confirmed" | "processing" | "shipped" | "delivered" | "cancelled";
     application_payment_status: "pending" | "paid" | "failed" | "refunded";
+    application_fulfilment_status?:
+      | "not_started"
+      | "reserved"
+      | "ready"
+      | "expired"
+      | "reconciliation_required";
     razorpay_order_id: string | null;
     razorpay_payment_id: string | null;
   };

@@ -14,6 +14,7 @@ function AddressCard({
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={() =>
         onSelect(address._id)
       }
@@ -43,21 +44,18 @@ function AddressCard({
           </p>
         </div>
 
-        {address.isDefault && (
-          <span
-            className="
-              shrink-0
-              rounded-full
-              bg-violet-600/20
-              px-3
-              py-1
-              text-xs
-              text-violet-300
-            "
-          >
-            Default
-          </span>
-        )}
+        <div className="flex shrink-0 flex-wrap justify-end gap-2">
+          {selected && (
+            <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">
+              Selected
+            </span>
+          )}
+          {address.isDefault && (
+            <span className="rounded-full bg-violet-600/20 px-3 py-1 text-xs text-violet-300">
+              Default
+            </span>
+          )}
+        </div>
       </div>
 
       <div

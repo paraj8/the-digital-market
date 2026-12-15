@@ -181,6 +181,43 @@ export interface AdminDeleteProductResponse {
   message: string;
 }
 
+export const buildAdminProductFormData = (
+  form: Record<string, unknown>,
+  existingImages: Product["images"] = [],
+  files: File[] = []
+): FormData => {
+  const formData = new FormData();
+
+  Object.entries(form).forEach(([key, value]) => {
+    if (value === undefined || value === null) {
+      return;
+    }
+    if (key === "category") {
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "_id" in value
+      ) {
+        formData.append("category", String((value as { _id: unknown })._id));
+      } else {
+        formData.append("category", String(value));
+      }
+      return;
+    }
+    if (Array.isArray(value) || typeof value === "object") {
+      formData.append(key, JSON.stringify(value));
+      return;
+    }
+    formData.append(key, String(value));
+  });
+
+  if (existingImages.length >= 0) {
+    formData.append("existingImages", JSON.stringify(existingImages));
+  }
+  files.forEach((file) => formData.append("images", file));
+  return formData;
+};
+
 export const getAdminProductById = async (
   id: string
 ): Promise<Product> => {

@@ -55,12 +55,14 @@ const defaultForm: Partial<AdminProduct> = {
   allowBackorder: false,
 
   weight: 0,
+  weightInGrams: 0,
   length: 0,
   width: 0,
   height: 0,
 
   shippingRequired: true,
   shippingClass: "light",
+  shippingChargeType: "free",
 
   isActive: true,
   isFeatured: false,
@@ -88,6 +90,12 @@ const getInitialForm = (
   return {
     ...defaultForm,
     ...product,
+    weightInGrams:
+      product.isDigital
+        ? 0
+        : product.weightUnit === "kg"
+          ? Math.round((product.weight || 0) * 1000)
+          : Math.round((product.weight || 0) * 1000),
     hasVariants:
       product.hasVariants ??
       Boolean(product.variants?.length),
@@ -244,6 +252,19 @@ function ProductForm({
   ) => {
     event.preventDefault();
     setValidationError("");
+
+    if (!form.isDigital) {
+      const weightInGrams = form.weightInGrams;
+      if (
+        !Number.isFinite(weightInGrams) ||
+        (weightInGrams ?? 0) <= 0
+      ) {
+        setValidationError(
+          "Physical products require a positive weight in grams."
+        );
+        return;
+      }
+    }
 
     if (form.hasVariants) {
       const attributes = form.variantAttributes ?? [];

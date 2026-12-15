@@ -347,8 +347,10 @@ function ProductViewModal({
                   <InfoCard
                     label="Weight"
                     value={
-                      product.weight
-                        ? `${product.weight}`
+                      product.isDigital
+                        ? "N/A"
+                        : product.weight
+                          ? `${Math.round((product.weight || 0) * 1000)} g`
                         : "—"
                     }
                   />

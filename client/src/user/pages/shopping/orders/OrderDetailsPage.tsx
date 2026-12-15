@@ -7,6 +7,7 @@ import OrderStatusBadge from "./components/OrderStatusBadge";
 import OrderSummary from "./components/OrderSummary";
 import OrderShippingAddress from "./components/OrderShippingAddress";
 import OrderPaymentDetails from "./components/OrderPaymentDetails";
+import OrderTrackingTimeline from "./components/OrderTrackingTimeline";
 
 function OrderDetailsPage() {
   const { id } = useParams<{
@@ -162,6 +163,8 @@ function OrderDetailsPage() {
           <OrderShippingAddress
             address={order.shippingAddress}
           />
+
+          <OrderTrackingTimeline orderId={order._id} />
 
           {/* Payment */}
           <OrderPaymentDetails

@@ -68,6 +68,8 @@ function AddressForm({
   const [form, setForm] = useState<AddressFormData>(
     () => createInitialForm(address)
   );
+  const [postalCodeError, setPostalCodeError] =
+    useState<string | null>(null);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement>
@@ -78,6 +80,9 @@ function AddressForm({
       ...previous,
       [name]: value,
     }));
+    if (name === "postalCode") {
+      setPostalCodeError(null);
+    }
   };
 
   const handleSubmit = (
@@ -85,7 +90,14 @@ function AddressForm({
   ) => {
     e.preventDefault();
 
-    onSubmit(form);
+    const postalCode = form.postalCode.trim();
+    if (!/^[1-9]\d{5}$/.test(postalCode)) {
+      setPostalCodeError(
+        "Please enter a valid six-digit PIN code."
+      );
+      return;
+    }
+    onSubmit({ ...form, postalCode });
   };
 
   return (
@@ -178,7 +190,9 @@ function AddressForm({
               name="postalCode"
               value={form.postalCode}
               onChange={handleChange}
-              placeholder="Enter postal code"
+              placeholder="Enter six-digit PIN code"
+              inputMode="numeric"
+              error={postalCodeError}
               required
             />
 
@@ -348,6 +362,8 @@ interface FormFieldProps {
   value: string;
   placeholder?: string;
   required?: boolean;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
+  error?: string | null;
   onChange: (
     e: React.ChangeEvent<HTMLInputElement>
   ) => void;
@@ -359,6 +375,8 @@ function FormField({
   value,
   placeholder,
   required = false,
+  inputMode,
+  error = null,
   onChange,
 }: FormFieldProps) {
   return (
@@ -384,6 +402,8 @@ function FormField({
         onChange={onChange}
         placeholder={placeholder}
         required={required}
+        inputMode={inputMode}
+        aria-invalid={Boolean(error)}
         className="
           w-full
           rounded-xl
@@ -402,6 +422,11 @@ function FormField({
           focus:ring-violet-500
         "
       />
+      {error && (
+        <p className="mt-1.5 text-xs text-red-400">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

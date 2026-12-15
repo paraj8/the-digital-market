@@ -38,7 +38,7 @@ const checkAvailableStock = async (
   }
 };
 
-const validateCheckoutInventory = async (checkoutItems) => {
+const validateCheckoutInventory = async (checkoutItems, session = null) => {
   for (const item of checkoutItems) {
     const product = item.product;
     if (!product) {
@@ -66,7 +66,8 @@ const validateCheckoutInventory = async (checkoutItems) => {
       product,
       variant,
       item.quantity,
-      product.title
+      product.title,
+      session
     );
   }
 };
@@ -91,13 +92,15 @@ const validateOrderInventory = async (order, session = null) => {
     if (item.variantId && (!variant || !variant.isActive)) {
       throw new Error(`${item.title} variant is no longer available`);
     }
-    await checkAvailableStock(
-      product,
-      variant,
-      item.quantity,
-      item.title,
-      session
-    );
+    if (!order.reservationRequired || item.inventoryMode !== "warehouse") {
+      await checkAvailableStock(
+        product,
+        variant,
+        item.quantity,
+        item.title,
+        session
+      );
+    }
   }
 };
 
@@ -124,6 +127,45 @@ const reduceOrderStock = async (order, session = null) => {
     }
 
     const quantity = item.quantity;
+    if (
+      order.reservationRequired &&
+      item.inventoryMode !== "warehouse" &&
+      product.inventoryMode === "warehouse"
+    ) {
+      const error = new Error(
+        `Warehouse reservation is missing for ${item.title}.`
+      );
+      error.statusCode = 409;
+      error.code = "RESERVATION_ORDER_CONFLICT";
+      throw error;
+    }
+    if (order.reservationRequired && item.inventoryMode === "warehouse") {
+      item.stockDeductedQuantity = quantity;
+      warehouseProducts.add(String(product._id));
+      const result = await Product.updateOne(
+        {
+          _id: item.product,
+          isActive: true,
+          ...(variant
+            ? {
+                variants: {
+                  $elemMatch: {
+                    _id: variant._id,
+                    isActive: true,
+                  },
+                },
+              }
+            : {}),
+        },
+        { $inc: { salesCount: quantity } },
+        { session }
+      );
+      if (!result.matchedCount) {
+        throw new Error(`${item.title} is no longer available`);
+      }
+      continue;
+    }
+
     if (product.inventoryMode === "warehouse") {
       const allocations = await inventoryService.deductWarehouseItem({
         product,

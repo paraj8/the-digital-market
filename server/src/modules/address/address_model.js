@@ -54,6 +54,8 @@ const addressSchema =
       postalCode: {
         type: String,
         required: true,
+        trim: true,
+        match: /^[1-9]\d{5}$/,
       },
 
       addressType: {

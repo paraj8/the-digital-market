@@ -5,6 +5,9 @@ const {
   verifyRazorpayPayment,
   verifyWebhookSignature,
 } = require("./razorpay_service");
+const {
+  providerPaymentMatchesOrder,
+} = require("./razorpay_amount");
 
 const createOrder = async (req, res) => {
   try {
@@ -25,9 +28,10 @@ const createOrder = async (req, res) => {
       data,
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(error.statusCode || 400).json({
       success: false,
       message: error.message || "Failed to create Razorpay order",
+      code: error.code,
     });
   }
 };
@@ -43,16 +47,21 @@ const verifyPayment = async (req, res) => {
     });
     return res.status(200).json({
       success: true,
-      message: "Razorpay payment verified successfully",
+      message:
+        order.fulfilmentStatus === "reconciliation_required"
+          ? "Payment was captured and the order requires reconciliation."
+          : "Razorpay payment verified successfully",
       data: {
         application_order_status: order.orderStatus,
         application_payment_status: order.paymentStatus,
+        application_fulfilment_status: order.fulfilmentStatus,
       },
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(error.statusCode || 400).json({
       success: false,
       message: error.message || "Razorpay payment verification failed",
+      code: error.code,
     });
   }
 };
@@ -70,6 +79,13 @@ const markFailed = async (req, res) => {
       });
     }
     if (order.paymentStatus !== "paid") {
+      if (order.paymentProcessing || order.razorpayOrderId) {
+        return res.status(202).json({
+          success: true,
+          message:
+            "Payment outcome is awaiting confirmation from Razorpay.",
+        });
+      }
       await orderService.failOrder(
         order._id,
         req.body.reason || "Razorpay payment failed or was cancelled"
@@ -104,6 +120,7 @@ const getStatus = async (req, res) => {
       data: {
         application_order_status: order.orderStatus,
         application_payment_status: order.paymentStatus,
+        application_fulfilment_status: order.fulfilmentStatus,
         razorpay_order_id: order.razorpayOrderId,
         razorpay_payment_id: order.razorpayPaymentId,
       },
@@ -145,21 +162,34 @@ const webhook = async (req, res) => {
     }
 
     if (event === "payment.captured") {
-      if (
-        entity.currency !== "INR" ||
-        Number(entity.amount) !==
-          Math.round(order.totalAmount * 100)
-      ) {
-        throw new Error(
-          "Webhook payment amount or currency does not match the order"
-        );
-      }
-      await orderService.completePaidOrder(order._id, {
+      const paymentDetails = {
         provider: "Razorpay",
         transactionId: entity.id,
         razorpayOrderId: entity.order_id,
         razorpayPaymentId: entity.id,
-      });
+        amountPaise: Number.isSafeInteger(Number(entity.amount))
+          ? Number(entity.amount)
+          : null,
+        currency: entity.currency,
+        captureStatus: "captured",
+      };
+      const amountMatches =
+        Boolean(entity.id && entity.order_id) &&
+        providerPaymentMatchesOrder(order, {
+          amount: entity.amount,
+          currency: entity.currency,
+          orderId: entity.order_id,
+        });
+      if (!amountMatches) {
+        await orderService.savePaidReconciliationException(
+          order._id,
+          paymentDetails,
+          "Captured Razorpay payment amount, currency, or order ID does not match the saved order.",
+          { preserveOrderStatus: order.orderStatus === "cancelled" }
+        );
+      } else {
+        await orderService.completePaidOrder(order._id, paymentDetails);
+      }
     }
 
     if (event === "payment.failed") {

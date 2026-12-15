@@ -37,6 +37,7 @@ interface CheckoutState {
   productSlug?: string;
   quantity?: number;
   paymentMethod?: PaymentMethod;
+  selectedAddressId?: string;
 }
 
 export function useCheckout(
@@ -163,6 +164,8 @@ export function useCheckout(
               salePrice,
 
               quantity,
+              shippingRequired:
+                product.shippingRequired,
               ...(variant
                 ? {
                     variantId: variant._id,
@@ -223,6 +226,8 @@ export function useCheckout(
 
               quantity:
                 item.quantity,
+              shippingRequired:
+                product.shippingRequired,
               ...(variant
                 ? {
                     variantId: variant._id,
@@ -269,6 +274,9 @@ export function useCheckout(
             addressLine2:
               address.addressLine2,
 
+            landmark:
+              address.landmark,
+
             city:
               address.city,
 
@@ -280,6 +288,9 @@ export function useCheckout(
 
             country:
               address.country,
+
+            addressType:
+              address.addressType,
 
             isDefault:
               address.isDefault,
@@ -299,7 +310,7 @@ export function useCheckout(
     setSelectedAddressId,
   ] =
     useState<string | null>(
-      null
+      state?.selectedAddressId ?? null
     );
 
   const defaultAddress =
@@ -331,11 +342,7 @@ export function useCheckout(
     paymentMethod,
     setPaymentMethod,
   ] =
-    useState<PaymentMethod>(
-      state?.paymentMethod === "CashFree"
-        ? "CashFree"
-        : "Razorpay"
-    );
+    useState<PaymentMethod>("Razorpay");
 
   /*
   ====================================
@@ -419,7 +426,9 @@ export function useCheckout(
 
   const placeOrder =
     async (
-      couponCode?: string
+      couponCode?: string,
+      shippingQuoteId?: string,
+      serviceabilityEvidenceId?: string
     ) => {
       /*
       --------------------------------
@@ -492,6 +501,12 @@ export function useCheckout(
               undefined,
 
             paymentMethod,
+            ...(shippingQuoteId
+              ? { shippingQuoteId }
+              : {}),
+            ...(serviceabilityEvidenceId
+              ? { serviceabilityEvidenceId }
+              : {}),
 
             /*
             --------------------------------

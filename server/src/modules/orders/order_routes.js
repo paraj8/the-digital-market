@@ -34,6 +34,12 @@ router.get(
   orderController.getOrders
 );
 
+router.get(
+  "/:id/tracking",
+  authMiddleware,
+  orderController.getOrderTracking
+);
+
 /*
 ====================================
 GET SINGLE ORDER

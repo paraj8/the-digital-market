@@ -150,6 +150,9 @@ export interface AnalyticsDashboard {
   };
   inventoryAnalytics: {
     totalStockUnits: number;
+    onHandStockUnits: number;
+    reservedStockUnits: number;
+    availableStockUnits: number;
     stockItemCount: number;
     lowStockItems: number;
     outOfStockItems: number;
@@ -162,6 +165,8 @@ export interface AnalyticsDashboard {
       name: string;
       code: string | null;
       units: number;
+      reservedUnits: number;
+      availableUnits: number;
       assignmentCount: number | null;
     }>;
     adjustments: Array<{
