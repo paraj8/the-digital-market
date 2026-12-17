@@ -14,6 +14,10 @@ interface ProductVariantsFieldsProps {
   basePrice: number;
   baseSalePrice: number;
   baseCostPrice: number;
+  baseWeightInGrams: number;
+  baseLength: number;
+  baseWidth: number;
+  baseHeight: number;
   onEnabledChange: (enabled: boolean) => void;
   onAttributesChange: (attributes: ProductVariantAttribute[]) => void;
   onVariantsChange: (variants: ProductVariant[]) => void;
@@ -39,6 +43,10 @@ function ProductVariantsFields({
   basePrice,
   baseSalePrice,
   baseCostPrice,
+  baseWeightInGrams,
+  baseLength,
+  baseWidth,
+  baseHeight,
   onEnabledChange,
   onAttributesChange,
   onVariantsChange,
@@ -51,6 +59,8 @@ function ProductVariantsFields({
   const [valueDrafts, setValueDrafts] = useState<string[]>(() =>
     attributes.map((attribute) => attribute.values.join(", "))
   );
+  const [variantSearch, setVariantSearch] = useState("");
+  const [selectedVariantIndexes, setSelectedVariantIndexes] = useState<number[]>([]);
 
   /*
    * Synchronize drafts when attributes are changed externally.
@@ -382,6 +392,25 @@ function ProductVariantsFields({
 
             <button
               type="button"
+              onClick={() =>
+                onVariantsChange(
+                  variants.map((variant) => ({
+                    ...variant,
+                    weightInGrams: baseWeightInGrams,
+                    weight: baseWeightInGrams / 1000,
+                    length: baseLength,
+                    width: baseWidth,
+                    height: baseHeight,
+                  }))
+                )
+              }
+              className="rounded-lg border border-violet-400/30 px-3 py-2 text-sm text-violet-200 hover:bg-violet-500/10"
+            >
+              Copy product weight and dimensions to all variants
+            </button>
+
+            <button
+              type="button"
               onClick={generateVariants}
               className="rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white hover:bg-violet-500"
             >
@@ -391,7 +420,56 @@ function ProductVariantsFields({
 
           {/* GENERATED VARIANTS */}
 
-          {variants.map((variant, index) => (
+          <div className="flex flex-col gap-3 rounded-lg border border-white/10 p-3 sm:flex-row sm:items-end sm:justify-between">
+            <label className="min-w-0 flex-1 text-xs text-gray-400">
+              Search variants
+              <input
+                type="search"
+                value={variantSearch}
+                onChange={(event) => setVariantSearch(event.target.value)}
+                placeholder="Variant name or SKU"
+                className="product-input mt-1"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedVariantIndexes.length === 0) return;
+                if (!window.confirm("Apply product weight and dimensions to the selected variants?")) return;
+                onVariantsChange(
+                  variants.map((variant, index) =>
+                    selectedVariantIndexes.includes(index)
+                      ? {
+                          ...variant,
+                          weightInGrams: baseWeightInGrams,
+                          weight: baseWeightInGrams / 1000,
+                          length: baseLength,
+                          width: baseWidth,
+                          height: baseHeight,
+                        }
+                      : variant
+                  )
+                );
+              }}
+              disabled={selectedVariantIndexes.length === 0}
+              className="min-h-11 rounded-lg border border-violet-400/30 px-3 py-2 text-sm text-violet-200 hover:bg-violet-500/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Apply to {selectedVariantIndexes.length || "selected"} variants
+            </button>
+          </div>
+
+          {variants
+            .filter((variant) => {
+              const search = variantSearch.trim().toLowerCase();
+              if (!search) return true;
+              const name = Object.entries(variant.attributes)
+                .map(([attributeName, value]) => `${attributeName} ${value}`)
+                .join(" ");
+              return `${name} ${variant.sku}`.toLowerCase().includes(search);
+            })
+            .map((variant) => {
+              const index = variants.indexOf(variant);
+              return (
             <div
               key={
                 variant._id ??
@@ -403,15 +481,27 @@ function ProductVariantsFields({
               className="space-y-3 rounded-xl border border-white/10 p-4"
             >
               <div className="flex items-center justify-between gap-3">
-                <h4 className="font-medium text-white">
-                  {Object.entries(variant.attributes)
-                    .map(
-                      ([name, value]) =>
-                        `${name}: ${value}`
-                    )
-                    .join(" / ") ||
-                    `Variant ${index + 1}`}
-                </h4>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={selectedVariantIndexes.includes(index)}
+                    onChange={(event) =>
+                      setSelectedVariantIndexes((previous) =>
+                        event.target.checked
+                          ? [...new Set([...previous, index])]
+                          : previous.filter((selectedIndex) => selectedIndex !== index)
+                      )
+                    }
+                    aria-label={`Select variant ${variant.sku || index + 1}`}
+                    className="h-4 w-4 accent-violet-600"
+                  />
+                  <h4 className="font-medium text-white">
+                    {Object.entries(variant.attributes)
+                      .map(([name, value]) => `${name}: ${value}`)
+                      .join(" / ") ||
+                      `Variant ${index + 1}`}
+                  </h4>
+                </div>
 
                 <button
                   type="button"
@@ -502,8 +592,51 @@ function ProductVariantsFields({
                   Active
                 </label>
               </div>
+
+              {variant.isActive &&
+                ((!variant.weightInGrams && !(variant.weight && variant.weight > 0)) ||
+                  !Number(variant.length) ||
+                  !Number(variant.width) ||
+                  !Number(variant.height)) && (
+                  <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    Fallback shipping: this variant will temporarily use the product-level weight and dimensions.
+                    Enter variant measurements to replace the fallback.
+                  </div>
+                )}
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {([
+                  ["weightInGrams", "Weight (g)", 1, 1],
+                  ["length", "Length (cm)", 0, 0.01],
+                  ["width", "Width (cm)", 0, 0.01],
+                  ["height", "Height (cm)", 0, 0.01],
+                ] as const).map(([key, label, minimum, step]) => (
+                  <label key={key} className="text-xs text-gray-400">
+                    {label}
+                    <input
+                      type="number"
+                      min={minimum}
+                      step={step}
+                      value={variant[key] ?? ""}
+                      onChange={(event) =>
+                        updateVariant(index, {
+                          [key]:
+                            event.target.value === ""
+                              ? 0
+                              : Number(event.target.value),
+                          ...(key === "weightInGrams"
+                            ? { weight: event.target.value === "" ? 0 : Number(event.target.value) / 1000 }
+                            : {}),
+                        })
+                      }
+                      className="product-input mt-1"
+                    />
+                  </label>
+                ))}
+              </div>
             </div>
-          ))}
+              );
+            })}
         </>
       )}
     </section>

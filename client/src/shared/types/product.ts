@@ -19,6 +19,12 @@ export interface ProductVariant {
   stock: number;
   legacyStock?: number | null;
   isActive: boolean;
+  weight?: number | null;
+  weightInGrams?: number;
+  weightUnit?: "kg";
+  length?: number | null;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface ProductWarehouseAssignment {

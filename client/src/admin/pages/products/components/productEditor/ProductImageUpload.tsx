@@ -79,6 +79,19 @@ function ProductImageUpload({
     }
   };
 
+  const handleDroppedFiles = (
+    event: React.DragEvent<HTMLButtonElement>
+  ) => {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer.files).filter((file) =>
+      file.type.startsWith("image/")
+    );
+    if (!files.length) return;
+    const updatedFiles = [...selectedFiles, ...files];
+    setSelectedFiles(updatedFiles);
+    onChange(updatedFiles, remainingExistingImages);
+  };
+
   /*
    * =========================================
    * REMOVE EXISTING IMAGE
@@ -199,7 +212,8 @@ function ProductImageUpload({
                       rounded-full
                       bg-black/70
                       text-white
-                      opacity-0
+                      opacity-100
+                      sm:opacity-0
                       transition
                       group-hover:opacity-100
                       hover:bg-red-500
@@ -280,7 +294,8 @@ function ProductImageUpload({
                       rounded-full
                       bg-black/70
                       text-white
-                      opacity-0
+                      opacity-100
+                      sm:opacity-0
                       transition
                       group-hover:opacity-100
                       hover:bg-red-500
@@ -318,6 +333,8 @@ function ProductImageUpload({
         onClick={() =>
           inputRef.current?.click()
         }
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={handleDroppedFiles}
         className="
           flex aspect-square
           w-full max-w-[180px]
@@ -338,7 +355,7 @@ function ProductImageUpload({
         <FiImage size={24} />
 
         <span className="mt-2 text-xs font-medium">
-          Add Images
+          Add or drop images
         </span>
       </button>
 

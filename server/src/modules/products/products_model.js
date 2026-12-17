@@ -107,6 +107,31 @@ const productSchema = new mongoose.Schema(
           type: Boolean,
           default: true,
         },
+        weight: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        weightUnit: {
+          type: String,
+          enum: ["kg"],
+          default: "kg",
+        },
+        length: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        width: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        height: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
       },
     ],
 

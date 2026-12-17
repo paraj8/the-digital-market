@@ -306,13 +306,17 @@ const normalizeVariantData = async (
   const attributes = data.variantAttributes ?? [];
   const variants = data.variants ?? [];
   const currentProduct = productId
-    ? await Product.findById(productId).select("variants._id")
+    ? await Product.findById(productId).select("isDigital weight length width height variants")
     : null;
   const currentVariantIds = new Set(
     (currentProduct?.variants ?? []).map((variant) =>
       String(variant._id)
     )
   );
+  const isDigital =
+    data.isDigital !== undefined
+      ? parseBooleanField(data.isDigital, "isDigital")
+      : currentProduct?.isDigital ?? false;
   const normalizedAttributes = attributes.map((attribute) => ({
     name: String(attribute?.name ?? "").trim(),
     values: Array.isArray(attribute?.values)
@@ -404,6 +408,88 @@ const normalizeVariantData = async (
       throw new Error("Variant pricing or stock is invalid");
     }
 
+    const oldVariant = variant._id
+      ? currentProduct?.variants?.id?.(variant._id) ??
+        (currentProduct?.variants ?? []).find(
+          (candidate) => String(candidate._id) === String(variant._id)
+        )
+      : null;
+
+    let variantWeight;
+    if (variant.weightInGrams !== undefined) {
+      const weightInGrams =
+        typeof variant.weightInGrams === "number"
+          ? variant.weightInGrams
+          : typeof variant.weightInGrams === "string" &&
+              variant.weightInGrams.trim() !== ""
+            ? Number(variant.weightInGrams)
+            : NaN;
+      if (Number.isFinite(weightInGrams) && weightInGrams > 0) {
+        variantWeight = weightInGrams / 1000;
+      }
+    } else if (variant.weight !== undefined) {
+      const weightKg =
+        typeof variant.weight === "number"
+          ? variant.weight
+          : typeof variant.weight === "string" && variant.weight.trim() !== ""
+            ? Number(variant.weight)
+            : NaN;
+      if (Number.isFinite(weightKg) && weightKg > 0) {
+        variantWeight = weightKg;
+      }
+    }
+
+    const normalizeDimension = (value) =>
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && value.trim() !== ""
+          ? Number(value)
+          : NaN;
+    const variantLength = Number.isFinite(normalizeDimension(variant.length))
+      ? normalizeDimension(variant.length)
+      : null;
+    const variantWidth = Number.isFinite(normalizeDimension(variant.width))
+      ? normalizeDimension(variant.width)
+      : null;
+    const variantHeight = Number.isFinite(normalizeDimension(variant.height))
+      ? normalizeDimension(variant.height)
+      : null;
+
+    const resolvedWeight =
+      variantWeight ??
+      (Number(oldVariant?.weight) > 0 ? Number(oldVariant.weight) : null);
+    const resolvedLength =
+      variantLength && variantLength > 0
+        ? variantLength
+        : Number(oldVariant?.length) > 0
+          ? Number(oldVariant.length)
+          : null;
+    const resolvedWidth =
+      variantWidth && variantWidth > 0
+        ? variantWidth
+        : Number(oldVariant?.width) > 0
+          ? Number(oldVariant.width)
+          : null;
+    const resolvedHeight =
+      variantHeight && variantHeight > 0
+        ? variantHeight
+        : Number(oldVariant?.height) > 0
+          ? Number(oldVariant.height)
+          : null;
+
+    if (
+      !isDigital &&
+      data.hasVariants &&
+      !oldVariant
+    ) {
+      if (!variantWeight || !variantLength || !variantWidth || !variantHeight ||
+          variantLength <= 0 || variantWidth <= 0 || variantHeight <= 0) {
+        throw new Error(
+          `Active variant ${variant.sku || index + 1} requires positive weight and dimensions`
+        );
+      }
+    }
+
     return {
       ...(variant._id ? { _id: variant._id } : {}),
       attributes: variantAttributes,
@@ -414,6 +500,11 @@ const normalizeVariantData = async (
       salePrice,
       stock,
       isActive,
+      weight: isDigital ? null : resolvedWeight,
+      weightUnit: "kg",
+      length: isDigital ? null : resolvedLength,
+      width: isDigital ? null : resolvedWidth,
+      height: isDigital ? null : resolvedHeight,
     };
   });
 

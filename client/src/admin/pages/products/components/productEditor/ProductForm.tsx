@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 
 import type { Product } from "../../../../../shared/types/product";
@@ -6,10 +6,18 @@ import type { AdminProduct } from "./types";
 import type { AdminWarehouse } from "../../../../api/adminWarehouseApi";
 
 import ProductImageUpload from "./ProductImageUpload";
-import ProductFormFields from "./ProductFormFields";
 import ProductFormActions from "./ProductFormActions";
 import ProductVariantsFields from "./ProductVariantsFields";
 import WarehouseInventoryFields from "./WarehouseInventoryFields";
+import BasicInfoFields from "./fields/BasicInfoFields";
+import PricingFields from "./fields/PricingFields";
+import InventoryFields from "./fields/InventoryFields";
+import ShippingFields from "./fields/ShippingFields";
+import ProductSettingsFields from "./fields/ProductSettingsFields";
+import ComplianceFields from "./fields/ComplianceFields";
+import ProductTagInput, {
+  type ProductTagInputHandle,
+} from "./ProductTagInput";
 
 interface ProductFormProps {
   product?: Product | null;
@@ -101,7 +109,13 @@ const getInitialForm = (
       Boolean(product.variants?.length),
     variantAttributes:
       product.variantAttributes ?? [],
-    variants: product.variants ?? [],
+    variants: (product.variants ?? []).map((variant) => ({
+      ...variant,
+      weightInGrams:
+        variant.weightUnit === "kg" || variant.weight !== undefined
+          ? Math.round((variant.weight || 0) * 1000)
+          : 0,
+    })),
     inventoryMode: product.inventoryMode ?? "legacy",
     warehouseInventory: (product.warehouseInventory ?? []).map(
       (assignment) => ({
@@ -131,8 +145,26 @@ function ProductForm({
     useState<Partial<AdminProduct>>(() =>
       getInitialForm(product)
     );
+  const initialFormSnapshot = useRef(
+    JSON.stringify(getInitialForm(product))
+  );
   const [validationError, setValidationError] =
     useState("");
+  const tagInputRef = useRef<ProductTagInputHandle>(null);
+
+  const showValidationError = (
+    message: string,
+    selector?: string
+  ) => {
+    setValidationError(message);
+    if (selector) {
+      window.requestAnimationFrame(() => {
+        const element = document.querySelector<HTMLElement>(selector);
+        element?.scrollIntoView({ behavior: "smooth", block: "center" });
+        element?.focus();
+      });
+    }
+  };
 
   /*
    * New image files selected by the user.
@@ -152,6 +184,17 @@ function ProductForm({
   ] = useState<Product["images"]>(
     product?.images ?? []
   );
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (JSON.stringify(form) !== initialFormSnapshot.current) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [form]);
 
   /*
    * =========================================
@@ -241,6 +284,16 @@ function ProductForm({
     );
   };
 
+  const handleClose = () => {
+    if (
+      JSON.stringify(form) !== initialFormSnapshot.current &&
+      !window.confirm("Discard unsaved product changes?")
+    ) {
+      return;
+    }
+    onClose();
+  };
+
   /*
    * =========================================
    * HANDLE SUBMIT
@@ -259,8 +312,9 @@ function ProductForm({
         !Number.isFinite(weightInGrams) ||
         (weightInGrams ?? 0) <= 0
       ) {
-        setValidationError(
-          "Physical products require a positive weight in grams."
+        showValidationError(
+          "Physical products require a positive weight in grams.",
+          '[name="weightInGrams"]'
         );
         return;
       }
@@ -352,6 +406,28 @@ function ProductForm({
         );
         return;
       }
+
+      if (
+        !form.isDigital &&
+        variants.some(
+          (variant) =>
+            !variant._id &&
+            (            !Number.isFinite(Number(variant.weightInGrams)) ||
+              Number(variant.weightInGrams) <= 0 ||
+              !Number.isFinite(Number(variant.length)) ||
+              Number(variant.length) <= 0 ||
+              !Number.isFinite(Number(variant.width)) ||
+              Number(variant.width) <= 0 ||
+              !Number.isFinite(Number(variant.height)) ||
+              Number(variant.height) <= 0)
+        )
+      ) {
+        showValidationError(
+          "New physical variants require positive weight and dimensions.",
+          "[data-variant-shipping]"
+        );
+        return;
+      }
     }
 
     if (form.inventoryMode === "warehouse") {
@@ -426,8 +502,12 @@ function ProductForm({
       }
     }
 
+    const submittedTags = tagInputRef.current?.commitPendingTag() ?? form.tags ?? [];
     onSubmit(
-      form,
+      {
+        ...form,
+        tags: submittedTags,
+      },
       selectedFiles,
       remainingExistingImages
     );
@@ -445,71 +525,161 @@ function ProductForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-6"
+      className="space-y-5"
     >
-      {/* ===================================== */}
-      {/* PRODUCT IMAGES */}
-      {/* ===================================== */}
+      <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(250px,3fr)]">
+        <div className="min-w-0 space-y-5">
+          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              Product media
+            </summary>
+            <div className="mt-5">
+              <ProductImageUpload
+                existingImages={existingImages}
+                onChange={handleImagesChange}
+              />
+            </div>
+          </details>
 
-      <ProductImageUpload
-        existingImages={existingImages}
-        onChange={handleImagesChange}
-      />
+          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              General information
+            </summary>
+            <div className="mt-5">
+              <BasicInfoFields
+                form={form}
+                onChange={handleChange}
+                categories={categories}
+              />
+            </div>
+          </details>
 
-      {/* ===================================== */}
-      {/* PRODUCT FIELDS */}
-      {/* ===================================== */}
+          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              Pricing and inventory
+            </summary>
+            <div className="mt-5 space-y-6">
+              <PricingFields form={form} onChange={handleChange} />
+              <InventoryFields
+                form={form}
+                warehouseModeLocked={product?.inventoryMode === "warehouse"}
+                onChange={handleChange}
+              />
+            </div>
+          </details>
 
-      <ProductFormFields
-        form={form}
-        warehouseModeLocked={product?.inventoryMode === "warehouse"}
-        onChange={handleChange}
-        categories={categories}
-      />
+          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              Options and variants
+            </summary>
+            <div className="mt-5">
+              <ProductVariantsFields
+                enabled={Boolean(form.hasVariants)}
+                inventoryMode={form.inventoryMode ?? "legacy"}
+                hasWarehouseAssignments={(form.warehouseInventory ?? []).length > 0}
+                attributes={form.variantAttributes ?? []}
+                variants={form.variants ?? []}
+                basePrice={form.price ?? 0}
+                baseSalePrice={form.salePrice ?? 0}
+                baseCostPrice={form.costPrice ?? 0}
+                baseWeightInGrams={form.weightInGrams ?? 0}
+                baseLength={form.length ?? 0}
+                baseWidth={form.width ?? 0}
+                baseHeight={form.height ?? 0}
+                onEnabledChange={(hasVariants) =>
+                  setForm((previous) => ({ ...previous, hasVariants }))
+                }
+                onAttributesChange={(variantAttributes) =>
+                  setForm((previous) => ({ ...previous, variantAttributes }))
+                }
+                onVariantsChange={(variants) =>
+                  setForm((previous) => ({ ...previous, variants }))
+                }
+              />
+            </div>
+          </details>
 
-      <ProductVariantsFields
-        enabled={Boolean(form.hasVariants)}
-        inventoryMode={form.inventoryMode ?? "legacy"}
-        hasWarehouseAssignments={
-          (form.warehouseInventory ?? []).length > 0
-        }
-        attributes={form.variantAttributes ?? []}
-        variants={form.variants ?? []}
-        basePrice={form.price ?? 0}
-        baseSalePrice={form.salePrice ?? 0}
-        baseCostPrice={form.costPrice ?? 0}
-        onEnabledChange={(hasVariants) =>
-          setForm((previous) => ({
-            ...previous,
-            hasVariants,
-          }))
-        }
-        onAttributesChange={(variantAttributes) =>
-          setForm((previous) => ({
-            ...previous,
-            variantAttributes,
-          }))
-        }
-        onVariantsChange={(variants) =>
-          setForm((previous) => ({
-            ...previous,
-            variants,
-          }))
-        }
-      />
+          {form.inventoryMode === "warehouse" && (
+            <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+              <summary className="cursor-pointer text-sm font-semibold text-white">
+                Warehouse inventory
+              </summary>
+              <div className="mt-5">
+                <WarehouseInventoryFields
+                  form={form}
+                  warehouses={warehouses}
+                  isLoadingWarehouses={isLoadingWarehouses}
+                  warehouseError={warehouseError}
+                  onChange={(warehouseInventory) =>
+                    setForm((previous) => ({ ...previous, warehouseInventory }))
+                  }
+                />
+              </div>
+            </details>
+          )}
 
-      <WarehouseInventoryFields
-        form={form}
-        warehouses={warehouses}
-        isLoadingWarehouses={isLoadingWarehouses}
-        warehouseError={warehouseError}
-        onChange={(warehouseInventory) =>
-          setForm((previous) => ({
-            ...previous,
-            warehouseInventory,
-          }))
-        }
-      />
+          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              Shipping and dimensions
+            </summary>
+            <div className="mt-5">
+              <ShippingFields form={form} onChange={handleChange} />
+            </div>
+          </details>
+
+          <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+            <summary className="cursor-pointer text-sm font-semibold text-white">
+              Tax and additional information
+            </summary>
+            <div className="mt-5">
+              <ComplianceFields form={form} onChange={handleChange} />
+            </div>
+          </details>
+        </div>
+
+        <aside className="space-y-5 lg:sticky lg:top-4 lg:self-start">
+          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+            <ProductSettingsFields form={form} onChange={handleChange} />
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+            <ProductTagInput
+              ref={tagInputRef}
+              tags={form.tags ?? []}
+              onChange={(tags) =>
+                setForm((previous) => ({
+                  ...previous,
+                  tags,
+                }))
+              }
+            />
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+            <h3 className="text-sm font-semibold text-white">Readiness checklist</h3>
+            <div className="mt-3 space-y-2 text-xs">
+              {[
+                ["Title", Boolean(form.title?.trim())],
+                ["Category", Boolean(
+                  typeof form.category === "object"
+                    ? form.category?._id
+                    : form.category
+                )],
+                ["Pricing", Number(form.price) > 0],
+                ["Physical weight", Boolean(form.isDigital || Number(form.weightInGrams) > 0)],
+                ["Active status", Boolean(form.isActive)],
+              ].map(([label, complete]) => (
+                <div key={String(label)} className="flex items-center justify-between gap-3">
+                  <span className="text-gray-400">{String(label)}</span>
+                  <span className={complete ? "text-emerald-400" : "text-amber-300"}>
+                    {complete ? "Ready" : "Needed"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </aside>
+      </div>
 
       {validationError && (
         <p role="alert" className="text-sm text-red-400">
@@ -522,7 +692,7 @@ function ProductForm({
       {/* ===================================== */}
 
       <ProductFormActions
-        onClose={onClose}
+        onClose={handleClose}
         isSubmitting={isSubmitting}
         mode={mode}
       />
