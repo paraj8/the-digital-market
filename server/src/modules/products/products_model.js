@@ -1,5 +1,88 @@
 const mongoose = require("mongoose")
 
+const shippingMeasurementVerificationSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: ["verified"],
+      required: true,
+    },
+    source: {
+      type: String,
+      enum: ["product", "variant", "product_fallback"],
+      required: true,
+    },
+    fingerprint: {
+      type: String,
+      required: true,
+    },
+    verifiedAt: {
+      type: Date,
+      required: true,
+    },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const packingPolicyVerificationSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: ["verified"],
+      required: true,
+    },
+    fingerprint: { type: String, required: true },
+    verifiedAt: { type: Date, required: true },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const packingPolicySchema = new mongoose.Schema(
+  {
+    consolidationMode: {
+      type: String,
+      enum: ["separate", "compatible_class"],
+      default: "separate",
+      required: true,
+    },
+    compatibilityClass: {
+      type: String,
+      default: null,
+      trim: true,
+      lowercase: true,
+      maxlength: 64,
+    },
+    rotationPolicy: {
+      type: String,
+      enum: ["fixed", "base", "any_orthogonal"],
+      default: "fixed",
+      required: true,
+    },
+    stackingAllowed: { type: Boolean, default: false, required: true },
+    maxStackLoadKg: { type: Number, default: null, min: 0.000001 },
+    measurementBasis: {
+      type: String,
+      enum: ["sellable_unit_excluding_outer_packaging"],
+      default: null,
+    },
+    verification: {
+      type: packingPolicyVerificationSchema,
+      default: undefined,
+    },
+  },
+  { _id: false }
+);
+
 const productSchema = new mongoose.Schema(
   {
     title: {
@@ -132,6 +215,18 @@ const productSchema = new mongoose.Schema(
           default: null,
           min: 0,
         },
+        shippingMeasurementVerification: {
+          type: shippingMeasurementVerificationSchema,
+          default: undefined,
+        },
+        packingPolicyOverride: {
+          type: Boolean,
+          default: false,
+        },
+        packingPolicy: {
+          type: packingPolicySchema,
+          default: undefined,
+        },
       },
     ],
 
@@ -221,8 +316,8 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
 
-    // Storage unit for this persisted weight. Existing rows default to kg;
-    // kilogram is never inferred from grams on reads.
+    // Schema defaults can hide absent legacy metadata on hydrated documents;
+    // the measurement audit reads the raw collection when checking this field.
     weightUnit: {
       type: String,
       enum: ["kg"],
@@ -245,6 +340,16 @@ const productSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+
+    shippingMeasurementVerification: {
+      type: shippingMeasurementVerificationSchema,
+      default: undefined,
+    },
+
+    packingPolicy: {
+      type: packingPolicySchema,
+      default: () => ({}),
     },
 
     shippingRequired: {

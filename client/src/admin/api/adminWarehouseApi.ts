@@ -13,6 +13,9 @@ export interface AdminWarehouse {
   state: string;
   postalCode: string;
   country: string;
+  delhiveryPickupLocationName?: string | null;
+  delhiveryPickupLocationVerifiedAt?: string | null;
+  delhiveryPickupLocationVerifiedBy?: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -30,6 +33,8 @@ export interface WarehouseInput {
   state: string;
   postalCode: string;
   country: string;
+  delhiveryPickupLocationName: string;
+  delhiveryPickupLocationVerified: boolean;
   isActive: boolean;
 }
 

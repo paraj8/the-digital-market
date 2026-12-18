@@ -83,6 +83,17 @@ export function useAdminOrders(
       queryClient.invalidateQueries({
         queryKey: ["admin-dashboard"],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-order"],
+      });
+    },
+    onError: () => {
+      queryClient.invalidateQueries({
+        queryKey: ["admin-orders"],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-order"],
+      });
     },
   });
 

@@ -3,6 +3,9 @@ import API from "../../../../api/axios";
 import type {
   ShippingApiResponse,
   ShippingCheckoutRequest,
+  PinCodeServiceabilityResponse,
+  PinCodeTransitEstimateContext,
+  PinCodeTransitEstimateResponse,
   ShippingQuoteResponse,
   ShippingServiceabilityResponse,
 } from "../types/shipping";
@@ -11,6 +14,53 @@ const inFlightServiceabilityRequests = new Map<
   string,
   Promise<ShippingServiceabilityResponse>
 >();
+
+export const checkPinCodeServiceability = async (
+  pinCode: string,
+  signal?: AbortSignal
+): Promise<PinCodeServiceabilityResponse> => {
+  const response = signal
+    ? await API.post<ShippingApiResponse<PinCodeServiceabilityResponse>>(
+        "/shipping/pincode-serviceability",
+        { pinCode },
+        { signal }
+      )
+    : await API.post<ShippingApiResponse<PinCodeServiceabilityResponse>>(
+        "/shipping/pincode-serviceability",
+        { pinCode }
+      );
+  return response.data.data;
+};
+
+export const checkPinCodeTransitEstimate = async (
+  pinCode: string,
+  context: PinCodeTransitEstimateContext,
+  signal?: AbortSignal
+): Promise<PinCodeTransitEstimateResponse> => {
+  const isCart = context.mode === "cart";
+  const endpoint = isCart
+    ? "/shipping/pincode-transit-estimate/cart"
+    : "/shipping/pincode-transit-estimate";
+  const body = isCart
+    ? { pinCode }
+    : {
+        pinCode,
+        productId: context.productId,
+        variantId: context.variantId,
+        quantity: context.quantity,
+      };
+  const response = signal
+    ? await API.post<ShippingApiResponse<PinCodeTransitEstimateResponse>>(
+        endpoint,
+        body,
+        { signal }
+      )
+    : await API.post<ShippingApiResponse<PinCodeTransitEstimateResponse>>(
+        endpoint,
+        body
+      );
+  return response.data.data;
+};
 
 export const checkShippingServiceability = async (
   request: ShippingCheckoutRequest,

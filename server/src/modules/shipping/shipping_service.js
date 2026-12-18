@@ -220,6 +220,21 @@ const loadCheckoutContext = async (
     );
   }
 
+  const { inventoryRows, warehouses } = await loadWarehouseInventory(
+    items,
+    session
+  );
+
+  return {
+    request,
+    destination: getAddressSnapshot(address),
+    items,
+    inventoryRows,
+    warehouses,
+  };
+};
+
+const loadWarehouseInventory = async (items, session = null) => {
   const warehouseProductIds = items
     .filter((item) => item.product.inventoryMode === "warehouse")
     .map((item) => item.product._id);
@@ -241,14 +256,31 @@ const loadCheckoutContext = async (
     warehouseQuery = warehouseQuery.session(session);
   }
   const warehouses = warehouseQuery ? await warehouseQuery : [];
+  return { inventoryRows, warehouses };
+};
 
-  return {
-    request,
-    destination: getAddressSnapshot(address),
-    items,
-    inventoryRows,
-    warehouses,
-  };
+const loadPinTransitContext = async (userId, selection) => {
+  let request;
+  if (selection?.mode === "cart") {
+    if (!isObjectId(userId)) {
+      throw new ShippingError(
+        "Authentication is required to estimate transit for a cart.",
+        401,
+        "SHIPPING_CUSTOMER_INVALID"
+      );
+    }
+    request = { mode: "cart" };
+  } else {
+    request = {
+      mode: "buyNow",
+      productId: selection.productId,
+      variantId: selection.variantId || null,
+      quantity: selection.quantity,
+    };
+  }
+  const items = await getCheckoutItems(userId, request);
+  const { inventoryRows, warehouses } = await loadWarehouseInventory(items);
+  return { items, inventoryRows, warehouses };
 };
 
 const prepareShippingInput = (context, config) => {
@@ -636,6 +668,7 @@ const executeEvidenceQuery = (query, { session = null, lean = false } = {}) => {
 const createShippingService = ({
   providers = [createDelhiveryAdapter()],
   contextLoader = loadCheckoutContext,
+  transitContextLoader = loadPinTransitContext,
   quoteStore = ShippingQuote,
   serviceabilityEvidenceStore = ShippingServiceabilityEvidence,
   configLoader = getShippingConfig,
@@ -660,6 +693,244 @@ const createShippingService = ({
   };
 
   return {
+    async checkPinCodeServiceability(rawPinCode) {
+      const pinCode = normalizeIndianPinCode(rawPinCode);
+      const provider = providers.find(
+        (candidate) => candidate?.id === "delhivery"
+      );
+      if (
+        !provider ||
+        typeof provider.getCapabilities !== "function" ||
+        provider.getCapabilities().serviceability !== true
+      ) {
+        throw new ShippingError(
+          "Delhivery PIN code serviceability is not configured.",
+          503,
+          "SHIPPING_SERVICEABILITY_UNAVAILABLE"
+        );
+      }
+      const result = await provider.serviceability({
+        destination: { postalCode: pinCode },
+      });
+      return {
+        providerId: provider.id,
+        ...result,
+      };
+    },
+    async checkPinCodeTransitEstimate(rawPinCode, selection, userId = null) {
+      const pinCode = normalizeIndianPinCode(rawPinCode);
+      const provider = providers.find(
+        (candidate) => candidate?.id === "delhivery"
+      );
+      if (
+        !provider ||
+        typeof provider.getCapabilities !== "function" ||
+        typeof provider.serviceability !== "function"
+      ) {
+        return {
+          providerId: "delhivery",
+          pinCode,
+          status: "unavailable",
+          reason: "serviceability_unavailable",
+          estimates: [],
+        };
+      }
+
+      const serviceability = await provider.serviceability({
+        destination: { postalCode: pinCode },
+      });
+      if (
+        serviceability?.serviceable !== true ||
+        serviceability?.prepaidSupported !== true
+      ) {
+        return {
+          providerId: provider.id,
+          pinCode,
+          status: "unavailable",
+          reason: "serviceability_unavailable",
+          estimates: [],
+        };
+      }
+
+      const capabilities = provider.getCapabilities();
+      const transportMode = "S";
+      if (
+        capabilities?.expectedTat !== true ||
+        !Array.isArray(capabilities.expectedTatModes) ||
+        !capabilities.expectedTatModes.includes(transportMode) ||
+        typeof provider.expectedTat !== "function"
+      ) {
+        return {
+          providerId: provider.id,
+          pinCode,
+          status: "unavailable",
+          reason: "shipping_mode_unavailable",
+          estimates: [],
+        };
+      }
+
+      let context;
+      try {
+        context = await transitContextLoader(userId, selection);
+      } catch (error) {
+        if (
+          error instanceof ShippingError &&
+          [
+            "SHIPPING_ORIGIN_UNAVAILABLE",
+            "SHIPPING_INVENTORY_UNAVAILABLE",
+            "SHIPPING_CART_EMPTY",
+          ].includes(error.code)
+        ) {
+          return {
+            providerId: provider.id,
+            pinCode,
+            status: "unavailable",
+            reason: "warehouse_origin_unavailable",
+            estimates: [],
+          };
+        }
+        throw error;
+      }
+
+      if (
+        context.items.every(
+          (item) =>
+            item.product.isDigital === true ||
+            item.product.shippingRequired === false
+        )
+      ) {
+        return {
+          providerId: provider.id,
+          pinCode,
+          status: "unavailable",
+          reason: "no_physical_shipment",
+          estimates: [],
+        };
+      }
+
+      let allocations;
+      try {
+        allocations = buildWarehouseAllocationPreview(context);
+      } catch (error) {
+        if (
+          error instanceof ShippingError &&
+          [
+            "SHIPPING_ORIGIN_UNAVAILABLE",
+            "SHIPPING_INVENTORY_UNAVAILABLE",
+          ].includes(error.code)
+        ) {
+          return {
+            providerId: provider.id,
+            pinCode,
+            status: "unavailable",
+            reason: "warehouse_origin_unavailable",
+            estimates: [],
+          };
+        }
+        throw error;
+      }
+
+      const groups = groupAllocationsByWarehouse(allocations);
+      if (groups.length === 0) {
+        return {
+          providerId: provider.id,
+          pinCode,
+          status: "unavailable",
+          reason: "warehouse_origin_unavailable",
+          estimates: [],
+        };
+      }
+
+      const estimates = await Promise.all(
+        groups.map(async ({ warehouse }, index) => {
+          const base = {
+            warehouseId: `location-${index + 1}`,
+            warehouseName: `Fulfilment location ${index + 1}`,
+          };
+          let originPin;
+          try {
+            originPin = normalizeIndianPinCode(warehouse.postalCode);
+          } catch (error) {
+            if (error?.code !== "SHIPPING_PIN_INVALID") {
+              throw error;
+            }
+            return {
+              ...base,
+              status: "unavailable",
+              reason: "warehouse_origin_unavailable",
+            };
+          }
+
+          try {
+            const result = await provider.expectedTat({
+              origin: {
+                postalCode: originPin,
+                city: warehouse.city,
+                state: warehouse.state,
+                country: warehouse.country,
+              },
+              destination: { postalCode: pinCode, country: "India" },
+              transportMode,
+            });
+            if (!Number.isFinite(result?.tatDays) || result.tatDays <= 0) {
+              return {
+                ...base,
+                status: "unavailable",
+                reason: "provider_response_invalid",
+              };
+            }
+            return {
+              ...base,
+              status: "available",
+              transportMode,
+              shippingMethod: "Surface",
+              tatDays: result.tatDays,
+            };
+          } catch (error) {
+            console.warn("[shipping-transit-estimate]", {
+              provider: provider.id,
+              warehouseId: base.warehouseId,
+              code: error?.code || "SHIPPING_PROVIDER_UNAVAILABLE",
+            });
+            return {
+              ...base,
+              status: "unavailable",
+              reason:
+                error?.code === "SHIPPING_PROVIDER_RATE_LIMITED"
+                  ? "rate_limited"
+                  : error?.code === "SHIPPING_PROVIDER_RESPONSE_INVALID"
+                    ? "provider_response_invalid"
+                    : "provider_unavailable",
+            };
+          }
+        })
+      );
+      const available = estimates.some(
+        (estimate) => estimate.status === "available"
+      );
+      const reason = available
+        ? null
+        : estimates.every(
+              (estimate) =>
+                estimate.reason === "warehouse_origin_unavailable"
+            )
+          ? "warehouse_origin_unavailable"
+          : estimates.some((estimate) => estimate.reason === "rate_limited")
+            ? "rate_limited"
+            : estimates.some(
+                  (estimate) =>
+                    estimate.reason === "provider_response_invalid"
+                )
+              ? "provider_response_invalid"
+              : "provider_unavailable";
+      return {
+        providerId: provider.id,
+        pinCode,
+        status: available ? "available" : "unavailable",
+        reason,
+        estimates,
+      };
+    },
     async checkServiceability(userId, request) {
       const normalizedRequest = normalizeRequest(request);
       const context = await contextLoader(userId, normalizedRequest);
@@ -1326,6 +1597,7 @@ module.exports = {
   isObjectId,
   normalizeRequest,
   loadCheckoutContext,
+  loadPinTransitContext,
   prepareShippingInput,
   groupPackagesByWarehouse,
   checkProviderServiceability,

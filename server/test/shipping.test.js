@@ -10,6 +10,9 @@ const {
   buildPackagePlan,
 } = require("../src/modules/shipping/package_planner");
 const {
+  buildVerificationFingerprint,
+} = require("../src/modules/shipping/measurement_verification");
+const {
   buildWarehouseAllocationPreview,
 } = require("../src/modules/shipping/warehouse_allocation_preview");
 const {
@@ -32,6 +35,7 @@ const {
 } = require("../src/modules/razorpay/razorpay_amount");
 const {
   createDelhiveryAdapter,
+  createDefaultExpressContract,
 } = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
 const {
   mapReconciliationResponse,
@@ -41,7 +45,14 @@ const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
 const Order = require("../src/modules/orders/order_model");
 const {
   validateShippingRequest,
+  validatePinCodeServiceabilityRequest,
+  validatePinCodeTransitEstimateRequest,
 } = require("../src/modules/shipping/shipping_validation");
+const {
+  parseArguments,
+  redact,
+  runDiagnostics,
+} = require("../src/scripts/delhivery_readonly_diagnostic");
 
 const config = {
   weightUnit: "kg",
@@ -65,9 +76,46 @@ const product = {
   inventoryMode: "warehouse",
   shippingRequired: true,
   weight: 2,
+  weightUnit: "kg",
   length: 40,
   width: 20,
   height: 10,
+};
+product.shippingMeasurementVerification = {
+  status: "verified",
+  source: "product",
+  fingerprint: buildVerificationFingerprint({
+    productId: product._id,
+    source: "product",
+    measurements: {
+      weight: product.weight,
+      length: product.length,
+      width: product.width,
+      height: product.height,
+    },
+    weightUnit: product.weightUnit,
+  }),
+};
+
+const verifyVariantMeasurements = (variantProduct, variant) => {
+  variant.weightUnit = "kg";
+  variant.shippingMeasurementVerification = {
+    status: "verified",
+    source: "variant",
+    fingerprint: buildVerificationFingerprint({
+      productId: variantProduct._id,
+      variantId: variant._id,
+      source: "variant",
+      measurements: {
+        weight: variant.weight,
+        length: variant.length,
+        width: variant.width,
+        height: variant.height,
+      },
+      weightUnit: variant.weightUnit,
+    }),
+  };
+  return variant;
 };
 
 const warehouseA = {
@@ -306,18 +354,452 @@ test("shipping request validation rejects client-supplied costs and allocations"
   );
 });
 
+test("public PIN serviceability validation accepts only a valid PIN code", () => {
+  assert.deepEqual(
+    validatePinCodeServiceabilityRequest({ pinCode: "700012" }),
+    { pinCode: "700012" }
+  );
+  assert.throws(
+    () => validatePinCodeServiceabilityRequest({ pinCode: "070012" }),
+    { code: "SHIPPING_PIN_INVALID" }
+  );
+  assert.throws(
+    () =>
+      validatePinCodeServiceabilityRequest({
+        pinCode: "700012",
+        weight: 10,
+      }),
+    { code: "SHIPPING_REQUEST_INVALID" }
+  );
+});
+
+test("PIN transit estimate validation accepts only server-resolvable product or cart context", () => {
+  const validProduct = {
+    pinCode: "700012",
+    productId: "aaaaaaaaaaaaaaaaaaaaaaaa",
+    variantId: "eeeeeeeeeeeeeeeeeeeeeeee",
+    quantity: 2,
+  };
+  assert.deepEqual(
+    validatePinCodeTransitEstimateRequest(validProduct, "product"),
+    {
+      pinCode: "700012",
+      selection: {
+        mode: "product",
+        productId: validProduct.productId,
+        variantId: validProduct.variantId,
+        quantity: 2,
+      },
+    }
+  );
+  assert.deepEqual(
+    validatePinCodeTransitEstimateRequest(
+      { pinCode: "700012" },
+      "cart"
+    ),
+    { pinCode: "700012", selection: { mode: "cart" } }
+  );
+  for (const invalid of [
+    { ...validProduct, weight: 5 },
+    { ...validProduct, variantId: "not-an-id" },
+    { ...validProduct, quantity: 0 },
+    { pinCode: "700012", productId: validProduct.productId },
+  ]) {
+    assert.throws(
+      () => validatePinCodeTransitEstimateRequest(invalid, "product"),
+      { code: "SHIPPING_REQUEST_INVALID" }
+    );
+  }
+});
+
+test("public PIN serviceability uses only a configured Delhivery provider", async () => {
+  let providerInput;
+  const service = createShippingService({
+    providers: [
+      {
+        id: "delhivery",
+        getCapabilities: () => ({ serviceability: true }),
+        serviceability: async (input) => {
+          providerInput = input;
+          return {
+            serviceable: true,
+            pinCode: "700012",
+            reason: null,
+          };
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    await service.checkPinCodeServiceability("700012"),
+    {
+      providerId: "delhivery",
+      serviceable: true,
+      pinCode: "700012",
+      reason: null,
+    }
+  );
+  assert.deepEqual(providerInput, {
+    destination: { postalCode: "700012" },
+  });
+
+  const unavailableService = createShippingService({
+    providers: [
+      {
+        id: "delhivery",
+        getCapabilities: () => ({ serviceability: false }),
+      },
+    ],
+  });
+  await assert.rejects(
+    unavailableService.checkPinCodeServiceability("700012"),
+    { code: "SHIPPING_SERVICEABILITY_UNAVAILABLE" }
+  );
+});
+
+const createTransitEstimateTestContext = ({
+  items = [
+    {
+      orderItemIndex: 0,
+      product: { ...product },
+      productId: product._id,
+      variantId: null,
+      quantity: 1,
+    },
+  ],
+  inventoryRows = [
+    {
+      product: product._id,
+      variantId: null,
+      warehouse: warehouseA._id,
+      quantity: 5,
+      reservedQuantity: 0,
+      isActive: true,
+    },
+  ],
+  warehouses = [warehouseA],
+} = {}) => ({ items, inventoryRows, warehouses });
+
+const makeTransitProvider = ({
+  expectedTatModes = ["S"],
+  serviceable = true,
+  prepaidSupported = true,
+  expectedTat = async () => ({ tatDays: 6 }),
+} = {}) => ({
+  id: "delhivery",
+  getCapabilities: () => ({
+    serviceability: true,
+    expectedTat: true,
+    expectedTatModes,
+  }),
+  async serviceability() {
+    return {
+      serviceable,
+      prepaidSupported,
+      pinCode: "700012",
+      reason: null,
+    };
+  },
+  expectedTat,
+});
+
+test("PIN transit estimates use selected variant quantity and the resolved warehouse origin", async () => {
+  const variantId = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const selectedProduct = {
+    ...product,
+    variants: [{ _id: variantId, isActive: true }],
+  };
+  let contextRequest;
+  let tatInput;
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async (input) => {
+          tatInput = input;
+          return { tatDays: 6 };
+        },
+      }),
+    ],
+    transitContextLoader: async (_userId, selection) => {
+      contextRequest = selection;
+      return createTransitEstimateTestContext({
+        items: [{
+          orderItemIndex: 0,
+          product: selectedProduct,
+          productId: product._id,
+          variantId,
+          quantity: 3,
+        }],
+        inventoryRows: [{
+          product: product._id,
+          variantId,
+          warehouse: warehouseA._id,
+          quantity: 5,
+          reservedQuantity: 0,
+          isActive: true,
+        }],
+      });
+    },
+  });
+
+  const result = await service.checkPinCodeTransitEstimate(
+    "700012",
+    {
+      mode: "product",
+      productId: product._id,
+      variantId,
+      quantity: 3,
+    }
+  );
+  assert.equal(contextRequest.variantId, variantId);
+  assert.equal(contextRequest.quantity, 3);
+  assert.equal(tatInput.origin.postalCode, warehouseA.postalCode);
+  assert.equal(tatInput.destination.postalCode, "700012");
+  assert.equal(tatInput.transportMode, "S");
+  assert.deepEqual(result.estimates, [{
+    warehouseId: "location-1",
+    warehouseName: "Fulfilment location 1",
+    status: "available",
+    transportMode: "S",
+    shippingMethod: "Surface",
+    tatDays: 6,
+  }]);
+});
+
+test("PIN transit estimate failure does not alter successful serviceability", async () => {
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async () => {
+          throw Object.assign(new Error("provider unavailable"), {
+            code: "SHIPPING_PROVIDER_UNAVAILABLE",
+          });
+        },
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext(),
+  });
+
+  const serviceability = await service.checkPinCodeServiceability("700012");
+  const transit = await service.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(serviceability.serviceable, true);
+  assert.equal(transit.status, "unavailable");
+  assert.equal(transit.estimates[0].reason, "provider_unavailable");
+});
+
+test("PIN transit estimates are skipped when prepaid serviceability fails", async () => {
+  let tatCalls = 0;
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        serviceable: false,
+        prepaidSupported: false,
+        expectedTat: async () => {
+          tatCalls += 1;
+          return { tatDays: 6 };
+        },
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext(),
+  });
+
+  const result = await service.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.reason, "serviceability_unavailable");
+  assert.equal(tatCalls, 0);
+});
+
+test("PIN transit estimates are omitted for digital-only selections", async () => {
+  let tatCalls = 0;
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async () => {
+          tatCalls += 1;
+          return { tatDays: 6 };
+        },
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext({
+        items: [{
+          orderItemIndex: 0,
+          product: {
+            ...product,
+            isDigital: true,
+            shippingRequired: false,
+          },
+          productId: product._id,
+          variantId: null,
+          quantity: 1,
+        }],
+        inventoryRows: [],
+        warehouses: [],
+      }),
+  });
+
+  const result = await service.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(result.reason, "no_physical_shipment");
+  assert.equal(tatCalls, 0);
+});
+
+test("PIN transit estimate returns serviceability without an unreliable warehouse origin", async () => {
+  let tatCalls = 0;
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async () => {
+          tatCalls += 1;
+          return { tatDays: 6 };
+        },
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext({
+        warehouses: [{ ...warehouseA, postalCode: "invalid" }],
+      }),
+  });
+
+  const result = await service.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.reason, "warehouse_origin_unavailable");
+  assert.equal(
+    result.estimates[0].reason,
+    "warehouse_origin_unavailable"
+  );
+  assert.equal(tatCalls, 0);
+});
+
+test("PIN transit estimates expose only enabled Surface mode and reject malformed durations", async () => {
+  let unsupportedCalls = 0;
+  const unsupportedService = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTatModes: ["E"],
+        expectedTat: async () => {
+          unsupportedCalls += 1;
+          return { tatDays: 6 };
+        },
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext(),
+  });
+  const unsupported = await unsupportedService.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(unsupported.reason, "shipping_mode_unavailable");
+  assert.equal(unsupportedCalls, 0);
+
+  const malformedService = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async () => ({ tatDays: 0 }),
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext(),
+  });
+  const malformed = await malformedService.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "product", productId: product._id, quantity: 1 }
+  );
+  assert.equal(malformed.status, "unavailable");
+  assert.equal(
+    malformed.estimates[0].reason,
+    "provider_response_invalid"
+  );
+});
+
+test("PIN transit estimates remain separate for multi-warehouse allocations", async () => {
+  const service = createShippingService({
+    providers: [
+      makeTransitProvider({
+        expectedTat: async ({ origin }) => ({
+          tatDays: origin.postalCode === warehouseA.postalCode ? 3 : 6,
+        }),
+      }),
+    ],
+    transitContextLoader: async () =>
+      createTransitEstimateTestContext({
+        items: [{
+          orderItemIndex: 0,
+          product: { ...product },
+          productId: product._id,
+          variantId: null,
+          quantity: 4,
+        }],
+        inventoryRows: [
+          {
+            product: product._id,
+            variantId: null,
+            warehouse: warehouseA._id,
+            quantity: 2,
+            reservedQuantity: 0,
+            isActive: true,
+          },
+          {
+            product: product._id,
+            variantId: null,
+            warehouse: warehouseB._id,
+            quantity: 2,
+            reservedQuantity: 0,
+            isActive: true,
+          },
+        ],
+        warehouses: [warehouseA, warehouseB],
+      }),
+  });
+
+  const result = await service.checkPinCodeTransitEstimate(
+    "700012",
+    { mode: "cart" },
+    "ffffffffffffffffffffffff"
+  );
+  assert.equal(result.status, "available");
+  assert.deepEqual(
+    result.estimates.map(({ warehouseId, tatDays }) => ({
+      warehouseId,
+      tatDays,
+    })),
+    [
+      { warehouseId: "location-1", tatDays: 3 },
+      { warehouseId: "location-2", tatDays: 6 },
+    ]
+  );
+});
+
 test("package planning prioritizes variant shipping measurements and quantity", () => {
   const variantId = "eeeeeeeeeeeeeeeeeeeeeeee";
-  const variantProduct = {
-    ...product,
-    variants: [{
+  const variant = verifyVariantMeasurements(
+    product,
+    {
       _id: variantId,
       weight: 1.25,
       length: 12,
       width: 8,
       height: 5,
       isActive: true,
-    }],
+    }
+  );
+  const variantProduct = {
+    ...product,
+    variants: [variant],
   };
   const plan = buildPackagePlan(
     [{
@@ -335,11 +817,31 @@ test("package planning prioritizes variant shipping measurements and quantity", 
   );
 });
 
-test("package planning falls back to product measurements for legacy variants", () => {
+test("package planning requires explicit verification before using product fallback for variants", () => {
   const variantId = "ffffffffffffffffffffffff";
+  const legacyVariant = {
+    _id: variantId,
+    isActive: true,
+    shippingMeasurementVerification: {
+      status: "verified",
+      source: "product_fallback",
+      fingerprint: buildVerificationFingerprint({
+        productId: product._id,
+        variantId,
+        source: "product_fallback",
+        measurements: {
+          weight: product.weight,
+          length: product.length,
+          width: product.width,
+          height: product.height,
+        },
+        weightUnit: product.weightUnit,
+      }),
+    },
+  };
   const variantProduct = {
     ...product,
-    variants: [{ _id: variantId, isActive: true }],
+    variants: [legacyVariant],
   };
   const plan = buildPackagePlan(
     [{
@@ -351,6 +853,23 @@ test("package planning falls back to product measurements for legacy variants", 
   );
   assert.equal(plan.packages[0].actualWeightKg, 2.2);
   assert.equal(plan.packages[0].lengthCm, 43);
+  assert.throws(
+    () =>
+      buildPackagePlan(
+        [
+          {
+            ...allocation(warehouseA, 1),
+            product: {
+              ...product,
+              variants: [{ _id: "abababababababababababab", isActive: true }],
+            },
+            variantId: "abababababababababababab",
+          },
+        ],
+        config
+      ),
+    { code: "SHIPPING_MEASUREMENTS_UNVERIFIED" }
+  );
 });
 
 test("package planning validates measurements and calculates gross and volumetric weight", () => {
@@ -1014,6 +1533,625 @@ test("Delhivery default serviceability uses the verified staging PIN contract", 
   assert.equal(requestOptions.maxRedirects, 0);
 });
 
+test("Delhivery coalesces and caches PIN checks for five minutes", async () => {
+  let now = 0;
+  let requestCount = 0;
+  let resolveResponse;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+      DELHIVERY_EXPRESS_TOKEN: "test-token",
+    },
+    now: () => now,
+    httpClient: async () => {
+      requestCount += 1;
+      return new Promise((resolve) => {
+        resolveResponse = resolve;
+      });
+    },
+  });
+  const input = { destination: { postalCode: "700012" } };
+  const first = adapter.serviceability(input);
+  const duplicate = adapter.serviceability(input);
+  assert.equal(requestCount, 1);
+  resolveResponse({
+    data: {
+      delivery_codes: [
+        {
+          postal_code: {
+            pin: 700012,
+            pickup: "Y",
+            pre_paid: "Y",
+            cod: "N",
+            is_oda: "N",
+          },
+        },
+      ],
+    },
+  });
+  const [firstResult, duplicateResult] = await Promise.all([
+    first,
+    duplicate,
+  ]);
+  assert.deepEqual(firstResult, duplicateResult);
+  await adapter.serviceability(input);
+  assert.equal(requestCount, 1);
+
+  now += 5 * 60 * 1000 + 1;
+  const refreshed = adapter.serviceability(input);
+  assert.equal(requestCount, 2);
+  resolveResponse({
+    data: {
+      delivery_codes: [
+        {
+          postal_code: {
+            pin: 700012,
+            pickup: "Y",
+            pre_paid: "Y",
+            cod: "N",
+            is_oda: "N",
+          },
+        },
+      ],
+    },
+  });
+  await refreshed;
+});
+
+test("Delhivery enforces its configurable per-process PIN request budget", async () => {
+  let now = 1000;
+  let requestCount = 0;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_SERVICEABILITY_REQUEST_BUDGET: "1",
+    },
+    now: () => now,
+    httpClient: async ({ params }) => {
+      requestCount += 1;
+      return {
+        data: {
+          delivery_codes: [
+            {
+              postal_code: {
+                pin: Number(params.filter_codes),
+                pickup: "Y",
+                pre_paid: "Y",
+                cod: "N",
+                is_oda: "N",
+              },
+            },
+          ],
+        },
+      };
+    },
+  });
+  await adapter.serviceability({
+    destination: { postalCode: "700012" },
+  });
+  await assert.rejects(
+    adapter.serviceability({
+      destination: { postalCode: "700013" },
+    }),
+    { code: "SHIPPING_PROVIDER_RATE_LIMITED" }
+  );
+  assert.equal(requestCount, 1);
+
+  now += 5 * 60 * 1000;
+  await adapter.serviceability({
+    destination: { postalCode: "700013" },
+  });
+  assert.equal(requestCount, 2);
+});
+
+test("Delhivery documented TAT and rate builders require explicit verified inputs", () => {
+  const contract = createDefaultExpressContract();
+  assert.deepEqual(
+    contract.buildExpectedTatRequest({
+      origin: { postalCode: "122003" },
+      destination: { postalCode: "136118" },
+      transportMode: "S",
+      expectedPickupDate: "2026-04-15 10:30",
+    }),
+    {
+      method: "GET",
+      path: "/api/dc/expected_tat",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      params: {
+        origin_pin: "122003",
+        destination_pin: "136118",
+        mot: "S",
+        expected_pickup_date: "2026-04-15 10:30",
+      },
+    }
+  );
+  assert.deepEqual(
+    contract.buildRateEstimateRequest({
+      origin: { postalCode: "110042" },
+      destination: { postalCode: "110053" },
+      shippingMode: "E",
+      shipmentStatus: "Delivered",
+      paymentMode: "prepaid",
+      packages: [{ chargeableWeightKg: 0.75 }],
+    }).params,
+    {
+      md: "E",
+      ss: "Delivered",
+      d_pin: "110053",
+      o_pin: "110042",
+      cgm: 750,
+      pt: "Pre-paid",
+    }
+  );
+  assert.throws(
+    () =>
+      contract.buildRateEstimateRequest({
+        origin: { postalCode: "110042" },
+        destination: { postalCode: "110053" },
+        paymentMode: "prepaid",
+        packages: [{ chargeableWeightKg: 0.75 }],
+      }),
+    { code: "DELHIVERY_RATE_CONTRACT_NOT_CONFIGURED" }
+  );
+  assert.throws(
+    () =>
+      contract.buildRateEstimateRequest({
+        origin: { postalCode: "110042" },
+        destination: { postalCode: "110053" },
+        shippingMode: "E",
+        shipmentStatus: "Delivered",
+        paymentMode: "prepaid",
+        packages: [{ chargeableWeightKg: 0.7505 }],
+      }),
+    { code: "DELHIVERY_RATE_WEIGHT_INVALID" }
+  );
+  assert.throws(
+    () =>
+    contract.buildExpectedTatRequest({
+      origin: { postalCode: "122003" },
+      destination: { postalCode: "136118" },
+      transportMode: "S",
+      expectedPickupDate: "2026-02-31 10:30",
+    }),
+    { code: "DELHIVERY_TAT_PICKUP_DATE_INVALID" }
+  );
+});
+
+test("Delhivery Expected TAT maps the verified response without deriving a delivery date", async () => {
+  let requestOptions;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "production",
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "tat-test-token",
+    },
+    httpClient: async (options) => {
+      requestOptions = options;
+      return {
+        status: 200,
+        data: { success: true, msg: "", data: { tat: 6 } },
+      };
+    },
+  });
+
+  assert.deepEqual(
+    await adapter.expectedTat({
+      origin: { postalCode: "700012" },
+      destination: { postalCode: "136118" },
+      transportMode: "S",
+    }),
+    { tatDays: 6 }
+  );
+  assert.equal(requestOptions.method, "GET");
+  assert.equal(
+    requestOptions.url,
+    "https://track.delhivery.com/api/dc/expected_tat"
+  );
+  assert.deepEqual(requestOptions.params, {
+    origin_pin: "700012",
+    destination_pin: "136118",
+    mot: "S",
+  });
+  assert.equal(
+    requestOptions.headers.Authorization,
+    "Token tat-test-token"
+  );
+});
+
+test("Delhivery Expected TAT rejects unsuccessful and malformed response payloads", async () => {
+  const invalidResponses = [
+    { success: false, msg: "unavailable", data: null },
+    { success: true, data: {} },
+    { success: true, data: { tat: "6" } },
+    { success: true, data: { tat: -1 } },
+  ];
+
+  for (const data of invalidResponses) {
+    const adapter = createDelhiveryAdapter({
+      env: {
+        DELHIVERY_EXPRESS_API_ENV: "production",
+        DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+          "https://track.delhivery.com",
+        DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "tat-test-token",
+      },
+      httpClient: async () => ({ status: 200, data }),
+    });
+    await assert.rejects(
+      adapter.expectedTat({
+        origin: { postalCode: "700012" },
+        destination: { postalCode: "136118" },
+        transportMode: "S",
+      }),
+      { code: "SHIPPING_PROVIDER_RESPONSE_INVALID" }
+    );
+  }
+});
+
+test("Delhivery Expected TAT caches successful reads and enforces its request budget", async () => {
+  let requestCount = 0;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "production",
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "tat-test-token",
+      DELHIVERY_EXPECTED_TAT_REQUEST_BUDGET: "1",
+    },
+    httpClient: async () => {
+      requestCount += 1;
+      return {
+        status: 200,
+        data: { success: true, msg: "", data: { tat: 6 } },
+      };
+    },
+  });
+  const input = {
+    origin: { postalCode: "700012" },
+    destination: { postalCode: "136118" },
+    transportMode: "S",
+  };
+
+  assert.deepEqual(await adapter.expectedTat(input), { tatDays: 6 });
+  assert.deepEqual(await adapter.expectedTat(input), { tatDays: 6 });
+  await assert.rejects(
+    adapter.expectedTat({
+      ...input,
+      destination: { postalCode: "136117" },
+    }),
+    { code: "SHIPPING_PROVIDER_RATE_LIMITED" }
+  );
+  assert.equal(requestCount, 1);
+});
+
+test("Delhivery coalesces concurrent Expected TAT requests", async () => {
+  let requestCount = 0;
+  let resolveResponse;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "production",
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "tat-test-token",
+    },
+    httpClient: async () => {
+      requestCount += 1;
+      return new Promise((resolve) => {
+        resolveResponse = resolve;
+      });
+    },
+  });
+  const input = {
+    origin: { postalCode: "700012" },
+    destination: { postalCode: "136118" },
+    transportMode: "S",
+  };
+  const first = adapter.expectedTat(input);
+  const duplicate = adapter.expectedTat(input);
+  assert.equal(requestCount, 1);
+  resolveResponse?.({
+    status: 200,
+    data: { success: true, msg: "", data: { tat: 6 } },
+  });
+  assert.deepEqual(await Promise.all([first, duplicate]), [
+    { tatDays: 6 },
+    { tatDays: 6 },
+  ]);
+});
+
+test("Delhivery raw diagnostics are explicit, read-only, and redacted", async () => {
+  let requestOptions;
+  let requestCount = 0;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "production",
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "diagnostic-test-token",
+      DELHIVERY_RATE_ESTIMATION_REQUEST_BUDGET: "1",
+    },
+    httpClient: async (options) => {
+      requestCount += 1;
+      requestOptions = options;
+      return {
+        status: 200,
+        data: { data: "diagnostic response" },
+      };
+    },
+  });
+  assert.equal(adapter.getCapabilities().expectedTat, true);
+  assert.deepEqual(
+    await adapter.readOnlyDiagnostic("expectedTat", {
+      origin: { postalCode: "122003" },
+      destination: { postalCode: "136118" },
+      transportMode: "S",
+    }),
+    {
+      status: 200,
+      data: { data: "diagnostic response" },
+    }
+  );
+  assert.equal(requestOptions.method, "GET");
+  assert.equal(
+    requestOptions.url,
+    "https://track.delhivery.com/api/dc/expected_tat"
+  );
+  assert.equal(
+    requestOptions.headers.Authorization,
+    "Token diagnostic-test-token"
+  );
+  const rateInput = {
+    origin: { postalCode: "816108" },
+    destination: { postalCode: "834001" },
+    shippingMode: "S",
+    shipmentStatus: "Delivered",
+    paymentMode: "prepaid",
+    packages: [{ chargeableWeightKg: 0.25 }],
+  };
+  assert.equal(adapter.getCapabilities().rateEstimation, false);
+  const rateResponses = await Promise.all([
+    adapter.readOnlyDiagnostic("rateEstimate", rateInput),
+    adapter.readOnlyDiagnostic("rateEstimate", rateInput),
+  ]);
+  assert.deepEqual(rateResponses, [
+    {
+      status: 200,
+      data: { data: "diagnostic response" },
+    },
+    {
+      status: 200,
+      data: { data: "diagnostic response" },
+    },
+  ]);
+  assert.deepEqual(requestOptions.params, {
+    md: "S",
+    ss: "Delivered",
+    d_pin: "834001",
+    o_pin: "816108",
+    cgm: 250,
+    pt: "Pre-paid",
+  });
+  assert.equal(requestOptions.method, "GET");
+  assert.equal(
+    requestOptions.headers.Authorization,
+    "Token diagnostic-test-token"
+  );
+  await adapter.readOnlyDiagnostic("rateEstimate", rateInput);
+  assert.equal(requestCount, 2);
+  await assert.rejects(
+    adapter.readOnlyDiagnostic("rateEstimate", {
+      ...rateInput,
+      packages: [{ chargeableWeightKg: 0.5 }],
+    }),
+    { code: "SHIPPING_PROVIDER_RATE_LIMITED" }
+  );
+  assert.equal(requestCount, 2);
+  await assert.rejects(adapter.rateEstimate(rateInput), {
+    code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED",
+  });
+  assert.equal(requestCount, 2);
+  await assert.rejects(
+    adapter.readOnlyDiagnostic("createShipment", {}),
+    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
+  );
+
+  const safe = redact({
+    apiToken: "must-not-be-revealed",
+    note: "Authorization: Token must-not-be-revealed",
+  });
+  assert.equal(safe.apiToken, "[redacted]");
+  assert.equal(safe.note.includes("must-not-be-revealed"), false);
+  const safeCenters = redact({
+    center: [{ cn: "private center", u: "private user" }],
+  });
+  assert.deepEqual(safeCenters.center, {
+    count: 1,
+    entries: "[redacted]",
+  });
+});
+
+test("Delhivery diagnostics require explicit production and read-only inputs", async () => {
+  const args = [
+    "--execute-read-only",
+    "--environment",
+    "production",
+    "--operations",
+    "serviceability,expectedTat",
+    "--pins",
+    "834001,110001,400001,700001,560001,600001",
+    "--origin-pin",
+    "122003",
+    "--destination-pin",
+    "136118",
+    "--transport-mode",
+    "S",
+  ];
+  assert.deepEqual(parseArguments(args), {
+    environment: "production",
+    operations: ["serviceability", "expectedTat"],
+    pins: [
+      "834001",
+      "110001",
+      "400001",
+      "700001",
+      "560001",
+      "600001",
+    ],
+    originPin: "122003",
+    destinationPin: "136118",
+    transportMode: "S",
+  });
+  assert.throws(
+    () => parseArguments(args.slice(1)),
+    /No request was made/
+  );
+  assert.throws(
+    () =>
+      parseArguments([
+        ...args,
+        "--environment",
+        "staging",
+      ]),
+    /Duplicate option/
+  );
+  assert.throws(
+    () =>
+      parseArguments(
+        args.map((value) =>
+          value === "production" ? "staging" : value
+        )
+      ),
+    /explicit --environment production/
+  );
+  assert.throws(
+    () =>
+      parseArguments([
+        ...args,
+        "--operations",
+        "rateEstimate",
+      ]),
+    /Duplicate option/
+  );
+  assert.throws(
+    () =>
+      parseArguments([
+        "--execute-read-only",
+        "--environment",
+        "production",
+        "--operations",
+        "rateEstimate",
+      ]),
+    /Rate diagnostics require Surface mode/
+  );
+  assert.deepEqual(
+    parseArguments([
+      "--execute-read-only",
+      "--environment",
+      "production",
+      "--operations",
+      "expectedTat",
+      "--origin-pin",
+      "122003",
+      "--destination-pin",
+      "136118",
+      "--transport-mode",
+      "S",
+    ]),
+    {
+      environment: "production",
+      operations: ["expectedTat"],
+      originPin: "122003",
+      destinationPin: "136118",
+      transportMode: "S",
+    }
+  );
+
+  const rateArgs = [
+    "--execute-read-only",
+    "--environment",
+    "production",
+    "--operations",
+    "rateEstimate",
+    "--origin-pin",
+    "816108",
+    "--destination-pin",
+    "834001",
+    "--transport-mode",
+    "S",
+    "--shipment-status",
+    "Delivered",
+    "--confirm-pre-shipment-status-verified",
+    "--weights-grams",
+    "250,500,1000,2000",
+  ];
+  assert.deepEqual(parseArguments(rateArgs), {
+    environment: "production",
+    operations: ["rateEstimate"],
+    rateEstimate: {
+      originPin: "816108",
+      destinationPin: "834001",
+      transportMode: "S",
+      shipmentStatus: "Delivered",
+      weightsGrams: [250, 500, 1000, 2000],
+    },
+  });
+  assert.throws(
+    () =>
+      parseArguments(
+        rateArgs.filter(
+          (argument) =>
+            argument !== "--confirm-pre-shipment-status-verified"
+        )
+      ),
+    /pre-shipment status confirmation flag/
+  );
+  assert.throws(
+    () =>
+      parseArguments(
+        rateArgs.map((argument) =>
+          argument === "Delivered" ? "DTO" : argument
+        )
+      ),
+    /ss=Delivered/
+  );
+  const diagnosticInputs = [];
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    const failed = await runDiagnostics(
+      parseArguments(rateArgs),
+      {
+        async readOnlyDiagnostic(operation, input) {
+          diagnosticInputs.push({ operation, input });
+          return { status: 200, data: { estimate: "synthetic response" } };
+        },
+      }
+    );
+    assert.equal(failed, false);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(diagnosticInputs.length, 4);
+  assert.ok(
+    diagnosticInputs.every(
+      ({ operation, input }) =>
+        operation === "rateEstimate" &&
+        input.shippingMode === "S" &&
+        input.shipmentStatus === "Delivered" &&
+        input.paymentMode === "prepaid" &&
+        input.packages.length === 1
+    )
+  );
+  assert.deepEqual(
+    diagnosticInputs.map(({ input }) => input.packages[0].chargeableWeightKg),
+    [0.25, 0.5, 1, 2]
+  );
+});
+
 test("Delhivery serviceability validates PINs before making a request", async () => {
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
@@ -1240,7 +2378,7 @@ test("Delhivery production serviceability uses its configured URL and Token auth
   assert.equal(requestOptions.maxRedirects, 0);
 });
 
-test("Delhivery production keeps every non-serviceability operation blocked", async () => {
+test("Delhivery production enables verified TAT while keeping other operations blocked", async () => {
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
@@ -1255,6 +2393,8 @@ test("Delhivery production keeps every non-serviceability operation blocked", as
   });
   const capabilities = adapter.getCapabilities();
   assert.equal(capabilities.serviceability, true);
+  assert.equal(capabilities.expectedTat, true);
+  assert.deepEqual(capabilities.expectedTatModes, ["S"]);
   assert.equal(capabilities.rateEstimation, false);
   assert.equal(capabilities.shipmentCreation, false);
   assert.equal(capabilities.shipmentReconciliation, false);
@@ -1401,6 +2541,39 @@ test("Delhivery Express config requires its token and pins the documented stagin
   }
 });
 
+test("Delhivery selects environment-specific credentials before the legacy token", () => {
+  const credentials = {
+    DELHIVERY_EXPRESS_STAGING_TOKEN: "staging-only-test-token",
+    DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-only-test-token",
+    DELHIVERY_EXPRESS_TOKEN: "legacy-test-token",
+    DELHIVERY_EXPRESS_STAGING_BASE_URL:
+      "https://staging-express.delhivery.com",
+    DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+      "https://track.delhivery.com",
+  };
+  assert.equal(
+    getDelhiveryRuntimeConfig({
+      ...credentials,
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+    }).apiToken,
+    "staging-only-test-token"
+  );
+  assert.equal(
+    getDelhiveryRuntimeConfig({
+      ...credentials,
+      DELHIVERY_EXPRESS_API_ENV: "production",
+    }).apiToken,
+    "production-only-test-token"
+  );
+  assert.equal(
+    getDelhiveryRuntimeConfig({
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+      DELHIVERY_EXPRESS_TOKEN: "legacy-test-token",
+    }).apiToken,
+    "legacy-test-token"
+  );
+});
+
 test("Delhivery selects the URL configured for the selected environment", () => {
   const env = {
     DELHIVERY_EXPRESS_API_ENV: "staging",
@@ -1519,7 +2692,9 @@ test("Delhivery HTTP timeouts are normalized", async () => {
     },
   });
   await assert.rejects(
-    adapter.serviceability({}),
+    adapter.serviceability({
+      destination: { postalCode: "700012" },
+    }),
     { code: "SHIPPING_PROVIDER_TIMEOUT" }
   );
 });
@@ -1643,6 +2818,7 @@ test("Delhivery tracking uses the documented staging waybill request and rejects
       return { data: {} };
     },
   });
+  assert.equal(adapter.getCapabilities().tracking, false);
 
   await assert.rejects(
     adapter.trackShipment({ awb: "TEST-ONLY-WAYBILL" }),
@@ -1727,13 +2903,18 @@ test("Delhivery treats resolved redirect responses as sanitized errors", async (
     }),
   });
 
-  await assert.rejects(adapter.serviceability({}), (error) => {
-    assert.equal(error.code, "SHIPPING_PROVIDER_REDIRECTED");
-    assert.match(error.message, /HTTP 307/);
-    assert.equal(error.message.includes("insecure.example.test"), false);
-    assert.equal(error.message.includes("must-not-escape"), false);
-    return true;
-  });
+  await assert.rejects(
+    adapter.serviceability({
+      destination: { postalCode: "700012" },
+    }),
+    (error) => {
+      assert.equal(error.code, "SHIPPING_PROVIDER_REDIRECTED");
+      assert.match(error.message, /HTTP 307/);
+      assert.equal(error.message.includes("insecure.example.test"), false);
+      assert.equal(error.message.includes("must-not-escape"), false);
+      return true;
+    }
+  );
 });
 
 test("Delhivery shipment operations fail explicitly in this phase", async () => {

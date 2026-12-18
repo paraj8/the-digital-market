@@ -1,4 +1,7 @@
 const { ShippingError } = require("./shipping_errors");
+const {
+  isMeasurementVerificationCurrent,
+} = require("./measurement_verification");
 
 const resolveVariantShippingMeasurements = (product, variantId = null) => {
   const variant = variantId
@@ -26,6 +29,13 @@ const resolveVariantShippingMeasurements = (product, variantId = null) => {
     width: Number(source?.width),
     height: Number(source?.height),
     usedVariantMeasurements: Boolean(variantHasMeasurements),
+    measurementSource: variantHasMeasurements
+      ? "variant"
+      : variant
+        ? "product_fallback"
+        : "product",
+    variant,
+    source,
   };
 };
 
@@ -46,6 +56,47 @@ const validateMeasurements = (product, config, variantId = null) => {
       `Valid packed-unit weight and dimensions are required for ${product.title || "a shippable product"}.`,
       422,
       "SHIPPING_MEASUREMENTS_REQUIRED"
+    );
+  }
+  const productId = String(product._id);
+  const verificationContext = {
+    productId,
+    variantId: resolved.variant?._id
+      ? String(resolved.variant._id)
+      : null,
+    source: resolved.measurementSource,
+    measurements,
+    weightUnit: resolved.source?.weightUnit,
+  };
+  const isVerified =
+    resolved.measurementSource === "product_fallback"
+      ? isMeasurementVerificationCurrent(
+          product.shippingMeasurementVerification,
+          {
+            productId,
+            source: "product",
+            measurements: {
+              weight: Number(product.weight),
+              length: Number(product.length),
+              width: Number(product.width),
+              height: Number(product.height),
+            },
+            weightUnit: product.weightUnit,
+          }
+        ) &&
+        isMeasurementVerificationCurrent(
+          resolved.variant?.shippingMeasurementVerification,
+          verificationContext
+        )
+      : isMeasurementVerificationCurrent(
+          resolved.source?.shippingMeasurementVerification,
+          verificationContext
+        );
+  if (!isVerified) {
+    throw new ShippingError(
+      `Shipping measurements for ${product.title || "a shippable product"} require administrator verification.`,
+      422,
+      "SHIPPING_MEASUREMENTS_UNVERIFIED"
     );
   }
   if (config.weightUnit !== "kg" || config.dimensionUnit !== "cm") {

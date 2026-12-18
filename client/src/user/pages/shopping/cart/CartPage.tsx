@@ -7,6 +7,7 @@ import {
   useRemoveCartItem,
   useUpdateCartItem,
 } from "../../../features/cart/hooks/useCartMutations";
+import DeliveryPinCheck from "../../../components/common/DeliveryPinCheck";
 
 function CartPage() {
   const {
@@ -66,6 +67,20 @@ function CartPage() {
       </section>
     );
   }
+
+  const deliveryPinContextKey = JSON.stringify(
+    data.items.map((item) => ({
+      productId: item.product._id,
+      variantId: item.variantId ?? item.variant?._id ?? null,
+      quantity: item.quantity,
+      warehouses: item.product.warehouseInventory?.map((assignment) => [
+        assignment.warehouseId,
+        assignment.variantId ?? null,
+        assignment.quantity,
+        assignment.reservedQuantity ?? 0,
+      ]),
+    }))
+  );
 
   return (
     <section className="mx-auto max-w-7xl px-4 py-8">
@@ -270,6 +285,12 @@ function CartPage() {
             p-6
           "
         >
+          <div className="mb-6">
+            <DeliveryPinCheck
+              context={{ mode: "cart" }}
+              contextKey={deliveryPinContextKey}
+            />
+          </div>
           <h2
             className="
               mb-6
@@ -296,7 +317,7 @@ function CartPage() {
                 Shipping
               </span>
 
-              <span>Free</span>
+              <span>Not available yet</span>
             </div>
 
             <div className="border-t border-white/10 pt-4">

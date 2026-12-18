@@ -4,6 +4,7 @@ const Order = require("../orders/order_model");
 const InventoryReservation = require("../inventory/inventory_reservation_model");
 const ShippingQuote = require("./shipping_quote_model");
 const Shipment = require("./shipment_model");
+const Warehouse = require("../warehouses/warehouse_model");
 const { runMongoTransaction } = require("../../services/mongo_transaction_service");
 const { getShippingConfig } = require("./shipping_config");
 const { selectCourier } = require("./courier_selection_service");
@@ -12,6 +13,10 @@ const { assertProviderContract } = require("./shipping_provider_contract");
 const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
 const { summarizeShipmentProgress } = require("./shipment_progress");
 const { createTrackingEventService } = require("./tracking_event_service");
+const {
+  makeProviderShipmentReference,
+  prepareShipmentPayload,
+} = require("./shipment_payload");
 
 const ID_FIELDS = [
   "fullName",
@@ -54,6 +59,7 @@ const createDefaultRepository = ({
   quoteModel = ShippingQuote,
   reservationModel = InventoryReservation,
   shipmentModel = Shipment,
+  warehouseModel = Warehouse,
 } = {}) => ({
   async getOrder(orderId, session) {
     return queryWithSession(orderModel.findById(orderId), session);
@@ -81,6 +87,9 @@ const createDefaultRepository = ({
   },
   async getShipment(shipmentId, session) {
     return queryWithSession(shipmentModel.findById(shipmentId), session);
+  },
+  async getWarehouse(warehouseId, session) {
+    return queryWithSession(warehouseModel.findById(warehouseId), session);
   },
   async createShipment(document, session) {
     const [shipment] = await shipmentModel.create([document], { session });
@@ -141,6 +150,243 @@ const aggregateAllocations = (allocations, getKey) => {
     totals.set(key, (totals.get(key) || 0) + quantity);
   }
   return totals;
+};
+
+const getShipmentReadinessPreview = async (orderId, repository) => {
+  if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
+    throw createShipmentError(
+      "Order ID is invalid.",
+      400,
+      "SHIPMENT_ORDER_ID_INVALID"
+    );
+  }
+  const order = await repository.getOrder(orderId);
+  if (!order) {
+    throw createShipmentError("Order was not found.", 404, "ORDER_NOT_FOUND");
+  }
+  const [quote, reservation, shipments] = await Promise.all([
+    order.shippingQuote ? repository.getQuote(order.shippingQuote) : null,
+    repository.getReservation(orderId),
+    repository.listShipments(orderId),
+  ]);
+
+  const paymentReady = Boolean(
+    order.paymentStatus === "paid" &&
+      order.paymentMethod === "Razorpay" &&
+      order.paymentProvider === "Razorpay" &&
+      order.paymentCaptureStatus === "captured" &&
+      order.paymentCapturedAt &&
+      order.razorpayPaymentId &&
+      order.customerShippingCharge === 0 &&
+      order.shippingCharge === 0
+  );
+  const orderLifecycleReady = ["confirmed", "processing"].includes(
+    order.orderStatus
+  );
+  const inventoryReady = Boolean(
+    order.reservationRequired === true &&
+      order.inventoryStatus === "deducted" &&
+      order.inventoryReservation &&
+      idString(order.inventoryReservation) === idString(reservation?._id) &&
+      idString(reservation?.order) === idString(order._id) &&
+      reservation?.status === "consumed" &&
+      reservation?.consumedAt
+  );
+  const destination = quote?.destination;
+  const addressReady = Boolean(
+    destination &&
+      [
+        destination.fullName,
+        destination.addressLine1,
+        destination.city,
+        destination.state,
+        destination.country,
+      ].every(
+        (value) => typeof value === "string" && value.trim().length > 0
+      ) &&
+      typeof destination.phone === "string" &&
+      /^\+?[0-9().\s-]{7,24}$/.test(destination.phone) &&
+      /^[1-9]\d{5}$/.test(String(destination.postalCode ?? ""))
+  );
+
+  let groups = [];
+  let snapshotReady = Boolean(quote);
+  if (quote?.packagePlan?.packages?.length) {
+    try {
+      groups = groupQuotePackages(quote);
+      for (const group of groups) {
+        assertShipmentMatchesQuote(
+          {
+            quote: quote._id,
+            warehouse: {
+              warehouseId: group.warehouseId,
+              ...group.warehouse,
+            },
+            destination: quote.destination,
+            packages: group.packages,
+          },
+          quote
+        );
+      }
+    } catch {
+      snapshotReady = false;
+      groups = [];
+    }
+  } else {
+    snapshotReady = false;
+  }
+  if (paymentReady && inventoryReady && orderLifecycleReady) {
+    try {
+      assertShipmentEligibility({ order, quote, reservation });
+    } catch {
+      snapshotReady = false;
+    }
+  }
+
+  const preparedGroups = await Promise.all(
+    groups.map(async (group) => {
+      const warehouse = repository.getWarehouse
+        ? await repository.getWarehouse(group.warehouseId)
+        : null;
+      const shipmentKey = makeShipmentKey(order._id, quote._id, group);
+      const shipmentReference = makeProviderShipmentReference(
+        "delhivery",
+        shipmentKey
+      );
+      const prepared = prepareShipmentPayload({
+        providerId: "delhivery",
+        shipmentReference,
+        order,
+        destination,
+        group,
+        warehouse,
+        reservation,
+      });
+      if (!paymentReady) {
+        prepared.blockers = [
+          "Captured prepaid payment readiness is not satisfied.",
+          ...prepared.blockers.filter(
+            (blocker) =>
+              blocker !==
+              "Captured prepaid payment readiness is not satisfied."
+          ),
+        ];
+        prepared.payloadReady = false;
+        prepared.payload = null;
+      }
+      if (!inventoryReady || !snapshotReady || !orderLifecycleReady) {
+        prepared.inventoryReady = false;
+        prepared.payloadReady = false;
+        prepared.payload = null;
+        if (!inventoryReady) {
+          prepared.blockers.push(
+            "A matching consumed inventory reservation is required."
+          );
+        }
+        if (!snapshotReady) {
+          prepared.blockers.push(
+            "Saved order, allocation, reservation, and package snapshots could not be reconciled."
+          );
+        }
+        if (!orderLifecycleReady) {
+          prepared.blockers.push(
+            "Order lifecycle is not ready for shipment preparation."
+          );
+        }
+      }
+      return {
+        shipmentReference,
+        warehouse: {
+          name: group.warehouse?.warehouseName || "",
+          code: group.warehouse?.warehouseCode || "",
+          status: prepared.warehouseReady ? "ready" : "blocked",
+          pickupLocationStatus: prepared.pickupLocationStatus,
+        },
+        packageCount: group.packages.length,
+        classification:
+          group.packages.length > 1
+            ? "potential_multi_piece"
+            : "single_piece",
+        paymentReady,
+        inventoryReady: prepared.inventoryReady,
+        addressReady: prepared.addressReady,
+        packageMeasurementsReady: prepared.packageMeasurementsReady,
+        payloadReady: prepared.payloadReady,
+        blockers: [...new Set(prepared.blockers)],
+      };
+    })
+  );
+
+  const packageCount =
+    quote?.packagePlan?.packages?.length || 0;
+  const warehouseReady =
+    preparedGroups.length > 0 &&
+    preparedGroups.every((group) => group.warehouse.status === "ready");
+  const packageMeasurementsReady =
+    preparedGroups.length > 0 &&
+    preparedGroups.every((group) => group.packageMeasurementsReady);
+  const blockers = [];
+  if (!paymentReady) {
+    blockers.push("Captured prepaid payment readiness is not satisfied.");
+  }
+  if (!inventoryReady || !snapshotReady) {
+    blockers.push(
+      "A matching consumed inventory reservation and reconciled order snapshots are required."
+    );
+  }
+  if (!addressReady) {
+    blockers.push(
+      "Consignee name, phone, complete address, and six-digit destination PIN are required."
+    );
+  }
+  if (!warehouseReady) {
+    blockers.push(
+      "An active dispatch warehouse with a verified Delhivery pickup location is required."
+    );
+  }
+  if (!packageMeasurementsReady) {
+    blockers.push(
+      "Verified package contents, gross weights, and external dimensions are required."
+    );
+  }
+  if (!orderLifecycleReady) {
+    blockers.push("Order lifecycle is not ready for shipment preparation.");
+  }
+  if (!preparedGroups.length) {
+    blockers.push("A valid saved package plan is required.");
+  }
+  return {
+    orderId: String(order._id),
+    paymentReady,
+    inventoryReady: inventoryReady && snapshotReady,
+    addressReady,
+    warehouseReady,
+    packageMeasurementsReady,
+    payloadReady: blockers.length === 0,
+    blockers,
+    shipmentReference:
+      preparedGroups.length === 1
+        ? preparedGroups[0].shipmentReference
+        : null,
+    packageCount,
+    shipmentCount: preparedGroups.length,
+    classification:
+      preparedGroups.some(
+        (group) => group.classification === "potential_multi_piece"
+      )
+        ? "potential_multi_piece"
+        : preparedGroups.length > 1
+          ? "multiple_single_piece_shipments"
+          : packageCount === 1
+            ? "single_piece"
+            : "unknown",
+    groups: preparedGroups,
+    existingShipmentCount: shipments.length,
+    bookingEnabled: false,
+    bookingBlockers: [
+      "Shipment booking remains disabled until the Delhivery manifestation response and uncertain-booking reconciliation contracts are verified.",
+    ],
+  };
 };
 
 const assertShipmentEligibility = ({ order, quote, reservation }) => {
@@ -507,11 +753,20 @@ const shipmentInputFingerprint = ({ order, quote, reservation }) => {
     .digest("hex");
 };
 
-const providerRequest = (group, destination, idempotencyKey) => ({
+const providerRequest = (
+  group,
+  destination,
+  idempotencyKey,
+  providerId
+) => ({
   ...(idempotencyKey
     ? {
         clientReference: idempotencyKey,
         idempotencyKey,
+        providerOrderReference: makeProviderShipmentReference(
+          providerId,
+          idempotencyKey
+        ),
       }
     : {}),
   warehouse: group.warehouse,
@@ -824,6 +1079,30 @@ const createShipmentService = ({
     return { order, quote, reservation, shipments };
   };
 
+  const getProviderCapabilities = () =>
+    providers.map((provider) => {
+      const capabilities = provider.getCapabilities() || {};
+      return {
+        providerId: provider.id,
+        configurationStatus:
+          capabilities.configurationStatus === "verified_contract_configured"
+            ? "verified_contract_configured"
+            : "contract_not_configured",
+        serviceability: capabilities.serviceability === true,
+        rateEstimation: capabilities.rateEstimation === true,
+        shipmentBooking: capabilities.shipmentCreation === true,
+        bookingReconciliation:
+          capabilities.shipmentReconciliation === true,
+        cancellationReconciliation:
+          capabilities.cancellationReconciliation === true,
+        labelGeneration: capabilities.labelRetrieval === true,
+        shipmentCancellation: capabilities.cancellation === true,
+        trackingRefresh: capabilities.tracking === true,
+        webhooks: capabilities.trackingWebhookVerification === true,
+        pickupScheduling: capabilities.pickupScheduling === true,
+      };
+    });
+
   const persistShipmentAndOrder = async (
     orderId,
     shipmentId,
@@ -940,6 +1219,10 @@ const createShipmentService = ({
           selection: chosen.selection,
           shipmentKey,
           idempotencyKey: shipmentKey,
+          providerOrderReference: makeProviderShipmentReference(
+            chosen.provider.id,
+            shipmentKey
+          ),
         };
       })
     );
@@ -1004,6 +1287,7 @@ const createShipmentService = ({
             providerShipmentReference: null,
             awb: null,
             idempotencyKey: plan.idempotencyKey,
+            providerOrderReference: plan.providerOrderReference,
             bookingState: "booking_unknown",
             attempts: [
               {
@@ -1027,7 +1311,8 @@ const createShipmentService = ({
           request: providerRequest(
             plan.group,
             context.quote.destination,
-            plan.idempotencyKey
+            plan.idempotencyKey,
+            plan.provider.id
           ),
         });
       }
@@ -1202,6 +1487,7 @@ const createShipmentService = ({
     });
 
   return {
+    getProviderCapabilities,
     async listTrackingHistory(orderId, shipmentId) {
       if (
         !mongoose.Types.ObjectId.isValid(String(orderId)) ||
@@ -1375,6 +1661,10 @@ const createShipmentService = ({
         throw createShipmentError("Order was not found.", 404, "ORDER_NOT_FOUND");
       }
       return repository.listShipments(order._id);
+    },
+
+    async getShipmentReadinessPreview(orderId) {
+      return getShipmentReadinessPreview(orderId, repository);
     },
 
     async reconcileShipment(orderId, shipmentId) {
@@ -1569,7 +1859,8 @@ const createShipmentService = ({
       const request = providerRequest(
         group,
         context.shipment.destination,
-        context.shipment.idempotencyKey
+        context.shipment.idempotencyKey,
+        context.provider.id
       );
       const serviceability = await context.provider.serviceability(request);
       if (!serviceability.serviceable) {
@@ -1887,6 +2178,7 @@ module.exports = {
   assertShipmentEligibility,
   groupQuotePackages,
   makeShipmentKey,
+  makeProviderShipmentReference,
   normalizeOverride,
   summarizeShipmentProgress,
   createDefaultRepository,

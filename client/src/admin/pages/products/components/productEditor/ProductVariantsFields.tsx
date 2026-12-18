@@ -1,16 +1,22 @@
 import { useState } from "react";
 
 import type {
-  ProductVariant,
   ProductVariantAttribute,
 } from "../../../../../shared/types/product";
+import type {
+  AdminPackingPolicy,
+  AdminProductVariant,
+} from "./types";
+import PackingRulesFields from "./PackingRulesFields";
+import defaultPackingPolicy from "./packingPolicyDefaults";
 
 interface ProductVariantsFieldsProps {
   enabled: boolean;
   inventoryMode: "legacy" | "warehouse";
   hasWarehouseAssignments: boolean;
   attributes: ProductVariantAttribute[];
-  variants: ProductVariant[];
+  variants: AdminProductVariant[];
+  productPackingPolicy?: AdminPackingPolicy | null;
   basePrice: number;
   baseSalePrice: number;
   baseCostPrice: number;
@@ -20,7 +26,7 @@ interface ProductVariantsFieldsProps {
   baseHeight: number;
   onEnabledChange: (enabled: boolean) => void;
   onAttributesChange: (attributes: ProductVariantAttribute[]) => void;
-  onVariantsChange: (variants: ProductVariant[]) => void;
+  onVariantsChange: (variants: AdminProductVariant[]) => void;
 }
 
 const combinationKey = (
@@ -40,6 +46,7 @@ function ProductVariantsFields({
   hasWarehouseAssignments,
   attributes,
   variants,
+  productPackingPolicy,
   basePrice,
   baseSalePrice,
   baseCostPrice,
@@ -75,7 +82,7 @@ function ProductVariantsFields({
 
   const updateVariant = (
     index: number,
-    updates: Partial<ProductVariant>
+    updates: Partial<AdminProductVariant>
   ) => {
     onVariantsChange(
       variants.map((variant, variantIndex) =>
@@ -634,6 +641,43 @@ function ProductVariantsFields({
                   </label>
                 ))}
               </div>
+
+              <label className="flex items-start gap-2 text-sm text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={variant.packingPolicyOverride === true}
+                  onChange={(event) =>
+                    updateVariant(index, {
+                      packingPolicyOverride: event.target.checked,
+                      packingPolicy: event.target.checked
+                        ? {
+                            ...defaultPackingPolicy,
+                            ...(variant.packingPolicy ?? {}),
+                          }
+                        : undefined,
+                    })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-violet-600"
+                />
+                Override product packing rules for this variant
+              </label>
+              {variant.packingPolicyOverride === true ? (
+                <PackingRulesFields
+                  compact
+                  policy={variant.packingPolicy}
+                  onChange={(packingPolicy) =>
+                    updateVariant(index, { packingPolicy })
+                  }
+                />
+              ) : (
+                <p className="text-xs text-gray-400">
+                  Uses the product packing rule
+                  {productPackingPolicy?.consolidationMode ===
+                  "compatible_class"
+                    ? ` (${productPackingPolicy.compatibilityClass || "class not set"})`
+                    : " (separate packages by default)"}.
+                </p>
+              )}
             </div>
               );
             })}

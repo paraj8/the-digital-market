@@ -6,8 +6,10 @@ import {
 } from "@tanstack/react-query";
 import {
   cancelShipment,
+  getCourierCapabilities,
   generateOrderShipments,
   getOrderShipments,
+  getShipmentReadinessPreview,
   getShipmentTrackingHistory,
   reconcileShipment,
   refreshShipmentLabel,
@@ -16,6 +18,8 @@ import {
   retryShipmentTrackingEvent,
   type AdminOrder,
   type AdminShipment,
+  type AdminCourierCapabilities,
+  type AdminShipmentReadinessPreview,
 } from "../../../api/adminOrderApi";
 
 interface ShipmentOperationsProps {
@@ -66,15 +70,117 @@ const buttonClass =
 const formatStatus = (value: string) =>
   value.replace(/_/g, " ");
 
+function ShipmentReadinessPreview({
+  preview,
+  isLoading,
+  error,
+}: {
+  preview?: AdminShipmentReadinessPreview;
+  isLoading: boolean;
+  error: boolean;
+}) {
+  if (isLoading) {
+    return (
+      <p className="text-sm text-gray-400">
+        Loading read-only shipment readiness...
+      </p>
+    );
+  }
+  if (error || !preview) {
+    return (
+      <p role="alert" className="text-sm text-red-300">
+        Shipment readiness preview could not be loaded.
+      </p>
+    );
+  }
+
+  const checks = [
+    ["Payment", preview.paymentReady],
+    ["Inventory", preview.inventoryReady],
+    ["Delivery address", preview.addressReady],
+    ["Warehouse / pickup location", preview.warehouseReady],
+    ["Package measurements", preview.packageMeasurementsReady],
+  ] as const;
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        {checks.map(([label, ready]) => (
+          <div
+            key={label}
+            className="rounded-lg border border-white/5 bg-slate-950/40 p-3"
+          >
+            <p className="text-xs text-gray-400">{label}</p>
+            <p
+              className={
+                ready
+                  ? "mt-1 text-sm text-emerald-300"
+                  : "mt-1 text-sm text-amber-200"
+              }
+            >
+              {ready ? "Ready" : "Blocked"}
+            </p>
+          </div>
+        ))}
+      </div>
+      <p className="text-sm text-gray-300">
+        {preview.packageCount} package(s) · {preview.shipmentCount} shipment
+        group(s) · {formatStatus(preview.classification)}
+      </p>
+      {preview.groups.map((group) => (
+        <article
+          key={group.shipmentReference}
+          className="rounded-lg border border-white/5 bg-slate-950/30 p-3"
+        >
+          <p className="break-all text-xs text-gray-300">
+            Reference: {group.shipmentReference}
+          </p>
+          <p className="mt-1 text-xs text-gray-400">
+            {group.warehouse.name} ({group.warehouse.code}) ·{" "}
+            {group.packageCount} package(s) ·{" "}
+            {formatStatus(group.classification)} · pickup{" "}
+            {formatStatus(group.warehouse.pickupLocationStatus)}
+          </p>
+          {group.blockers.length > 0 && (
+            <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-amber-200">
+              {group.blockers.map((blocker) => (
+                <li key={blocker}>{blocker}</li>
+              ))}
+            </ul>
+          )}
+        </article>
+      ))}
+      {preview.blockers.length > 0 && (
+        <ul className="list-inside list-disc space-y-1 text-xs text-amber-200">
+          {preview.blockers.map((blocker) => (
+            <li key={blocker}>{blocker}</li>
+          ))}
+        </ul>
+      )}
+      <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+        <p className="text-xs font-medium text-amber-200">
+          Preview only · Shipment booking and AWB allocation are disabled.
+        </p>
+        {preview.bookingBlockers.map((blocker) => (
+          <p key={blocker} className="mt-1 text-xs text-gray-400">
+            {blocker}
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ShipmentCard({
   orderId,
   shipment,
   busy,
+  currentCapabilities,
   onAction,
 }: {
   orderId: string;
   shipment: AdminShipment;
   busy: boolean;
+  currentCapabilities?: AdminCourierCapabilities;
   onAction: (action: ShipmentAction) => void;
 }) {
   const lastAttempt = shipment.attempts[shipment.attempts.length - 1];
@@ -315,7 +421,8 @@ function ShipmentCard({
 
       <div className="flex flex-wrap gap-2">
         {shipment.bookingState === "booking_unknown" &&
-          shipment.providerCapabilities.shipmentReconciliation && (
+          shipment.providerCapabilities.shipmentReconciliation &&
+          currentCapabilities?.bookingReconciliation && (
             <button
               type="button"
               disabled={busy}
@@ -329,7 +436,8 @@ function ShipmentCard({
           )}
         {shipment.bookingState === "booking_failed" &&
           lastAttempt?.retryable &&
-          shipment.providerCapabilities.shipmentCreation && (
+          shipment.providerCapabilities.shipmentCreation &&
+          currentCapabilities?.shipmentBooking && (
             <button
               type="button"
               disabled={busy}
@@ -343,7 +451,8 @@ function ShipmentCard({
           )}
         {shipment.bookingState === "booked" && (
           <>
-            {shipment.providerCapabilities.tracking && (
+            {shipment.providerCapabilities.tracking &&
+              currentCapabilities?.trackingRefresh && (
               <button
                 type="button"
                 disabled={busy}
@@ -355,7 +464,8 @@ function ShipmentCard({
                 Refresh tracking
               </button>
             )}
-            {shipment.providerCapabilities.labelRetrieval && (
+            {shipment.providerCapabilities.labelRetrieval &&
+              currentCapabilities?.labelGeneration && (
               <button
                 type="button"
                 disabled={busy}
@@ -368,6 +478,7 @@ function ShipmentCard({
               </button>
             )}
             {shipment.providerCapabilities.cancellation &&
+              currentCapabilities?.shipmentCancellation &&
               shipment.tracking.status !== "delivered" && (
               <button
                 type="button"
@@ -383,7 +494,8 @@ function ShipmentCard({
           </>
         )}
         {shipment.bookingState === "cancellation_unknown" &&
-          (shipment.providerCapabilities.cancellationReconciliation ? (
+          (shipment.providerCapabilities.cancellationReconciliation &&
+          currentCapabilities?.cancellationReconciliation ? (
             <button
               type="button"
               disabled={busy}
@@ -417,6 +529,15 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
   const shipmentsQuery = useQuery({
     queryKey: ["admin-order-shipments", order._id],
     queryFn: async () => (await getOrderShipments(order._id)).data,
+  });
+  const readinessQuery = useQuery({
+    queryKey: ["admin-order-shipment-readiness", order._id],
+    queryFn: async () =>
+      (await getShipmentReadinessPreview(order._id)).data,
+  });
+  const courierCapabilitiesQuery = useQuery({
+    queryKey: ["admin-courier-capabilities"],
+    queryFn: getCourierCapabilities,
   });
   const mutation = useMutation({
     mutationFn: async (action: ShipmentAction) => {
@@ -456,6 +577,9 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
           queryKey: ["admin-order-shipments", order._id],
         }),
         queryClient.invalidateQueries({
+          queryKey: ["admin-order-shipment-readiness", order._id],
+        }),
+        queryClient.invalidateQueries({
           queryKey: ["admin-shipment-tracking", order._id],
         }),
         queryClient.invalidateQueries({
@@ -467,7 +591,7 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
   });
 
   const shipments = shipmentsQuery.data ?? [];
-  const canGenerate =
+  const orderReadyForGeneration =
     order.paymentStatus === "paid" &&
     order.paymentCaptureStatus === "captured" &&
     order.reservationRequired === true &&
@@ -475,6 +599,15 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
     order.fulfilmentStatus === "ready" &&
     ["confirmed", "processing"].includes(order.orderStatus) &&
     shipments.length === 0;
+  const courierCapabilities = courierCapabilitiesQuery.data?.data ?? [];
+  const canGenerate =
+    orderReadyForGeneration &&
+    courierCapabilities.some(
+      (provider) =>
+        provider.serviceability &&
+        provider.rateEstimation &&
+        provider.shipmentBooking
+    );
 
   const runAction = (action: ShipmentAction) => {
     mutation.mutate(action);
@@ -482,6 +615,110 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
 
   return (
     <section className="space-y-4">
+      <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+        <h3 className="font-semibold text-white">
+          Shipment readiness preview
+        </h3>
+        <p className="mb-3 mt-1 text-xs text-gray-500">
+          Uses saved order and package snapshots. Does not send consignee
+          details to a courier or create a shipment.
+        </p>
+        <ShipmentReadinessPreview
+          preview={readinessQuery.data}
+          isLoading={readinessQuery.isLoading}
+          error={readinessQuery.isError}
+        />
+      </div>
+
+      <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+        <h3 className="font-semibold text-white">Courier capabilities</h3>
+        <p className="mt-1 text-xs text-gray-500">
+          Only operations backed by the verified provider contract are available.
+        </p>
+        {courierCapabilitiesQuery.isLoading && (
+          <p className="mt-3 text-xs text-gray-400">
+            Checking configured courier capabilities...
+          </p>
+        )}
+        {courierCapabilitiesQuery.error && (
+          <p role="alert" className="mt-3 text-xs text-red-300">
+            Courier capability diagnostics could not be loaded. Shipment actions
+            remain unavailable until configuration is verified.
+          </p>
+        )}
+        {courierCapabilitiesQuery.data?.data.length === 0 && (
+          <p className="mt-3 text-xs text-amber-200">
+            No courier provider is registered. Shipment operations are
+            unavailable.
+          </p>
+        )}
+        {courierCapabilities.map((provider) => {
+          const capabilities = [
+            ["Serviceability", provider.serviceability],
+            ["Rate estimation", provider.rateEstimation],
+            ["Shipment booking", provider.shipmentBooking],
+            ["Booking reconciliation", provider.bookingReconciliation],
+            [
+              "Cancellation reconciliation",
+              provider.cancellationReconciliation,
+            ],
+            ["Label generation", provider.labelGeneration],
+            ["Shipment cancellation", provider.shipmentCancellation],
+            ["Tracking refresh", provider.trackingRefresh],
+            ["Webhook verification", provider.webhooks],
+            ["Pickup scheduling", provider.pickupScheduling],
+          ] as const;
+          return (
+            <div
+              key={provider.providerId}
+              className="mt-3 border-t border-white/5 pt-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium text-gray-200">
+                  {provider.providerId}
+                </p>
+                <p
+                  className={`text-xs ${
+                    provider.configurationStatus ===
+                    "verified_contract_configured"
+                      ? "text-green-300"
+                      : "text-amber-200"
+                  }`}
+                >
+                  {provider.configurationStatus ===
+                  "verified_contract_configured"
+                    ? "Provider operations configured"
+                    : "Contract not configured"}
+                </p>
+              </div>
+              <ul className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                {capabilities.map(([label, available]) => (
+                  <li
+                    key={label}
+                    className={
+                      available ? "text-green-300" : "text-amber-200"
+                    }
+                  >
+                    {label}: {available ? "available" : "unavailable"}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-gray-500">
+                Unavailable capabilities are not exposed as working shipment
+                actions. Diagnostics do not make a live courier request.
+              </p>
+              {provider.configurationStatus !==
+                "verified_contract_configured" && (
+                <p className="mt-2 text-xs text-amber-200">
+                  Courier operations stay disabled until a verified contract and
+                  account configuration are supplied.
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-semibold text-white">Courier shipments</h3>
@@ -510,6 +747,24 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
           </div>
         )}
       </div>
+      {orderReadyForGeneration &&
+        !courierCapabilitiesQuery.isLoading &&
+        !courierCapabilitiesQuery.error &&
+        !canGenerate && (
+          <p className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
+            Shipment generation is unavailable because no configured courier
+            supports verified shipment booking.
+          </p>
+        )}
+      {!orderReadyForGeneration &&
+        ["confirmed", "processing"].includes(order.orderStatus) &&
+        shipments.length === 0 && (
+          <p className="rounded-lg border border-white/10 bg-slate-900/60 p-3 text-xs text-gray-400">
+            Shipment booking requires captured Razorpay payment, ready and
+            deducted inventory, an eligible fulfilment state, and no existing
+            shipment. The server verifies all requirements before booking.
+          </p>
+        )}
 
       {overrideOpen && canGenerate && (
         <form
@@ -579,6 +834,9 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
             orderId={order._id}
             shipment={shipment}
             busy={mutation.isPending}
+            currentCapabilities={courierCapabilities.find(
+              (provider) => provider.providerId === shipment.providerId
+            )}
             onAction={runAction}
           />
         ))}

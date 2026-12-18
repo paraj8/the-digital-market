@@ -139,11 +139,12 @@ const updateOrderStatus =
         });
       }
 
-      const order =
+      const updatedOrder =
         await adminOrderService.updateOrderStatus(
           req.params.id,
           orderStatus
         );
+      const order = await adminOrderService.getOrderById(updatedOrder._id);
 
       res.status(200).json({
         success: true,
@@ -171,6 +172,23 @@ const listShipments = async (req, res) => {
     return handleShipmentError(res, error);
   }
 };
+
+const getShipmentReadinessPreview = async (req, res) => {
+  try {
+    const data = await shipmentService.getShipmentReadinessPreview(
+      req.params.id
+    );
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
+const getCourierCapabilities = (_req, res) =>
+  res.status(200).json({
+    success: true,
+    data: shipmentService.getProviderCapabilities(),
+  });
 
 const generateShipments = async (req, res) => {
   try {
@@ -276,6 +294,8 @@ module.exports = {
   updateOrderStatus,
   getOrderById,
   listShipments,
+  getShipmentReadinessPreview,
+  getCourierCapabilities,
   generateShipments,
   retryShipment,
   reconcileShipment,

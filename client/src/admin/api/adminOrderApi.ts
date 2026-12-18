@@ -15,6 +15,17 @@ export type AdminPaymentStatus =
   | "failed"
   | "refunded";
 
+export interface AdminActionEligibility {
+  confirmOrder: {
+    available: boolean;
+    reason: string | null;
+  };
+  cancelOrder: {
+    available: boolean;
+    reason: string | null;
+  };
+}
+
 export interface AdminOrder {
   _id: string;
 
@@ -109,6 +120,7 @@ export interface AdminOrder {
     | "tracking_exception";
   paymentCaptureStatus?: "unknown" | "captured";
   paymentCapturedAt?: string | null;
+  actionEligibility: AdminActionEligibility;
 
   notes: string;
 
@@ -271,6 +283,52 @@ export interface AdminShipmentsResponse {
   data: AdminShipment[];
 }
 
+export interface AdminShipmentReadinessGroup {
+  shipmentReference: string;
+  warehouse: {
+    name: string;
+    code: string;
+    status: "ready" | "blocked";
+    pickupLocationStatus: "verified" | "unverified" | "missing";
+  };
+  packageCount: number;
+  classification: "single_piece" | "potential_multi_piece";
+  paymentReady: boolean;
+  inventoryReady: boolean;
+  addressReady: boolean;
+  packageMeasurementsReady: boolean;
+  payloadReady: boolean;
+  blockers: string[];
+}
+
+export interface AdminShipmentReadinessPreview {
+  orderId: string;
+  paymentReady: boolean;
+  inventoryReady: boolean;
+  addressReady: boolean;
+  warehouseReady: boolean;
+  packageMeasurementsReady: boolean;
+  payloadReady: boolean;
+  blockers: string[];
+  shipmentReference: string | null;
+  packageCount: number;
+  shipmentCount: number;
+  classification:
+    | "single_piece"
+    | "potential_multi_piece"
+    | "multiple_single_piece_shipments"
+    | "unknown";
+  groups: AdminShipmentReadinessGroup[];
+  existingShipmentCount: number;
+  bookingEnabled: false;
+  bookingBlockers: string[];
+}
+
+export interface AdminShipmentReadinessResponse {
+  success: boolean;
+  data: AdminShipmentReadinessPreview;
+}
+
 export interface AdminTrackingEvent {
   _id: string;
   providerId: string;
@@ -316,6 +374,23 @@ export interface AdminShipmentTrackingHistory {
 export interface ShipmentCourierOverride {
   providerId: string;
   reason: string;
+}
+
+export interface AdminCourierCapabilities {
+  providerId: string;
+  configurationStatus:
+    | "verified_contract_configured"
+    | "contract_not_configured";
+  serviceability: boolean;
+  rateEstimation: boolean;
+  shipmentBooking: boolean;
+  bookingReconciliation: boolean;
+  cancellationReconciliation: boolean;
+  labelGeneration: boolean;
+  shipmentCancellation: boolean;
+  trackingRefresh: boolean;
+  webhooks: boolean;
+  pickupScheduling: boolean;
 }
 
 /*
@@ -402,6 +477,26 @@ export const getOrderShipments = async (
       `/admin/orders/${orderId}/shipments`
     );
     return response.data;
+};
+
+export const getShipmentReadinessPreview = async (
+  orderId: string
+): Promise<AdminShipmentReadinessResponse> => {
+  const response = await API.get<AdminShipmentReadinessResponse>(
+    `/admin/orders/${orderId}/shipment-readiness`
+  );
+  return response.data;
+};
+
+export const getCourierCapabilities = async (): Promise<{
+  success: boolean;
+  data: AdminCourierCapabilities[];
+}> => {
+  const response = await API.get<{
+    success: boolean;
+    data: AdminCourierCapabilities[];
+  }>("/admin/orders/courier-capabilities");
+  return response.data;
 };
 
 export const generateOrderShipments = async (

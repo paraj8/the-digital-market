@@ -11,6 +11,7 @@ import {
 
 import { useAdminOrder } from "../../../hooks/useAdminOrder";
 import ShipmentOperations from "./ShipmentOperations";
+import OrderProgress from "./OrderProgress";
 
 interface OrderViewModalProps {
   isOpen: boolean;
@@ -57,7 +58,7 @@ function OrderViewModal({
       <div
         className="
           flex
-          max-h-[90vh]
+          max-h-[95vh]
           w-full
           max-w-5xl
           flex-col
@@ -117,7 +118,7 @@ function OrderViewModal({
             CONTENT
         ===================================== */}
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
 
           {/* LOADING */}
 
@@ -306,6 +307,71 @@ function OrderViewModal({
                   </div>
                 </div>
 
+                <section className="space-y-3 rounded-xl border border-white/10 bg-slate-900/40 p-4">
+                  <h3 className="font-semibold text-white">Order progress</h3>
+                  <OrderProgress
+                    orderStatus={order.orderStatus}
+                    fulfilmentStatus={order.fulfilmentStatus}
+                  />
+                </section>
+
+                <section>
+                  <h3 className="mb-3 font-semibold text-white">
+                    Inventory and fulfilment readiness
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+                      <p className="text-xs text-gray-500">Inventory</p>
+                      <p className="mt-2 text-sm capitalize text-gray-200">
+                        {(order.inventoryStatus ?? "not_deducted").replace(
+                          /_/g,
+                          " "
+                        )}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+                      <p className="text-xs text-gray-500">Payment capture</p>
+                      <p className="mt-2 text-sm capitalize text-gray-200">
+                        {(order.paymentCaptureStatus ?? "unknown").replace(
+                          /_/g,
+                          " "
+                        )}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+                      <p className="text-xs text-gray-500">Reservation</p>
+                      <p className="mt-2 text-sm text-gray-200">
+                        {order.reservationRequired
+                          ? order.inventoryReservation
+                            ? "Required · recorded"
+                            : "Required · unavailable"
+                          : "Not required"}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+                      <p className="text-xs text-gray-500">Fulfilment</p>
+                      <p className="mt-2 text-sm capitalize text-gray-200">
+                        {(order.fulfilmentStatus ?? "not_started").replace(
+                          /_/g,
+                          " "
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {order.orderStatus === "cancelled" && (
+                  <section className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
+                    <h3 className="font-semibold text-red-200">
+                      Cancellation information
+                    </h3>
+                    <p className="mt-2 text-sm text-gray-300">
+                      This order is cancelled and cannot be reopened. Cancellation
+                      does not automatically refund a captured payment.
+                    </p>
+                  </section>
+                )}
+
                 {/* =====================================
                     PRODUCTS
                 ===================================== */}
@@ -336,6 +402,7 @@ function OrderViewModal({
                           key={`${item.product}-${index}`}
                           className="
                             flex
+                            flex-wrap
                             gap-4
                             border-b
                             border-white/10
@@ -439,7 +506,7 @@ function OrderViewModal({
 
                           {/* SUBTOTAL */}
 
-                          <div className="text-right">
+                          <div className="ml-auto text-right">
                             <p className="text-xs text-gray-500">
                               Subtotal
                             </p>

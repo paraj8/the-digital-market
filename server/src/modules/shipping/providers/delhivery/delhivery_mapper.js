@@ -210,6 +210,54 @@ const mapRateEstimateResponse = (response, contract) => {
   };
 };
 
+const normalizeDelhiveryExpectedTatPayload = (response) => {
+  if (
+    !isRecord(response) ||
+    response.success !== true ||
+    !isRecord(response.data) ||
+    !Number.isFinite(response.data.tat) ||
+    response.data.tat < 0
+  ) {
+    throw new ShippingError(
+      "Delhivery Expected TAT response did not match the verified successful response schema.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+  return { tatDays: response.data.tat };
+};
+
+const mapExpectedTatResponse = (response, contract) => {
+  if (typeof contract?.mapExpectedTatResponse !== "function") {
+    throw contractNotConfigured();
+  }
+  let normalized;
+  try {
+    normalized = contract.mapExpectedTatResponse(response);
+  } catch (error) {
+    if (error instanceof ShippingError) {
+      throw error;
+    }
+    throw new ShippingError(
+      "Delhivery Expected TAT response could not be normalized.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+  if (
+    !normalized ||
+    !Number.isFinite(normalized.tatDays) ||
+    normalized.tatDays < 0
+  ) {
+    throw new ShippingError(
+      "Delhivery Expected TAT response did not match the verified normalized contract.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+  return { tatDays: normalized.tatDays };
+};
+
 const normalizeWithContract = (response, contract, method, operationLabel) => {
   if (typeof contract?.[method] !== "function") {
     throw contractNotConfigured();
@@ -423,6 +471,8 @@ module.exports = {
   mapServiceabilityResponse,
   normalizeDelhiveryServiceabilityPayload,
   mapRateEstimateResponse,
+  normalizeDelhiveryExpectedTatPayload,
+  mapExpectedTatResponse,
   mapShipmentResponse,
   mapReconciliationResponse,
   mapCancellationResponse,

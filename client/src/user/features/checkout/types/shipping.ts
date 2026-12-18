@@ -90,6 +90,51 @@ export interface ShippingServiceabilityResponse {
   reservationCreated: false;
 }
 
+export interface PinCodeServiceabilityResponse {
+  providerId: string;
+  serviceable: boolean;
+  reason: string | null;
+  pinCode: string | null;
+  city: string | null;
+  district: string | null;
+  state: string | null;
+  prepaidSupported: boolean | null;
+  codSupported: boolean | null;
+  pickupSupported: boolean | null;
+  outOfDeliveryArea: boolean | null;
+  provider: string;
+  metadata: Record<string, unknown>;
+}
+
+export type PinCodeTransitEstimateContext =
+  | {
+      mode: "product";
+      productId: string;
+      variantId: string | null;
+      quantity: number;
+    }
+  | {
+      mode: "cart";
+    };
+
+export interface PinCodeTransitEstimateEntry {
+  warehouseId: string;
+  warehouseName: string;
+  status: "available" | "unavailable";
+  transportMode?: "S";
+  shippingMethod?: "Surface";
+  tatDays?: number;
+  reason?: string;
+}
+
+export interface PinCodeTransitEstimateResponse {
+  providerId: string;
+  pinCode: string;
+  status: "available" | "unavailable";
+  reason: string | null;
+  estimates: PinCodeTransitEstimateEntry[];
+}
+
 export interface ShippingQuoteResponse {
   _id: string;
   destination: {

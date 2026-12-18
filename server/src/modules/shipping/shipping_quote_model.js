@@ -52,11 +52,67 @@ const allocationSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const packageContentSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    sku: { type: String, default: "" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitWeightKg: { type: Number, required: true, min: 0.000001 },
+    unitLengthCm: { type: Number, required: true, min: 0.000001 },
+    unitWidthCm: { type: Number, required: true, min: 0.000001 },
+    unitHeightCm: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const packagingProfileSnapshotSchema = new mongoose.Schema(
+  {
+    profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    revision: { type: Number, required: true, min: 1 },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    externalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    emptyPackagingWeightKg: { type: Number, required: true, min: 0.000001 },
+    maxPayloadWeightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
 const packageSchema = new mongoose.Schema(
   {
     packageNumber: { type: Number, required: true, min: 1 },
-    orderItemIndex: { type: Number, required: true, min: 0 },
-    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    orderItemIndex: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 0,
+    },
+    productId: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+    },
     variantId: {
       type: mongoose.Schema.Types.ObjectId,
       default: null,
@@ -68,7 +124,13 @@ const packageSchema = new mongoose.Schema(
     },
     warehouseName: { type: String, default: "" },
     warehouseCode: { type: String, default: "" },
-    quantity: { type: Number, required: true, min: 1 },
+    quantity: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 1,
+    },
     actualWeightKg: { type: Number, required: true, min: 0 },
     volumetricWeightKg: { type: Number, required: true, min: 0 },
     chargeableWeightKg: { type: Number, required: true, min: 0 },
@@ -76,6 +138,14 @@ const packageSchema = new mongoose.Schema(
     widthCm: { type: Number, required: true, min: 0 },
     heightCm: { type: Number, required: true, min: 0 },
     volumeCm3: { type: Number, required: true, min: 0 },
+    contents: {
+      type: [packageContentSchema],
+      default: undefined,
+    },
+    packagingProfileSnapshot: {
+      type: packagingProfileSnapshotSchema,
+      default: undefined,
+    },
   },
   { _id: false }
 );
@@ -122,6 +192,12 @@ const shippingQuoteSchema = new mongoose.Schema(
     destination: { type: destinationSchema, required: true },
     allocations: { type: [allocationSchema], default: [] },
     packagePlan: {
+      packingPlanVersion: {
+        type: Number,
+        enum: [1, 2],
+        default: 1,
+      },
+      fingerprint: { type: String, default: null },
       packingMethod: { type: String, required: true },
       packingNote: { type: String, required: true },
       packages: { type: [packageSchema], default: [] },

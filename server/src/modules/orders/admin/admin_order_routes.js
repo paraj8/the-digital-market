@@ -29,6 +29,20 @@ const courierOperationLimiter = rateLimit({
 });
 
 router.get(
+  "/courier-capabilities",
+  authMiddleware,
+  adminMiddleware,
+  adminOrderController.getCourierCapabilities
+);
+
+router.get(
+  "/:id/shipment-readiness",
+  authMiddleware,
+  adminMiddleware,
+  adminOrderController.getShipmentReadinessPreview
+);
+
+router.get(
   "/:id/shipments",
   authMiddleware,
   adminMiddleware,

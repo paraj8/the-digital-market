@@ -74,6 +74,61 @@ const checkServiceability = async (req, res) => {
   }
 };
 
+const checkPinCodeServiceability = async (req, res) => {
+  const correlationId =
+    typeof req.headers["x-correlation-id"] === "string"
+      ? req.headers["x-correlation-id"].slice(0, 128)
+      : crypto.randomUUID();
+  res.setHeader("x-correlation-id", correlationId);
+  try {
+    const data = await shippingService.checkPinCodeServiceability(
+      req.validatedBody.pinCode
+    );
+    console.info("[shipping-pin-serviceability]", {
+      correlationId,
+      provider: data.providerId,
+      serviceable: data.serviceable,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.warn("[shipping-pin-serviceability]", {
+      correlationId,
+      code: error?.code || "SHIPPING_INTERNAL_ERROR",
+      httpStatus: error?.statusCode || 500,
+    });
+    return handleError(res, error);
+  }
+};
+
+const checkPinCodeTransitEstimate = async (req, res) => {
+  const correlationId =
+    typeof req.headers["x-correlation-id"] === "string"
+      ? req.headers["x-correlation-id"].slice(0, 128)
+      : crypto.randomUUID();
+  res.setHeader("x-correlation-id", correlationId);
+  try {
+    const data = await shippingService.checkPinCodeTransitEstimate(
+      req.validatedBody.pinCode,
+      req.validatedBody.selection,
+      req.user?.id
+    );
+    console.info("[shipping-pin-transit-estimate]", {
+      correlationId,
+      provider: data.providerId,
+      status: data.status,
+      estimateCount: data.estimates.length,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.warn("[shipping-pin-transit-estimate]", {
+      correlationId,
+      code: error?.code || "SHIPPING_INTERNAL_ERROR",
+      httpStatus: error?.statusCode || 500,
+    });
+    return handleError(res, error);
+  }
+};
+
 const createQuote = async (req, res) => {
   try {
     const data = await shippingService.createQuote(
@@ -107,6 +162,8 @@ const receiveTrackingWebhook = async (req, res) => {
 
 module.exports = {
   checkServiceability,
+  checkPinCodeServiceability,
+  checkPinCodeTransitEstimate,
   createQuote,
   receiveTrackingWebhook,
   handleError,
