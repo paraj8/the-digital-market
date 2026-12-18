@@ -21,7 +21,10 @@ const {
   fingerprintOrderItems,
   isPhysicalOrder,
 } = require("./serviceability_evidence");
-const { buildPackagePlan } = require("./package_planner");
+const {
+  buildPackagePlan,
+  resolveVariantShippingMeasurements,
+} = require("./package_planner");
 const {
   buildWarehouseAllocationPreview,
 } = require("./warehouse_allocation_preview");
@@ -266,10 +269,19 @@ const prepareShippingInput = (context, config) => {
       inventoryMode: item.product.inventoryMode,
       shippingRequired: item.product.shippingRequired !== false,
       isDigital: item.product.isDigital === true,
-      weight: item.product.weight,
-      length: item.product.length,
-      width: item.product.width,
-      height: item.product.height,
+      ...(() => {
+        const resolved = resolveVariantShippingMeasurements(
+          item.product,
+          item.variantId
+        );
+        return {
+          weight: resolved.weight,
+          length: resolved.length,
+          width: resolved.width,
+          height: resolved.height,
+          usedVariantMeasurements: resolved.usedVariantMeasurements,
+        };
+      })(),
       shippingChargeType:
         item.product.isDigital === true
           ? "free"
@@ -325,10 +337,19 @@ const prepareServiceabilityInput = (context) => {
       inventoryMode: item.product.inventoryMode,
       shippingRequired: item.product.shippingRequired !== false,
       isDigital: item.product.isDigital === true,
-      weight: item.product.weight,
-      length: item.product.length,
-      width: item.product.width,
-      height: item.product.height,
+      ...(() => {
+        const resolved = resolveVariantShippingMeasurements(
+          item.product,
+          item.variantId
+        );
+        return {
+          weight: resolved.weight,
+          length: resolved.length,
+          width: resolved.width,
+          height: resolved.height,
+          usedVariantMeasurements: resolved.usedVariantMeasurements,
+        };
+      })(),
       shippingChargeType:
         item.product.isDigital === true
           ? "free"

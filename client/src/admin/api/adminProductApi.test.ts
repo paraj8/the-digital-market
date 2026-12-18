@@ -23,4 +23,15 @@ describe("buildAdminProductFormData", () => {
     expect(data.has("isDigital")).toBe(false);
     expect(data.has("weight")).toBe(false);
   });
+
+  it("serializes tags as a JSON array of strings for the existing API contract", () => {
+    const data = buildAdminProductFormData({
+      tags: ["phone", "laptop", "courier bags"],
+    });
+    expect(JSON.parse(String(data.get("tags")))).toEqual([
+      "phone",
+      "laptop",
+      "courier bags",
+    ]);
+  });
 });

@@ -97,6 +97,30 @@ const orderItemSchema =
         default: "free",
       },
 
+      shippingWeight: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingLength: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingWidth: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingHeight: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
       stockDeductedQuantity: {
         type: Number,
         default: 0,

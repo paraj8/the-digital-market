@@ -53,26 +53,30 @@ function ProductFormModal({
         inset-0
         z-50
         flex
-        items-center
+        items-end
         justify-center
         bg-black/70
-        p-4
+        p-0
         backdrop-blur-sm
+        sm:items-center
+        sm:p-4
       "
     >
       <div
         className="
           flex
-          max-h-[90vh]
+          max-h-[100dvh]
           w-full
-          max-w-5xl
+          max-w-7xl
           flex-col
           overflow-hidden
-          rounded-2xl
+          rounded-none
           border
           border-white/10
           bg-slate-950
           shadow-2xl
+          sm:max-h-[92dvh]
+          sm:rounded-2xl
         "
       >
         {/* Header */}

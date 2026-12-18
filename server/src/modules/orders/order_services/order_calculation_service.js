@@ -3,6 +3,9 @@
 BUILD ORDER ITEMS
 ====================================
 */
+const {
+  resolveVariantShippingMeasurements,
+} = require("../../shipping/package_planner");
 
 const buildOrderItems = (
   checkoutItems
@@ -20,6 +23,11 @@ const buildOrderItems = (
             ? product.variants.id(item.variantId)
             : null);
         const priceSource = variant || product;
+        const shipping =
+          resolveVariantShippingMeasurements(
+            product,
+            variant?._id ?? null
+          );
 
         const price =
           priceSource.salePrice > 0
@@ -60,6 +68,15 @@ const buildOrderItems = (
               : product.shippingChargeType === "charge"
                 ? "charge"
                 : "free",
+
+          shippingWeight:
+            product.isDigital === true ? null : shipping.weight,
+          shippingLength:
+            product.isDigital === true ? null : shipping.length,
+          shippingWidth:
+            product.isDigital === true ? null : shipping.width,
+          shippingHeight:
+            product.isDigital === true ? null : shipping.height,
 
           image:
             product.images?.[0]?.url ||

@@ -26,6 +26,9 @@ const {
   createShippingService,
 } = require("../../shipping/shipping_service");
 const shippingService = createShippingService();
+const {
+  resolveVariantShippingMeasurements,
+} = require("../../shipping/package_planner");
 
 const {
   validateCheckoutInventory,
@@ -127,6 +130,11 @@ const getCheckoutItemSignatures = (items) =>
               )
           : null);
       const priceSource = variant || product;
+      const resolvedShipping =
+        resolveVariantShippingMeasurements(
+          product,
+          item.variantId || variant?._id || null
+        );
       return {
         productId: String(item.productId || product?._id || product),
         variantId: item.variantId
@@ -146,10 +154,11 @@ const getCheckoutItemSignatures = (items) =>
             : product?.shippingChargeType === "charge"
               ? "charge"
               : "free",
-        weight: product?.weight,
-        length: product?.length,
-        width: product?.width,
-        height: product?.height,
+        weight: resolvedShipping.weight,
+        length: resolvedShipping.length,
+        width: resolvedShipping.width,
+        height: resolvedShipping.height,
+        usedVariantMeasurements: resolvedShipping.usedVariantMeasurements,
       };
     })
     .sort((left, right) =>

@@ -13,6 +13,33 @@ body {
   font-family: Inter, sans-serif;
 }
 
+.product-input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 0.65rem 0.75rem;
+  color: white;
+  outline: none;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.product-input:focus {
+  border-color: #8b5cf6;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12);
+}
+
+.product-input::placeholder {
+  color: #64748b;
+}
+
+.product-input option {
+  background: #0f172a;
+  color: white;
+}
+
 .customer-theme-root,
 .customer-theme-portal {
   --customer-page: #0b0f19;

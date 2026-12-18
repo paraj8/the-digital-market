@@ -306,6 +306,53 @@ test("shipping request validation rejects client-supplied costs and allocations"
   );
 });
 
+test("package planning prioritizes variant shipping measurements and quantity", () => {
+  const variantId = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const variantProduct = {
+    ...product,
+    variants: [{
+      _id: variantId,
+      weight: 1.25,
+      length: 12,
+      width: 8,
+      height: 5,
+      isActive: true,
+    }],
+  };
+  const plan = buildPackagePlan(
+    [{
+      ...allocation(warehouseA, 2),
+      product: variantProduct,
+      variantId,
+    }],
+    config
+  );
+  assert.equal(plan.packages.length, 2);
+  assert.ok(plan.packages.every((packageItem) => packageItem.actualWeightKg === 1.45));
+  assert.deepEqual(
+    [plan.packages[0].lengthCm, plan.packages[0].widthCm, plan.packages[0].heightCm],
+    [15, 11, 8]
+  );
+});
+
+test("package planning falls back to product measurements for legacy variants", () => {
+  const variantId = "ffffffffffffffffffffffff";
+  const variantProduct = {
+    ...product,
+    variants: [{ _id: variantId, isActive: true }],
+  };
+  const plan = buildPackagePlan(
+    [{
+      ...allocation(warehouseA, 1),
+      product: variantProduct,
+      variantId,
+    }],
+    config
+  );
+  assert.equal(plan.packages[0].actualWeightKg, 2.2);
+  assert.equal(plan.packages[0].lengthCm, 43);
+});
+
 test("package planning validates measurements and calculates gross and volumetric weight", () => {
   const plan = buildPackagePlan([allocation(warehouseA, 1)], config);
   assert.equal(plan.packages.length, 1);

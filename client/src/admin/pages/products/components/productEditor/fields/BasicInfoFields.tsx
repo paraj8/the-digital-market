@@ -1,4 +1,5 @@
 import type { ChangeEvent } from "react";
+import { useState } from "react";
 import type { AdminProduct } from "../types";
 
 interface BasicInfoFieldsProps {
@@ -23,6 +24,10 @@ function BasicInfoFields({
   onChange,
   categories = [],
 }: BasicInfoFieldsProps) {
+  const [categorySearch, setCategorySearch] = useState("");
+  const filteredCategories = categories.filter((category) =>
+    category.name.toLowerCase().includes(categorySearch.trim().toLowerCase())
+  );
   return (
     <section className="space-y-4">
       <div>
@@ -66,6 +71,15 @@ function BasicInfoFields({
             Category
           </label>
 
+          <input
+            type="search"
+            value={categorySearch}
+            onChange={(event) => setCategorySearch(event.target.value)}
+            placeholder="Search categories"
+            className="product-input mb-2"
+            aria-label="Search categories"
+          />
+
           <div className="relative">
             <select
               name="category"
@@ -92,7 +106,7 @@ function BasicInfoFields({
                 Select category
               </option>
 
-              {categories.map((category) => (
+              {filteredCategories.map((category) => (
                 <option
                   key={category._id}
                   value={category._id}

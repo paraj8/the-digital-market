@@ -10,7 +10,7 @@ function ProductFormActions({
   mode,
 }: ProductFormActionsProps) {
   return (
-    <div className="flex items-center justify-end gap-3 border-t border-white/10 pt-5">
+    <div className="sticky bottom-0 -mx-4 flex items-center justify-end gap-3 border-t border-white/10 bg-slate-950/95 px-4 py-3 backdrop-blur sm:-mx-5 sm:px-5 sm:py-4">
       <button
         type="button"
         onClick={onClose}
