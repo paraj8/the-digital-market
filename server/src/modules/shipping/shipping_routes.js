@@ -70,6 +70,7 @@ router.post(
   productTransitEstimateValidationMiddleware,
   shippingController.checkPinCodeTransitEstimate
 );
+router.get("/checkout-status", shippingController.getCheckoutStatus);
 
 router.use(authMiddleware, shippingProviderLimiter);
 router.post(

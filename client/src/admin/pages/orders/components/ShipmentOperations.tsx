@@ -21,6 +21,7 @@ import {
   type AdminCourierCapabilities,
   type AdminShipmentReadinessPreview,
 } from "../../../api/adminOrderApi";
+import ReturnReadinessPanel from "./ReturnReadinessPanel";
 
 interface ShipmentOperationsProps {
   order: AdminOrder;
@@ -33,7 +34,7 @@ type ShipmentAction =
   | { type: "reconcile"; shipmentId: string }
   | { type: "tracking"; shipmentId: string }
   | { type: "retry-tracking-event"; shipmentId: string; eventId: string }
-  | { type: "label"; shipmentId: string }
+  | { type: "label"; shipmentId: string; pdfSize: "A4" | "4R" }
   | { type: "cancel"; shipmentId: string };
 
 const getErrorMessage = (error: unknown) => {
@@ -69,6 +70,16 @@ const buttonClass =
 
 const formatStatus = (value: string) =>
   value.replace(/_/g, " ");
+
+const RETURN_REVIEW_TRACKING_STATUSES = new Set([
+  "picked_up",
+  "in_transit",
+  "out_for_delivery",
+  "delivery_attempted",
+  "delivered",
+  "exception",
+  "lost",
+]);
 
 function ShipmentReadinessPreview({
   preview,
@@ -170,6 +181,110 @@ function ShipmentReadinessPreview({
   );
 }
 
+function PickupReadinessPanel({
+  preview,
+  isLoading,
+  error,
+}: {
+  preview?: AdminShipmentReadinessPreview;
+  isLoading: boolean;
+  error: boolean;
+}) {
+  const [pickupDate, setPickupDate] = useState("");
+  const [pickupTime, setPickupTime] = useState("");
+
+  return (
+    <section className="space-y-3 rounded-xl border border-white/10 bg-slate-900/60 p-4">
+      <div>
+        <h3 className="font-semibold text-white">Pickup readiness</h3>
+        <p className="mt-1 text-xs text-gray-500">
+          Counts are for this order only, grouped by warehouse. They are not a
+          warehouse-wide pickup total.
+        </p>
+      </div>
+      {isLoading && (
+        <p className="text-sm text-gray-400">
+          Loading warehouse pickup readiness...
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-red-300">
+          Pickup readiness could not be loaded.
+        </p>
+      )}
+      {preview && preview.pickupGroups.length === 0 && (
+        <p className="text-sm text-gray-400">
+          No Delhivery booked packages are available for pickup review.
+        </p>
+      )}
+      {preview?.pickupGroups.map((group) => (
+        <article
+          key={group.warehouseId}
+          className="rounded-lg border border-white/5 bg-slate-950/30 p-3"
+        >
+          <div className="flex flex-wrap justify-between gap-2">
+            <p className="text-sm text-gray-200">
+              {group.warehouseName} ({group.warehouseCode})
+            </p>
+            <p className="text-xs text-gray-400">
+              Pickup location:{" "}
+              {group.pickupLocationName || "Not configured"} ·{" "}
+              {formatStatus(group.pickupLocationStatus)}
+            </p>
+          </div>
+          <p className="mt-2 text-sm text-gray-300">
+            {group.candidatePackageCount} status-qualified candidate package(s) ·{" "}
+            {group.bookedPackageCount} booked package(s) in this order
+          </p>
+          {group.blockers.length > 0 && (
+            <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-amber-200">
+              {group.blockers.map((blocker) => (
+                <li key={blocker}>{blocker}</li>
+              ))}
+            </ul>
+          )}
+        </article>
+      ))}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-xs text-gray-300">
+          Proposed pickup date
+          <input
+            type="date"
+            value={pickupDate}
+            onChange={(event) => setPickupDate(event.target.value)}
+            className="mt-1 block w-full rounded-md border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
+          />
+        </label>
+        <label className="text-xs text-gray-300">
+          Proposed pickup time
+          <input
+            type="time"
+            step="1"
+            value={pickupTime}
+            onChange={(event) => setPickupTime(event.target.value)}
+            className="mt-1 block w-full rounded-md border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
+          />
+        </label>
+      </div>
+      <button type="button" disabled className={buttonClass}>
+        Schedule pickup
+      </button>
+      <p className="text-xs text-amber-200">
+        Unavailable: duplicate requests are restricted per warehouse/day until
+        the previous request is closed. Existing panel requests and account
+        auto-pickup must be checked, and this system has no persisted pickup
+        attempt/reconciliation record. No order status changes when a pickup is
+        requested.
+      </p>
+      <p className="text-xs text-gray-500">
+        The API documents YYYY-MM-DD and HH:mm:ss formats but does not publish
+        date-window, timezone, or cutoff restrictions. A warehouse-wide count
+        requires including eligible packages from other orders.
+      </p>
+    </section>
+  );
+}
+
 function ShipmentCard({
   orderId,
   shipment,
@@ -183,7 +298,12 @@ function ShipmentCard({
   currentCapabilities?: AdminCourierCapabilities;
   onAction: (action: ShipmentAction) => void;
 }) {
+  const [labelSize, setLabelSize] = useState<"A4" | "4R">("A4");
   const lastAttempt = shipment.attempts[shipment.attempts.length - 1];
+  const isDelivered = shipment.tracking.status === "delivered";
+  const returnReviewRequired =
+    Boolean(shipment.tracking.handedOverAt) ||
+    RETURN_REVIEW_TRACKING_STATUSES.has(shipment.tracking.status);
   const historyQuery = useQuery({
     queryKey: ["admin-shipment-tracking", orderId, shipment._id],
     queryFn: () => getShipmentTrackingHistory(orderId, shipment._id),
@@ -197,8 +317,9 @@ function ShipmentCard({
           </h4>
           <p className="mt-1 text-xs capitalize text-gray-400">
             Booking: {formatStatus(shipment.bookingState)}
-            {shipment.tracking.status !== "unknown" &&
-              ` · Tracking: ${formatStatus(shipment.tracking.status)}`}
+            {shipment.tracking.status !== "unknown"
+              ? ` · Tracking: ${formatStatus(shipment.tracking.status)}`
+              : " · Tracking: not yet available"}
           </p>
         </div>
         <div className="text-right text-xs text-gray-400">
@@ -206,6 +327,12 @@ function ShipmentCard({
           {shipment.providerShipmentReference && (
             <p>Provider ref: {shipment.providerShipmentReference}</p>
           )}
+          <p>
+            Last successful tracking refresh:{" "}
+            {shipment.tracking.lastFetchedAt
+              ? new Date(shipment.tracking.lastFetchedAt).toLocaleString()
+              : "Unavailable"}
+          </p>
         </div>
       </div>
 
@@ -263,7 +390,11 @@ function ShipmentCard({
               className="rounded-lg border border-white/5 p-3 text-xs text-gray-400"
             >
               <p className="text-gray-200">
-                Package {packageItem.packageNumber} · Qty {packageItem.quantity}
+                Package {packageItem.packageNumber} · Qty{" "}
+                {packageItem.contents?.reduce(
+                  (total, content) => total + content.quantity,
+                  0
+                ) ?? packageItem.quantity ?? "unavailable"}
               </p>
               <p className="mt-1">
                 {packageItem.lengthCm} × {packageItem.widthCm} ×{" "}
@@ -288,6 +419,7 @@ function ShipmentCard({
             <p key={`${attempt.operation}-${attempt.requestedAt}-${index}`}>
               {new Date(attempt.requestedAt).toLocaleString()} ·{" "}
               {attempt.operation} · {formatStatus(attempt.status)}
+              {attempt.result ? ` · ${formatStatus(attempt.result)}` : ""}
               {attempt.errorCode ? ` · ${attempt.errorCode}` : ""}
               {attempt.safeMessage ? ` — ${attempt.safeMessage}` : ""}
             </p>
@@ -322,6 +454,31 @@ function ShipmentCard({
           Review the event history; the order and payment were not changed automatically.
         </p>
       ) : null}
+      {shipment.providerId === "delhivery" && (
+        <div className="space-y-1 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+          <p className="text-xs font-medium text-amber-100">
+            Return / RTO review
+          </p>
+          <p className="text-xs text-gray-300">
+            {isDelivered
+              ? "Delivery is recorded; no return status is inferred."
+              : returnReviewRequired
+                ? "Courier handover or a terminal tracking status is recorded. Verify any return directly with Delhivery; this integration does not normalize or reconcile RTO statuses."
+                : "No verified return status is available."}
+          </p>
+          <p className="text-xs text-gray-500">
+            No return event automatically changes inventory or payment.
+          </p>
+        </div>
+      )}
+      {shipment.providerId === "delhivery" &&
+        shipment.bookingState === "booked" &&
+        !currentCapabilities?.trackingRefresh && (
+          <p className="text-xs text-amber-200">
+            Delhivery tracking refresh is unavailable until its response
+            contract is verified.
+          </p>
+        )}
 
       <div className="space-y-2">
         <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
@@ -408,7 +565,7 @@ function ShipmentCard({
         )}
       </div>
 
-      {shipment.label?.url && (
+      {shipment.providerId !== "delhivery" && shipment.label?.url && (
         <a
           href={shipment.label.url}
           target="_blank"
@@ -418,6 +575,43 @@ function ShipmentCard({
           Open shipping label
         </a>
       )}
+      {shipment.providerId === "delhivery" &&
+        shipment.bookingState === "booked" && (
+          <div className="flex flex-wrap items-end gap-3 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+            <label className="text-xs text-gray-300">
+              Label size
+              <select
+                className="mt-1 block rounded-md border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
+                value={labelSize}
+                onChange={(event) =>
+                  setLabelSize(event.target.value === "4R" ? "4R" : "A4")
+                }
+              >
+                <option value="A4">A4 (8 × 11)</option>
+                <option value="4R">4R (4 × 6)</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled
+              className={buttonClass}
+              onClick={() =>
+                onAction({
+                  type: "label",
+                  shipmentId: shipment._id,
+                  pdfSize: labelSize,
+                })
+              }
+            >
+              Generate / print label
+            </button>
+            <p className="basis-full text-xs text-amber-200">
+              Unavailable: Delhivery documents do not specify the response
+              schema or a verified document content-type/URL contract. Existing
+              Delhivery label links are hidden because they may be temporary.
+            </p>
+          </div>
+        )}
 
       <div className="flex flex-wrap gap-2">
         {shipment.bookingState === "booking_unknown" &&
@@ -471,7 +665,11 @@ function ShipmentCard({
                 disabled={busy}
                 className={buttonClass}
                 onClick={() =>
-                  onAction({ type: "label", shipmentId: shipment._id })
+                  onAction({
+                    type: "label",
+                    shipmentId: shipment._id,
+                    pdfSize: "A4",
+                  })
                 }
               >
                 Refresh label
@@ -479,7 +677,7 @@ function ShipmentCard({
             )}
             {shipment.providerCapabilities.cancellation &&
               currentCapabilities?.shipmentCancellation &&
-              shipment.tracking.status !== "delivered" && (
+              !returnReviewRequired && (
               <button
                 type="button"
                 disabled={busy}
@@ -493,6 +691,23 @@ function ShipmentCard({
             )}
           </>
         )}
+        {shipment.bookingState === "booked" &&
+          returnReviewRequired && (
+            <p className="text-xs text-amber-200">
+              {isDelivered
+                ? "Shipment cancellation is blocked because delivery is recorded."
+                : "Shipment cancellation is blocked after courier handover or a terminal tracking event. Review the return / RTO status instead."}
+            </p>
+          )}
+        {shipment.bookingState === "booked" &&
+          !returnReviewRequired &&
+          (!shipment.providerCapabilities.cancellation ||
+            !currentCapabilities?.shipmentCancellation) && (
+            <p className="text-xs text-amber-200">
+              Shipment cancellation is unavailable until the provider response
+              and reconciliation contracts are verified.
+            </p>
+          )}
         {shipment.bookingState === "cancellation_unknown" &&
           (shipment.providerCapabilities.cancellationReconciliation &&
           currentCapabilities?.cancellationReconciliation ? (
@@ -567,7 +782,11 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
         );
       }
       if (action.type === "label") {
-        return refreshShipmentLabel(order._id, action.shipmentId);
+        return refreshShipmentLabel(
+          order._id,
+          action.shipmentId,
+          action.pdfSize
+        );
       }
       return cancelShipment(order._id, action.shipmentId);
     },
@@ -629,6 +848,20 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
           error={readinessQuery.isError}
         />
       </div>
+
+      <PickupReadinessPanel
+        preview={readinessQuery.data}
+        isLoading={readinessQuery.isLoading}
+        error={readinessQuery.isError}
+      />
+
+      <ReturnReadinessPanel
+        orderId={order._id}
+        orderItems={order.items}
+        shipments={shipments}
+        isLoading={shipmentsQuery.isLoading}
+        error={shipmentsQuery.isError}
+      />
 
       <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
         <h3 className="font-semibold text-white">Courier capabilities</h3>

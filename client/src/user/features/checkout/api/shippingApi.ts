@@ -6,6 +6,7 @@ import type {
   PinCodeServiceabilityResponse,
   PinCodeTransitEstimateContext,
   PinCodeTransitEstimateResponse,
+  ShippingCheckoutStatusResponse,
   ShippingQuoteResponse,
   ShippingServiceabilityResponse,
 } from "../types/shipping";
@@ -14,6 +15,22 @@ const inFlightServiceabilityRequests = new Map<
   string,
   Promise<ShippingServiceabilityResponse>
 >();
+
+export const getShippingCheckoutStatus =
+  async (): Promise<ShippingCheckoutStatusResponse> => {
+    const response = await API.get<
+      ShippingApiResponse<ShippingCheckoutStatusResponse>
+    >("/shipping/checkout-status");
+    if (
+      response.data?.success !== true ||
+      typeof response.data.data?.enabled !== "boolean"
+    ) {
+      throw new Error(
+        "Shipping checkout configuration response is invalid."
+      );
+    }
+    return response.data.data;
+  };
 
 export const checkPinCodeServiceability = async (
   pinCode: string,

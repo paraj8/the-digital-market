@@ -86,6 +86,7 @@ test("multiple shipment timelines preserve partial fulfilment and suppress unpro
       bookingState: "booked",
       tracking: {
         status: "in_transit",
+        lastFetchedAt: new Date("2026-02-01T11:00:00.000Z"),
         events: [
           {
             status: "in_transit",
@@ -134,6 +135,10 @@ test("multiple shipment timelines preserve partial fulfilment and suppress unpro
   assert.equal(result.fulfilmentStatus, "partially_shipped");
   assert.equal(result.shipments.length, 2);
   assert.equal(result.shipments[0].events.length, 1);
+  assert.equal(
+    result.shipments[0].lastFetchedAt.toISOString(),
+    "2026-02-01T11:00:00.000Z"
+  );
   assert.equal(result.shipments[0].events[0].description, "legacy scan");
   assert.equal(result.shipments[1].bookingState, "booking_unknown");
 });

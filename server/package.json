@@ -9,6 +9,8 @@
     "delhivery:readonly-diagnostic": "node src/scripts/delhivery_readonly_diagnostic.js",
     "migrate:cart-variant-index": "node src/scripts/migrate_cart_variant_index.js",
     "db:provision-shipping": "node src/scripts/provision_shipping_collections.js",
+    "db:provision-refunds": "node src/scripts/provision_refund_collections.js",
+    "db:provision-returns": "node src/scripts/provision_return_collections.js",
     "test": "node --test"
   },
   "keywords": [],

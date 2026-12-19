@@ -40,6 +40,10 @@ test("admin action eligibility follows payment, inventory, and shipment safeguar
   assert.deepEqual(getOrderActionEligibility(pending), {
     confirmOrder: { available: true, reason: null },
     cancelOrder: { available: true, reason: null },
+    refundReview: {
+      eligible: false,
+      reason: "Refund review is not prepared for this payment method.",
+    },
   });
 
   const unpaid = getOrderActionEligibility({
@@ -68,6 +72,25 @@ test("admin action eligibility follows payment, inventory, and shipment safeguar
   });
   assert.equal(cancelled.cancelOrder.available, false);
   assert.match(cancelled.cancelOrder.reason, /cannot be reopened/);
+});
+
+test("refund review requires a captured Razorpay payment reference and verified provider balance", () => {
+  const capturedOrder = {
+    paymentMethod: "Razorpay",
+    paymentStatus: "paid",
+    paymentCaptureStatus: "captured",
+    razorpayPaymentId: "pay_test_reference",
+  };
+  const candidate = getOrderActionEligibility(capturedOrder).refundReview;
+  assert.equal(candidate.eligible, true);
+  assert.match(candidate.reason, /Verify the provider refund balance/);
+
+  const missingReference = getOrderActionEligibility({
+    ...capturedOrder,
+    razorpayPaymentId: null,
+  }).refundReview;
+  assert.equal(missingReference.eligible, false);
+  assert.match(missingReference.reason, /reference is missing/);
 });
 
 test("admin action eligibility remains separate from status filters across the lifecycle", () => {

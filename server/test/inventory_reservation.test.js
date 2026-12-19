@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const mongoose = require("mongoose");
 
 const Inventory = require("../src/modules/inventory/inventory_model");
@@ -36,7 +37,19 @@ const {
 const {
   loadCheckoutContext,
   prepareShippingInput,
+  createShippingService,
 } = require("../src/modules/shipping/shipping_service");
+const {
+  buildVerificationFingerprint,
+} = require("../src/modules/shipping/measurement_verification");
+const {
+  getRazorpayPaymentExpectation,
+  providerPaymentMatchesOrder,
+} = require("../src/modules/razorpay/razorpay_amount");
+const {
+  createRazorpayOrder,
+  verifyRazorpayPayment,
+} = require("../src/modules/razorpay/razorpay_service");
 
 const objectId = () => new mongoose.Types.ObjectId();
 
@@ -187,7 +200,7 @@ test(
         addressLine1: "1 Test Street",
         city: "Test City",
         state: "Test State",
-        postalCode: "10000",
+        postalCode: "361001",
         country: "Test Country",
         isActive: true,
       });
@@ -525,6 +538,7 @@ test(
         SHIPPING_PACKAGING_WEIGHT_OVERHEAD_KG: "0",
         SHIPPING_DIMENSION_OVERHEAD_CM: "0",
         SHIPPING_MAX_PACKAGES_PER_SHIPMENT: "10",
+        RAZORPAY_KEY_SECRET: "isolated-test-key-secret",
       };
       const previousShippingEnvironment = Object.fromEntries(
         Object.keys(shippingEnvironment).map((key) => [
@@ -580,7 +594,8 @@ test(
           inputFingerprint,
           expiresAt: new Date(Date.now() + 5 * 60 * 1000),
         });
-        const previousOrderCount = await Order.countDocuments();
+        const orderCountBeforeForcedReservationFailure =
+          await Order.countDocuments();
         reservationService.createOrderReservation = async () => {
           throw new Error("forced reservation failure");
         };
@@ -593,7 +608,10 @@ test(
           }),
           /forced reservation failure/
         );
-        assert.equal(await Order.countDocuments(), previousOrderCount);
+        assert.equal(
+          await Order.countDocuments(),
+          orderCountBeforeForcedReservationFailure
+        );
         const rolledBackQuote = await ShippingQuote.findById(quote._id);
         assert.equal(rolledBackQuote.status, "quoted");
         assert.equal(rolledBackQuote.boundOrder, null);
@@ -601,6 +619,349 @@ test(
           (await Inventory.findOne({ product: checkoutProduct._id }))
             .reservedQuantity,
           0
+        );
+
+        await Cart.deleteMany({ user: userId });
+        const chargeableProduct = await makeProduct();
+        chargeableProduct.shippingRequired = true;
+        chargeableProduct.shippingChargeType = "charge";
+        chargeableProduct.weight = 0.5;
+        chargeableProduct.weightUnit = "kg";
+        chargeableProduct.length = 20;
+        chargeableProduct.width = 10;
+        chargeableProduct.height = 5;
+        chargeableProduct.shippingMeasurementVerification = {
+          status: "verified",
+          source: "product",
+          fingerprint: buildVerificationFingerprint({
+            productId: chargeableProduct._id,
+            source: "product",
+            measurements: {
+              weight: chargeableProduct.weight,
+              length: chargeableProduct.length,
+              width: chargeableProduct.width,
+              height: chargeableProduct.height,
+            },
+            weightUnit: chargeableProduct.weightUnit,
+          }),
+        };
+        await chargeableProduct.save();
+        await assignStock(chargeableProduct, 2);
+        const physicalAddress = await Address.create({
+          user: userId,
+          fullName: "Shipping Checkout Customer",
+          phone: "555-0102",
+          addressLine1: "3 Test Road",
+          city: "Test City",
+          state: "Test State",
+          country: "India",
+          postalCode: "700012",
+        });
+        await Cart.create({
+          user: userId,
+          product: chargeableProduct._id,
+          quantity: 1,
+        });
+        const physicalRequest = {
+          addressId: String(physicalAddress._id),
+          mode: "cart",
+        };
+        let nowMs = Date.now();
+        let rateCalls = 0;
+        const mockDelhiveryProvider = {
+          id: "delhivery",
+          getCapabilities: () => ({
+            serviceability: true,
+            rateCalculation: true,
+            expectedTat: true,
+            expectedTatModes: ["S"],
+          }),
+          async serviceability({ destination }) {
+            return {
+              serviceable: true,
+              pinCode: destination.postalCode,
+              prepaidSupported: true,
+              pickupSupported: true,
+              outOfDeliveryArea: false,
+              data: { active: true },
+            };
+          },
+          async rateEstimate() {
+            rateCalls += 1;
+            return {
+              estimatedCost: 125.25,
+              currency: "INR",
+              estimatedDeliveryDays: 3,
+              historicalPerformance: null,
+            };
+          },
+          async expectedTat() {
+            return { tatDays: 3 };
+          },
+          async createShipment() {},
+          async reconcileShipment() {},
+          async cancelShipment() {},
+          async retrieveLabel() {},
+          async trackShipment() {},
+        };
+        const checkoutShippingService = createShippingService({
+          providers: [mockDelhiveryProvider],
+          configLoader: getShippingConfig,
+          checkoutEnabled: () => true,
+          now: () => new Date(nowMs),
+        });
+        const unavailableRateService = createShippingService({
+          providers: [
+            {
+              ...mockDelhiveryProvider,
+              async rateEstimate() {
+                throw new Error("mock rate service unavailable");
+              },
+            },
+          ],
+          configLoader: getShippingConfig,
+          checkoutEnabled: () => true,
+          now: () => new Date(nowMs),
+        });
+        const evidence =
+          await checkoutShippingService.checkServiceability(
+            userId,
+            physicalRequest
+          );
+        assert.equal(evidence.serviceable, true);
+        await assert.rejects(
+          unavailableRateService.createQuote(
+            userId,
+            physicalRequest
+          ),
+          { code: "SHIPPING_PROVIDER_UNAVAILABLE" }
+        );
+
+        const expiredQuote = await checkoutShippingService.createQuote(
+          userId,
+          physicalRequest
+        );
+        const orderCountBeforeExpiry = await Order.countDocuments();
+        nowMs = new Date(expiredQuote.expiresAt).getTime() + 1;
+        await assert.rejects(
+          orderCreationService.createPendingOrder(
+            userId,
+            {
+              addressId: String(physicalAddress._id),
+              paymentMethod: "Razorpay",
+              mode: "cart",
+              shippingQuoteId: expiredQuote._id,
+              serviceabilityEvidenceId:
+                evidence.serviceabilityEvidenceId,
+            },
+            { shippingService: checkoutShippingService }
+          ),
+          { code: "SHIPPING_QUOTE_EXPIRED" }
+        );
+        assert.equal(await Order.countDocuments(), orderCountBeforeExpiry);
+
+        const refreshedEvidence =
+          await checkoutShippingService.checkServiceability(
+            userId,
+            physicalRequest
+          );
+        const validQuote = await checkoutShippingService.createQuote(
+          userId,
+          physicalRequest
+        );
+        assert.equal(validQuote.customerShippingCharge, 125.25);
+        assert.equal(rateCalls, 2);
+        const orderCountBeforeTamperedCheckout =
+          await Order.countDocuments();
+        await assert.rejects(
+          orderCreationService.createPendingOrder(
+            userId,
+            {
+              addressId: String(physicalAddress._id),
+              paymentMethod: "Razorpay",
+              mode: "cart",
+              shippingQuoteId: validQuote._id,
+              serviceabilityEvidenceId:
+                refreshedEvidence.serviceabilityEvidenceId,
+              shippingCharge: 0,
+              totalAmount: 10,
+            },
+            { shippingService: checkoutShippingService }
+          ),
+          { code: "CLIENT_TOTALS_NOT_ALLOWED" }
+        );
+        assert.equal(
+          await Order.countDocuments(),
+          orderCountBeforeTamperedCheckout
+        );
+
+        const order = await orderCreationService.createPendingOrder(
+          userId,
+          {
+            addressId: String(physicalAddress._id),
+            paymentMethod: "Razorpay",
+            mode: "cart",
+            shippingQuoteId: validQuote._id,
+            serviceabilityEvidenceId:
+              refreshedEvidence.serviceabilityEvidenceId,
+          },
+          { shippingService: checkoutShippingService }
+        );
+        assert.equal(order.shippingCharge, 125.25);
+        assert.equal(order.totalAmount, 135.25);
+        assert.equal(
+          order.shippingQuoteSnapshot.customerShippingCharge,
+          125.25
+        );
+
+        const paymentExpectation =
+          getRazorpayPaymentExpectation(order);
+        assert.equal(paymentExpectation.amountPaise, 13525);
+        assert.equal(
+          providerPaymentMatchesOrder(order, {
+            amount: paymentExpectation.amountPaise,
+            currency: paymentExpectation.currency,
+          }),
+          true
+        );
+        assert.equal(
+          providerPaymentMatchesOrder(order, {
+            amount: paymentExpectation.amountPaise - 1,
+            currency: paymentExpectation.currency,
+          }),
+          false
+        );
+
+        let razorpayOrderRequest;
+        const razorpayOrder = await createRazorpayOrder(
+          { orderId: order._id, userId },
+          {
+            paymentClientFactory: () => ({
+              orders: {
+                async create(request) {
+                  razorpayOrderRequest = request;
+                  return {
+                    id: "mock-razorpay-order",
+                    amount: request.amount,
+                    currency: request.currency,
+                  };
+                },
+              },
+            }),
+          }
+        );
+        assert.equal(
+          razorpayOrderRequest.amount,
+          paymentExpectation.amountPaise
+        );
+        assert.equal(razorpayOrderRequest.currency, "INR");
+        assert.equal(razorpayOrder.amount, 13525);
+        assert.equal(razorpayOrder.currency, "INR");
+        const paymentReadyOrder = await Order.findById(order._id);
+        assert.equal(
+          paymentReadyOrder.paymentAmountPaise,
+          paymentExpectation.amountPaise
+        );
+        assert.equal(paymentReadyOrder.paymentCurrency, "INR");
+        assert.equal(
+          providerPaymentMatchesOrder(paymentReadyOrder, {
+            amount: paymentExpectation.amountPaise,
+            currency: "INR",
+            orderId: "mock-razorpay-order",
+          }),
+          true
+        );
+        assert.equal(
+          providerPaymentMatchesOrder(paymentReadyOrder, {
+            amount: paymentExpectation.amountPaise - 1,
+            currency: "INR",
+            orderId: "mock-razorpay-order",
+          }),
+          false
+        );
+        const mockPayment = {
+          id: "mock-razorpay-payment",
+          order_id: razorpayOrder.razorpayOrderId,
+          status: "captured",
+          amount: paymentExpectation.amountPaise,
+          currency: "INR",
+        };
+        const razorpaySignature = crypto
+          .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+          .update(
+            `${razorpayOrder.razorpayOrderId}|${mockPayment.id}`
+          )
+          .digest("hex");
+        const paymentClientFactory = () => ({
+          orders: {
+            async fetch(id) {
+              return {
+                id,
+                amount: paymentExpectation.amountPaise,
+                currency: "INR",
+              };
+            },
+          },
+          payments: {
+            async fetch() {
+              return mockPayment;
+            },
+          },
+        });
+        const paymentConfirmation = {
+          orderId: order._id,
+          userId,
+          razorpayOrderId: razorpayOrder.razorpayOrderId,
+          razorpayPaymentId: mockPayment.id,
+          razorpaySignature,
+        };
+        const capturedOrder = await verifyRazorpayPayment(
+          paymentConfirmation,
+          { paymentClientFactory }
+        );
+        assert.equal(capturedOrder.paymentStatus, "paid");
+        assert.equal(capturedOrder.inventoryStatus, "deducted");
+        assert.equal(capturedOrder.fulfilmentStatus, "ready");
+        assert.equal(
+          (await Inventory.findOne({
+            product: chargeableProduct._id,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+        assert.equal(
+          (await Inventory.findOne({
+            product: chargeableProduct._id,
+            warehouse: warehouse._id,
+          })).reservedQuantity,
+          0
+        );
+        assert.equal(
+          await InventoryAdjustment.countDocuments({
+            order: order._id,
+            reason: "Consumed payment-time inventory reservation",
+          }),
+          1
+        );
+
+        const duplicatePayment = await verifyRazorpayPayment(
+          paymentConfirmation,
+          { paymentClientFactory }
+        );
+        assert.equal(duplicatePayment.paymentStatus, "paid");
+        assert.equal(
+          (await Inventory.findOne({
+            product: chargeableProduct._id,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+        assert.equal(
+          await InventoryAdjustment.countDocuments({
+            order: order._id,
+            reason: "Consumed payment-time inventory reservation",
+          }),
+          1
         );
       } finally {
         reservationService.createOrderReservation =

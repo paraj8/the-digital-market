@@ -2,20 +2,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   PinCodeServiceabilityResponse,
+  ShippingCheckoutStatusResponse,
   ShippingServiceabilityResponse,
 } from "../types/shipping";
 import {
   checkPinCodeServiceability,
   checkPinCodeTransitEstimate,
   checkShippingServiceability,
+  getShippingCheckoutStatus,
 } from "./shippingApi";
 
-const { post } = vi.hoisted(() => ({
+const { get, post } = vi.hoisted(() => ({
+  get: vi.fn(),
   post: vi.fn(),
 }));
 
 vi.mock("../../../../api/axios", () => ({
-  default: { post },
+  default: { get, post },
 }));
 
 const request = {
@@ -72,6 +75,32 @@ describe("checkPinCodeServiceability", () => {
     expect(post).toHaveBeenCalledWith(
       "/shipping/pincode-serviceability",
       { pinCode: "700012" }
+    );
+  });
+});
+
+describe("getShippingCheckoutStatus", () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it("reads the runtime flag from the public backend endpoint", async () => {
+    const status: ShippingCheckoutStatusResponse = { enabled: true };
+    get.mockResolvedValue({
+      data: { success: true, data: status },
+    });
+
+    await expect(getShippingCheckoutStatus()).resolves.toEqual(status);
+    expect(get).toHaveBeenCalledWith("/shipping/checkout-status");
+  });
+
+  it("rejects malformed configuration instead of enabling checkout", async () => {
+    get.mockResolvedValue({
+      data: { success: true, data: { enabled: "true" } },
+    });
+
+    await expect(getShippingCheckoutStatus()).rejects.toThrow(
+      "Shipping checkout configuration response is invalid."
     );
   });
 });

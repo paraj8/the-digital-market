@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const axios = require("axios");
 const Razorpay = require("razorpay");
 
 const Order = require("../orders/order_model");
@@ -12,10 +13,14 @@ const {
   getRazorpayPaymentExpectation,
   providerPaymentMatchesOrder,
 } = require("./razorpay_amount");
+const {
+  createRefundExecutionDisabledError,
+  isRazorpayRefundEnabled,
+} = require("./refund_feature_flag");
 
 const shippingService = createShippingService();
 
-const getRazorpay = () => {
+const createRazorpayPaymentClient = () => {
   if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
     throw new Error("Razorpay credentials are not configured");
   }
@@ -25,12 +30,46 @@ const getRazorpay = () => {
     key_secret: process.env.RAZORPAY_KEY_SECRET,
   });
 };
+const getRazorpay = createRazorpayPaymentClient;
+
+const createRazorpayRefundApiClient = () => {
+  if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+    const error = new Error("Razorpay credentials are not configured");
+    error.statusCode = 503;
+    error.code = "RAZORPAY_NOT_CONFIGURED";
+    throw error;
+  }
+  const client = axios.create({
+    baseURL: "https://api.razorpay.com/v1",
+    auth: {
+      username: process.env.RAZORPAY_KEY_ID,
+      password: process.env.RAZORPAY_KEY_SECRET,
+    },
+    timeout: 15000,
+  });
+  return {
+    get: (...args) => client.get(...args),
+    post: (path, ...args) => {
+      const normalizedPath =
+        typeof path === "string" ? path.split("?")[0] : "";
+      if (!/^\/payments\/[^/]+\/refund\/?$/.test(normalizedPath)) {
+        throw new Error(
+          "The refund API client only permits refund creation requests."
+        );
+      }
+      if (!isRazorpayRefundEnabled()) {
+        throw createRefundExecutionDisabledError();
+      }
+      return client.post(path, ...args);
+    },
+  };
+};
 
 const createRazorpayOrder = async ({
   orderId,
   userId,
-}) => {
-  const razorpay = getRazorpay();
+}, { paymentClientFactory = getRazorpay } = {}) => {
+  const razorpay = paymentClientFactory();
   const candidateOrder = await Order.findOne({
     _id: orderId,
     user: userId,
@@ -189,13 +228,16 @@ const verifyPaymentSignature = ({
   }
 };
 
-const verifyRazorpayPayment = async ({
-  orderId,
-  userId,
-  razorpayOrderId,
-  razorpayPaymentId,
-  razorpaySignature,
-}) => {
+const verifyRazorpayPayment = async (
+  {
+    orderId,
+    userId,
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+  },
+  { paymentClientFactory = getRazorpay } = {}
+) => {
   const order = await Order.findOne({
     _id: orderId,
     user: userId,
@@ -213,7 +255,7 @@ const verifyRazorpayPayment = async ({
     razorpaySignature,
   });
 
-  const razorpay = getRazorpay();
+  const razorpay = paymentClientFactory();
   const [razorpayOrder, payment] = await Promise.all([
     razorpay.orders.fetch(razorpayOrderId),
     razorpay.payments.fetch(razorpayPaymentId),
@@ -291,7 +333,9 @@ const verifyWebhookSignature = (rawBody, signature) => {
 };
 
 module.exports = {
+  createRazorpayPaymentClient,
   createRazorpayOrder,
+  createRazorpayRefundApiClient,
   verifyRazorpayPayment,
   verifyWebhookSignature,
 };

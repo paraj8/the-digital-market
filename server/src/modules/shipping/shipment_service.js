@@ -11,12 +11,21 @@ const { selectCourier } = require("./courier_selection_service");
 const { ShippingError } = require("./shipping_errors");
 const { assertProviderContract } = require("./shipping_provider_contract");
 const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
-const { summarizeShipmentProgress } = require("./shipment_progress");
+const {
+  EXCEPTION_STATES,
+  hasBeenHandedOver,
+  summarizeShipmentProgress,
+} = require("./shipment_progress");
 const { createTrackingEventService } = require("./tracking_event_service");
 const {
   makeProviderShipmentReference,
   prepareShipmentPayload,
 } = require("./shipment_payload");
+const {
+  groupPickupReadiness,
+  isValidAwb,
+  validateDelhiveryLabelDocument,
+} = require("./providers/delhivery/delhivery_operations_preparation");
 
 const ID_FIELDS = [
   "fullName",
@@ -297,6 +306,7 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
       return {
         shipmentReference,
         warehouse: {
+          warehouseId: group.warehouseId,
           name: group.warehouse?.warehouseName || "",
           code: group.warehouse?.warehouseCode || "",
           status: prepared.warehouseReady ? "ready" : "blocked",
@@ -315,6 +325,28 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
         blockers: [...new Set(prepared.blockers)],
       };
     })
+  );
+
+  const pickupWarehouseIds = [
+    ...new Set(
+      shipments
+        .filter((shipment) => shipment.providerId === "delhivery")
+        .map((shipment) => idString(shipment.warehouse?.warehouseId))
+        .filter(Boolean)
+    ),
+  ];
+  const pickupWarehouses = await Promise.all(
+    pickupWarehouseIds.map((warehouseId) =>
+      repository.getWarehouse ? repository.getWarehouse(warehouseId) : null
+    )
+  );
+  const pickupGroups = groupPickupReadiness(
+    shipments.map((shipment) => ({
+      ...shipment.toObject?.(),
+      ...shipment,
+      orderStatus: order.orderStatus,
+    })),
+    pickupWarehouses.filter(Boolean)
   );
 
   const packageCount =
@@ -381,6 +413,7 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
             ? "single_piece"
             : "unknown",
     groups: preparedGroups,
+    pickupGroups,
     existingShipmentCount: shipments.length,
     bookingEnabled: false,
     bookingBlockers: [
@@ -1682,6 +1715,17 @@ const createShipmentService = ({
           "SHIPMENT_NOT_AMBIGUOUS"
         );
       }
+      if (
+        reconciliationTarget === "cancellation" &&
+        (hasBeenHandedOver(context.shipment) ||
+          EXCEPTION_STATES.has(context.shipment.tracking?.status))
+      ) {
+        throw createShipmentError(
+          "Courier handover or a terminal tracking event is recorded. Reconcile the return status manually.",
+          409,
+          "SHIPMENT_RTO_REQUIRES_REVIEW"
+        );
+      }
       const reconciliationCapabilities = capabilitiesFor(context.provider);
       if (
         reconciliationTarget === "booking"
@@ -1737,6 +1781,18 @@ const createShipmentService = ({
             attempt.finishedAt = now();
             attempt.reconciliationTarget = reconciliationTarget;
             if (reconciliationTarget === "cancellation") {
+              if (
+                hasBeenHandedOver(current) ||
+                EXCEPTION_STATES.has(current.tracking?.status)
+              ) {
+                current.bookingState = "cancellation_unknown";
+                attempt.status = "unknown";
+                attempt.result = "cancellation_conflict";
+                attempt.errorCode = "SHIPMENT_RTO_REQUIRES_REVIEW";
+                attempt.safeMessage =
+                  "Tracking progressed while cancellation was uncertain. Verify the carrier return status manually.";
+                return;
+              }
               if (result.status === "cancelled") {
                 current.bookingState = "cancelled";
                 attempt.status = "succeeded";
@@ -1992,13 +2048,30 @@ const createShipmentService = ({
       }
     },
 
-    async retrieveLabel(orderId, shipmentId) {
+    async retrieveLabel(orderId, shipmentId, { pdfSize = "A4" } = {}) {
       const context = await findOrderAndShipment(orderId, shipmentId);
       if (context.shipment.bookingState !== "booked") {
         throw createShipmentError(
           "A label is available only for a booked shipment.",
           409,
           "SHIPMENT_NOT_BOOKED"
+        );
+      }
+      if (!isValidAwb(context.shipment.awb)) {
+        throw createShipmentError(
+          "A confirmed shipment AWB is required to retrieve a label.",
+          409,
+          "SHIPMENT_AWB_MISSING"
+        );
+      }
+      if (
+        context.provider.id === "delhivery" &&
+        !["A4", "4R"].includes(pdfSize)
+      ) {
+        throw createShipmentError(
+          "Delhivery label size must be A4 or 4R.",
+          422,
+          "DELHIVERY_LABEL_SIZE_INVALID"
         );
       }
       if (!capabilitiesFor(context.provider).labelRetrieval) {
@@ -2014,10 +2087,15 @@ const createShipmentService = ({
           providerShipmentReference:
             context.shipment.providerShipmentReference,
           awb: context.shipment.awb,
+          ...(context.provider.id === "delhivery" ? { pdfSize } : {}),
         });
+        const validatedLabel =
+          context.provider.id === "delhivery"
+            ? validateDelhiveryLabelDocument(label)
+            : label;
         let parsedUrl;
         try {
-          parsedUrl = new URL(label.url);
+          parsedUrl = new URL(validatedLabel.url);
         } catch {
           throw new ShippingError(
             "The courier label response could not be normalized.",
@@ -2039,7 +2117,7 @@ const createShipmentService = ({
           (current, _context, attempt) => {
             current.label = {
               url: parsedUrl.toString(),
-              contentType: label.contentType || null,
+              contentType: validatedLabel.contentType || null,
               retrievedAt: now(),
             };
             attempt.status = "succeeded";
@@ -2076,6 +2154,16 @@ const createShipmentService = ({
           "SHIPMENT_NOT_BOOKED"
         );
       }
+      if (
+        hasBeenHandedOver(context.shipment) ||
+        EXCEPTION_STATES.has(context.shipment.tracking?.status)
+      ) {
+        throw createShipmentError(
+          "Courier handover or a terminal tracking event is recorded. Do not treat cancellation as an order cancellation; review the carrier return-to-origin status manually.",
+          409,
+          "SHIPMENT_RTO_REQUIRES_REVIEW"
+        );
+      }
       if (!capabilitiesFor(context.provider).cancellation) {
         throw new ShippingError(
           `${context.provider.id} does not support verified cancellation.`,
@@ -2100,6 +2188,35 @@ const createShipmentService = ({
           awb: shipment.awb,
           idempotencyKey: shipment.idempotencyKey,
         });
+        if (result?.cancelled === false) {
+          await persistShipmentAndOrder(
+            orderId,
+            shipmentId,
+            (current) => {
+              const attempt = findStartedAttempt(current, "cancel");
+              if (!attempt) {
+                throw createShipmentError(
+                  "The cancellation attempt is no longer active.",
+                  409,
+                  "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+                );
+              }
+              attempt.finishedAt = now();
+              attempt.status = "failed";
+              attempt.result = "cancellation_rejected";
+              attempt.errorCode = "SHIPMENT_CANCELLATION_REJECTED";
+              attempt.safeMessage =
+                "The courier explicitly rejected shipment cancellation.";
+              attempt.retryable = false;
+              current.bookingState = "booked";
+            }
+          );
+          throw createShipmentError(
+            "The courier explicitly rejected shipment cancellation.",
+            409,
+            "SHIPMENT_CANCELLATION_REJECTED"
+          );
+        }
         if (!result || result.cancelled !== true) {
           throw new ShippingError(
             "The courier did not confirm shipment cancellation.",
@@ -2136,6 +2253,18 @@ const createShipmentService = ({
                 "The courier confirmed cancellation, but tracking confirms delivery. Shipment state requires manual reconciliation.";
               return;
             }
+            if (
+              hasBeenHandedOver(current) ||
+              EXCEPTION_STATES.has(current.tracking?.status)
+            ) {
+              current.bookingState = "cancellation_unknown";
+              attempt.status = "unknown";
+              attempt.result = "cancellation_conflict";
+              attempt.errorCode = "SHIPMENT_RTO_REQUIRES_REVIEW";
+              attempt.safeMessage =
+                "Tracking progressed while cancellation was in flight. Verify the carrier return status manually.";
+              return;
+            }
             current.bookingState = "cancelled";
             attempt.status = "succeeded";
             attempt.result = "cancellation_confirmed";
@@ -2147,6 +2276,9 @@ const createShipmentService = ({
           }
         );
       } catch (error) {
+        if (error?.code === "SHIPMENT_CANCELLATION_REJECTED") {
+          throw error;
+        }
         const failure = safeProviderFailure(error);
         return persistShipmentAndOrder(
           orderId,

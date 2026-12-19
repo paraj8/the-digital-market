@@ -114,6 +114,49 @@ const assertNoClientTotals = (checkoutData) => {
   }
 };
 
+const buildOrderShippingQuoteSnapshot = (quote, pricing) => ({
+  quoteId: quote._id,
+  inputFingerprint: quote.inputFingerprint,
+  packagePlanFingerprint: quote.packagePlan?.fingerprint ?? null,
+  providerId: pricing.providerId,
+  shippingMethod: pricing.shippingMethod,
+  quotedCourierCost: pricing.quotedCourierCost,
+  customerShippingCharge: pricing.customerShippingCharge,
+  pricingPolicy: pricing.pricingPolicy,
+  packages: (quote.packagePlan?.packages ?? []).map((packageItem) => ({
+    packageNumber: packageItem.packageNumber,
+    productId: packageItem.productId ?? null,
+    variantId: packageItem.variantId ?? null,
+    warehouseId: packageItem.warehouseId,
+    shippingChargeType: packageItem.shippingChargeType || "free",
+    quantity: packageItem.quantity ?? 1,
+    actualWeightKg: packageItem.actualWeightKg,
+    volumetricWeightKg: packageItem.volumetricWeightKg,
+    chargeableWeightKg: packageItem.chargeableWeightKg,
+    lengthCm: packageItem.lengthCm,
+    widthCm: packageItem.widthCm,
+    heightCm: packageItem.heightCm,
+    volumeCm3: packageItem.volumeCm3,
+  })),
+  allocations: (quote.allocations ?? []).map((allocation) => ({
+    orderItemIndex: allocation.orderItemIndex,
+    productId: allocation.productId,
+    variantId: allocation.variantId ?? null,
+    quantity: allocation.quantity,
+    shippingChargeType: allocation.shippingChargeType || "free",
+    warehouse: {
+      warehouseId: allocation.warehouse.warehouseId,
+      warehouseName: allocation.warehouse.warehouseName,
+      warehouseCode: allocation.warehouse.warehouseCode,
+      city: allocation.warehouse.city,
+      state: allocation.warehouse.state,
+      postalCode: allocation.warehouse.postalCode,
+      country: allocation.warehouse.country,
+      quantity: allocation.warehouse.quantity,
+    },
+  })),
+});
+
 const getCheckoutItemSignatures = (items) =>
   items
     .map((item) => {
@@ -209,7 +252,8 @@ CREATE PENDING ORDER
 const createPendingOrder =
   async (
     userId,
-    checkoutData = {}
+    checkoutData = {},
+    { shippingService: checkoutShippingService = shippingService } = {}
   ) => {
     const {
       addressId,
@@ -396,11 +440,14 @@ const createPendingOrder =
       checkoutItems,
       serviceabilityEvidenceId
     );
-    if (hasChargeablePhysicalCheckout(checkoutItems)) {
+    if (
+      hasChargeablePhysicalCheckout(checkoutItems) &&
+      !shippingCheckoutEnabled
+    ) {
       throw createCheckoutError(
-        "A verified account-specific shipping rate is not configured. Chargeable shipping checkout is unavailable.",
+        "Shipping checkout is disabled for products with chargeable shipping.",
         503,
-        "SHIPPING_CUSTOMER_RATE_NOT_CONFIGURED"
+        "SHIPPING_CHECKOUT_DISABLED"
       );
     }
 
@@ -448,40 +495,7 @@ const createPendingOrder =
       Math.max(0, subtotal - discount)
     );
 
-    /*
-    ====================================
-    SHIPPING
-    ====================================
-    */
-
-    /*
-    Courier cost is absorbed by the business;
-    customer shipping remains zero.
-    */
-
-    const shippingCharge = 0;
-
-    /*
-    ====================================
-    TOTAL
-    ====================================
-    */
-
-    const {
-      tax,
-      totalAmount,
-    } =
-      calculateOrderTotal({
-        subtotal,
-        discount: discount + cappedAdditionalDiscount,
-        shippingCharge,
-      });
-
     const hasPhysicalItems = isPhysicalCheckout(checkoutItems);
-    const shippingMethod =
-      hasPhysicalItems
-        ? "free"
-        : "none";
 
     /*
     ====================================
@@ -491,7 +505,7 @@ const createPendingOrder =
 
     return runMongoTransaction(async (session) => {
       const quoteValidation = shippingCheckoutEnabled
-        ? await shippingService.validateQuoteForOrder(
+        ? await checkoutShippingService.validateQuoteForOrder(
             userId,
             shippingQuoteId,
             {
@@ -514,8 +528,49 @@ const createPendingOrder =
           quoteValidation.context.items
         );
       }
+      const shippingPricing = quoteValidation
+        ? quoteValidation.shippingPricing
+        : {
+            shippingMethod: hasPhysicalItems ? "free" : "none",
+            customerShippingCharge: 0,
+            quotedCourierCost: { amount: null, currency: null },
+            providerId: null,
+            inputFingerprint: null,
+            packagePlanFingerprint: null,
+            pricingPolicy: {
+              policy: hasPhysicalItems
+                ? "configured_free"
+                : "not_required",
+              version: 1,
+              markupPaise: 0,
+              carrierTaxTreatment: "unknown",
+            },
+          };
+      if (
+        shippingCheckoutEnabled &&
+        !quoteValidation
+      ) {
+        throw createCheckoutError(
+          "A current shipping quote is required to calculate this order.",
+          409,
+          "SHIPPING_QUOTE_REQUIRED"
+        );
+      }
+      const shippingCharge = shippingPricing.customerShippingCharge;
+      const shippingMethod = shippingPricing.shippingMethod;
+      const { tax, totalAmount } = calculateOrderTotal({
+        subtotal,
+        discount: discount + cappedAdditionalDiscount,
+        shippingCharge,
+      });
+      const shippingQuoteSnapshot = quoteValidation
+        ? buildOrderShippingQuoteSnapshot(
+            quoteValidation.quote,
+            shippingPricing
+          )
+        : null;
       const serviceabilityValidation = hasPhysicalItems
-        ? await shippingService.validateServiceabilityEvidenceForOrder(
+        ? await checkoutShippingService.validateServiceabilityEvidenceForOrder(
             userId,
             serviceabilityEvidenceId,
             {
@@ -564,8 +619,9 @@ const createPendingOrder =
                 addressType: address.addressType,
               },
             shippingQuote: quoteValidation?.quote._id || null,
+            shippingQuoteSnapshot,
             shippingMethod,
-            customerShippingCharge: 0,
+            customerShippingCharge: shippingPricing.customerShippingCharge,
             coupon: coupon ? coupon._id : null,
             subtotal,
             discount,
@@ -589,7 +645,7 @@ const createPendingOrder =
         session,
       });
       if (quoteValidation) {
-        await shippingService.bindQuoteToOrder({
+        await checkoutShippingService.bindQuoteToOrder({
           userId,
           quoteId: quoteValidation.quote._id,
           orderId: order._id,
@@ -599,7 +655,7 @@ const createPendingOrder =
       }
       if (serviceabilityValidation) {
         const boundEvidence =
-          await shippingService.bindServiceabilityEvidenceToOrder({
+          await checkoutShippingService.bindServiceabilityEvidenceToOrder({
             userId,
             evidenceId: serviceabilityValidation.evidence._id,
             orderId: order._id,
@@ -608,7 +664,7 @@ const createPendingOrder =
             session,
           });
         order.shippingServiceabilityEvidence =
-          shippingService.buildOrderServiceabilityEvidence({
+          checkoutShippingService.buildOrderServiceabilityEvidence({
             evidence: boundEvidence,
             customerId: userId,
             addressId:
@@ -628,4 +684,5 @@ module.exports = {
   assertCheckoutItemsMatchQuote,
   assertCheckoutItemsMatchServiceabilityEvidence,
   assertServiceabilityEvidenceRequired,
+  buildOrderShippingQuoteSnapshot,
 };

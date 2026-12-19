@@ -318,6 +318,28 @@ test("exception and lost events remain operational and never cancel the order", 
   assert.notEqual(fixture.order.orderStatus, "cancelled");
 });
 
+test("unknown return events are quarantined without refund or inventory changes", async () => {
+  const fixture = makeFixture();
+  fixture.shipment.providerId = "delhivery";
+  fixture.order.paymentStatus = "paid";
+  fixture.order.inventoryStatus = "deducted";
+  const received = await fixture.service.ingestEvent(
+    input(
+      event("unknown", "2026-02-01T10:00:00.000Z", {
+        eventCode: "RT RTO",
+        providerEventId: "unmapped-return",
+      }),
+      { providerId: "delhivery" }
+    )
+  );
+
+  assert.equal(received.event.processingStatus, "ignored");
+  assert.equal(fixture.shipment.tracking.status, "unknown");
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
 test("failed processing is recoverable through an explicit retry", async () => {
   const fixture = makeFixture({ maxProcessingAttempts: 1 });
   fixture.failShipmentSave();

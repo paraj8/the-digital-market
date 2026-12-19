@@ -25,6 +25,7 @@ export interface ShippingPackage {
   warehouseName: string;
   warehouseCode: string;
   quantity: number;
+  shippingChargeType?: "free" | "charge";
   actualWeightKg: number;
   volumetricWeightKg: number;
   chargeableWeightKg: number;
@@ -44,6 +45,16 @@ export interface ShippingProviderOption {
   selected: boolean;
   score: number | null;
   reason: string | null;
+}
+
+export interface ShippingPricingPolicySnapshot {
+  policy:
+    | "configured_free"
+    | "courier_estimate_pass_through"
+    | "not_required";
+  version: number;
+  markupPaise: 0;
+  carrierTaxTreatment: "unknown";
 }
 
 export interface ShippingServiceabilityResponse {
@@ -158,10 +169,12 @@ export interface ShippingQuoteResponse {
   providerOptions: ShippingProviderOption[];
   selectedCourier: string | null;
   selectionReason: string;
-  customerShippingCharge: 0;
+  shippingMethod: "none" | "free" | "charge";
+  customerShippingCharge: number;
+  pricingPolicy: ShippingPricingPolicySnapshot;
   quotedCourierCost: {
-    amount: number;
-    currency: string;
+    amount: number | null;
+    currency: string | null;
   };
   expiresAt: string;
   inputFingerprint: string;
@@ -172,4 +185,8 @@ export interface ShippingQuoteResponse {
 export interface ShippingApiResponse<T> {
   success: boolean;
   data: T;
+}
+
+export interface ShippingCheckoutStatusResponse {
+  enabled: boolean;
 }

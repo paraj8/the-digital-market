@@ -13,6 +13,7 @@ const {
   getShippingConfig,
   getServiceabilityEvidenceTtlMinutes,
   getDelhiveryRuntimeConfig,
+  isShippingCheckoutEnabled,
 } = require("./shipping_config");
 const { ShippingError } = require("./shipping_errors");
 const {
@@ -39,6 +40,188 @@ const {
 const isObjectId = (value) =>
   (typeof value === "string" && /^[a-f\d]{24}$/i.test(value)) ||
   value instanceof mongoose.Types.ObjectId;
+
+const SHIPPING_PRICING_POLICY_VERSION = 1;
+const SHIPPING_PRICING_POLICIES = Object.freeze({
+  free: "configured_free",
+  passThrough: "courier_estimate_pass_through",
+  none: "not_required",
+});
+
+const toShippingPaise = (
+  amount,
+  {
+    code = "SHIPPING_AMOUNT_INVALID",
+    statusCode = 422,
+    message = "Shipping amount must be a non-negative INR amount with at most two decimal places.",
+  } = {}
+) => {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+    throw new ShippingError(message, statusCode, code);
+  }
+  const scaledAmount = amount * 100;
+  const paise = Math.round(scaledAmount);
+  if (
+    !Number.isSafeInteger(paise) ||
+    Math.abs(scaledAmount - paise) > 1e-7
+  ) {
+    throw new ShippingError(message, statusCode, code);
+  }
+  return paise;
+};
+
+const fromShippingPaise = (amountPaise) => amountPaise / 100;
+
+const resolveShippingQuotePricing = (
+  quote,
+  packagePlan = quote?.packagePlan
+) => {
+  const packages = packagePlan?.packages;
+  if (!quote || !Array.isArray(packages)) {
+    throw new ShippingError(
+      "The shipping quote pricing snapshot is invalid.",
+      409,
+      "SHIPPING_QUOTE_INVALID"
+    );
+  }
+
+  const hasChargeablePackage = packages.some(
+    (packageItem) => packageItem.shippingChargeType === "charge"
+  );
+  const legacyFreeQuote =
+    !quote.pricingPolicy && quote.customerShippingCharge === 0;
+  const shippingMethod =
+    quote.shippingMethod ||
+    (packages.length === 0 ? "none" : "free");
+  const policy =
+    quote.pricingPolicy?.policy ||
+    (legacyFreeQuote
+      ? shippingMethod === "none"
+        ? SHIPPING_PRICING_POLICIES.none
+        : SHIPPING_PRICING_POLICIES.free
+      : null);
+  const customerShippingChargePaise = toShippingPaise(
+    quote.customerShippingCharge,
+    {
+      code: "SHIPPING_QUOTE_INVALID",
+      statusCode: 409,
+      message: "The shipping quote customer charge is invalid.",
+    }
+  );
+  const courierEstimate = quote.quotedCourierCost || {};
+  const estimatedCourierCostPaise =
+    courierEstimate.amount == null
+      ? null
+      : toShippingPaise(courierEstimate.amount, {
+          code: "SHIPPING_QUOTE_INVALID",
+          statusCode: 409,
+          message: "The shipping quote courier estimate is invalid.",
+        });
+  const currency =
+    typeof courierEstimate.currency === "string"
+      ? courierEstimate.currency.trim().toUpperCase()
+      : null;
+
+  if (
+    (estimatedCourierCostPaise === null && currency !== null) ||
+    (estimatedCourierCostPaise !== null &&
+      !/^[A-Z]{3}$/.test(currency || ""))
+  ) {
+    throw new ShippingError(
+      "The shipping quote courier estimate currency is invalid.",
+      409,
+      "SHIPPING_QUOTE_INVALID"
+    );
+  }
+
+  if (
+    !["none", "free", "charge"].includes(shippingMethod) ||
+    ![
+      SHIPPING_PRICING_POLICIES.free,
+      SHIPPING_PRICING_POLICIES.passThrough,
+      SHIPPING_PRICING_POLICIES.none,
+    ].includes(policy)
+  ) {
+    throw new ShippingError(
+      "The shipping quote pricing policy is invalid.",
+      409,
+      "SHIPPING_QUOTE_INVALID"
+    );
+  }
+
+  if (shippingMethod === "charge") {
+    const policySnapshot = quote.pricingPolicy;
+    if (
+      !hasChargeablePackage ||
+      packages.length !== 1 ||
+      policy !== SHIPPING_PRICING_POLICIES.passThrough ||
+      estimatedCourierCostPaise === null ||
+      currency !== "INR" ||
+      customerShippingChargePaise !== estimatedCourierCostPaise ||
+      policySnapshot?.version !== SHIPPING_PRICING_POLICY_VERSION ||
+      policySnapshot?.markupPaise !== 0 ||
+      policySnapshot?.carrierTaxTreatment !== "unknown"
+    ) {
+      throw new ShippingError(
+        "The shipping quote does not match the approved pass-through pricing policy.",
+        409,
+        "SHIPPING_QUOTE_INVALID"
+      );
+    }
+  } else {
+    const expectedPolicy =
+      shippingMethod === "none"
+        ? SHIPPING_PRICING_POLICIES.none
+        : SHIPPING_PRICING_POLICIES.free;
+    const legacyFreeChargeablePackage =
+      legacyFreeQuote && hasChargeablePackage;
+    if (
+      customerShippingChargePaise !== 0 ||
+      hasChargeablePackage ||
+      policy !== expectedPolicy ||
+      legacyFreeChargeablePackage ||
+      (!legacyFreeQuote &&
+        (quote.pricingPolicy?.version !==
+          SHIPPING_PRICING_POLICY_VERSION ||
+          quote.pricingPolicy?.markupPaise !== 0 ||
+          quote.pricingPolicy?.carrierTaxTreatment !== "unknown")) ||
+      (policy !== SHIPPING_PRICING_POLICIES.free &&
+        policy !== SHIPPING_PRICING_POLICIES.none)
+    ) {
+      throw new ShippingError(
+        "The shipping quote does not preserve the configured free-shipping rule.",
+        409,
+        "SHIPPING_QUOTE_INVALID"
+      );
+    }
+  }
+
+  return {
+    shippingMethod,
+    customerShippingCharge: fromShippingPaise(
+      customerShippingChargePaise
+    ),
+    quotedCourierCost: {
+      amount:
+        estimatedCourierCostPaise === null
+          ? null
+          : fromShippingPaise(estimatedCourierCostPaise),
+      currency,
+    },
+    providerId: quote.selection?.providerId || null,
+    inputFingerprint: quote.inputFingerprint || null,
+    packagePlanFingerprint: packagePlan.fingerprint || null,
+    pricingPolicy: {
+      policy,
+      version:
+        quote.pricingPolicy?.version ||
+        SHIPPING_PRICING_POLICY_VERSION,
+      markupPaise: quote.pricingPolicy?.markupPaise ?? 0,
+      carrierTaxTreatment:
+        quote.pricingPolicy?.carrierTaxTreatment || "unknown",
+    },
+  };
+};
 
 const getAddressSnapshot = (address) => ({
   fullName: address.fullName,
@@ -531,64 +714,125 @@ const getProviderRates = async (providers, groups, destination) => {
   return Promise.all(
     providers.map(async (provider) => {
       assertProviderContract(provider);
-      const serviceabilityResults = await Promise.all(
-        groups.map((group) =>
-          provider.serviceability(
-            getProviderRequest(group, destination)
+      try {
+        const serviceabilityResults = await Promise.all(
+          groups.map((group) =>
+            provider.serviceability(
+              getProviderRequest(group, destination)
+            )
           )
-        )
-      );
-      const failed = serviceabilityResults.find(
-        (result) => !result.serviceable
-      );
-      if (failed) {
+        );
+        const failed = serviceabilityResults.find(
+          (result) => !result.serviceable
+        );
+        if (failed) {
+          return {
+            providerId: provider.id,
+            serviceable: false,
+            reason:
+              failed.reason ||
+              "Not serviceable for every warehouse origin.",
+          };
+        }
+
+        const rates = await Promise.all(
+          groups.map((group) =>
+            provider.rateEstimate(
+              getProviderRequest(group, destination)
+            )
+          )
+        );
+        const normalizedRates = rates.map((rate) => {
+          const currency =
+            typeof rate?.currency === "string"
+              ? rate.currency.trim().toUpperCase()
+              : "";
+          const estimatedCostPaise = toShippingPaise(
+            rate?.estimatedCost,
+            {
+              code: "SHIPPING_PROVIDER_RESPONSE_INVALID",
+              statusCode: 502,
+              message:
+                "The shipping provider returned an invalid rate estimate.",
+            }
+          );
+          if (
+            !/^[A-Z]{3}$/.test(currency) ||
+            (rate?.estimatedDeliveryDays != null &&
+              (!Number.isFinite(rate.estimatedDeliveryDays) ||
+                rate.estimatedDeliveryDays < 0)) ||
+            (rate?.historicalPerformance != null &&
+              (!Number.isFinite(rate.historicalPerformance) ||
+                rate.historicalPerformance < 0 ||
+                rate.historicalPerformance > 1))
+          ) {
+            throw new ShippingError(
+              "The shipping provider returned an invalid normalized rate.",
+              502,
+              "SHIPPING_PROVIDER_RESPONSE_INVALID"
+            );
+          }
+          return {
+            ...rate,
+            estimatedCost: fromShippingPaise(estimatedCostPaise),
+            currency,
+          };
+        });
+        const currencies = new Set(
+          normalizedRates.map((rate) => rate.currency)
+        );
+        if (currencies.size !== 1) {
+          throw new ShippingError(
+            "A provider returned inconsistent currencies for the warehouse allocations.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
+        const deliveryDays = normalizedRates
+          .map((rate) => rate.estimatedDeliveryDays)
+          .filter(Number.isFinite);
+        const historicalPerformance =
+          normalizedRates.every((rate) =>
+            Number.isFinite(rate.historicalPerformance)
+          )
+            ? normalizedRates.reduce(
+                (sum, rate) => sum + rate.historicalPerformance,
+                0
+              ) / rates.length
+            : null;
+        const estimatedCostPaise = normalizedRates.reduce(
+          (sum, rate) =>
+            sum + toShippingPaise(rate.estimatedCost),
+          0
+        );
+        if (!Number.isSafeInteger(estimatedCostPaise)) {
+          throw new ShippingError(
+            "The shipping provider returned an unsupported total rate.",
+            502,
+            "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          );
+        }
         return {
           providerId: provider.id,
-          serviceable: false,
-          reason: failed.reason || "Not serviceable for every warehouse origin.",
+          serviceable: true,
+          estimatedCost: fromShippingPaise(estimatedCostPaise),
+          currency: normalizedRates[0].currency,
+          estimatedDeliveryDays: deliveryDays.length
+            ? Math.max(...deliveryDays)
+            : null,
+          historicalPerformance,
         };
-      }
-
-      const rates = await Promise.all(
-        groups.map((group) =>
-          provider.rateEstimate(
-            getProviderRequest(group, destination)
-          )
-        )
-      );
-      const currencies = new Set(rates.map((rate) => rate.currency));
-      if (currencies.size !== 1) {
+      } catch (error) {
+        if (error instanceof ShippingError) {
+          throw error;
+        }
         throw new ShippingError(
-          "A provider returned inconsistent currencies for the warehouse allocations.",
-          502,
-          "SHIPPING_PROVIDER_RESPONSE_INVALID"
+          "The shipping provider could not return a usable rate.",
+          503,
+          "SHIPPING_PROVIDER_UNAVAILABLE",
+          { providerId: provider.id }
         );
       }
-      const deliveryDays = rates
-        .map((rate) => rate.estimatedDeliveryDays)
-        .filter(Number.isFinite);
-      const historicalPerformance =
-        rates.every((rate) =>
-          Number.isFinite(rate.historicalPerformance)
-        )
-          ? rates.reduce(
-              (sum, rate) => sum + rate.historicalPerformance,
-              0
-            ) / rates.length
-          : null;
-      return {
-        providerId: provider.id,
-        serviceable: true,
-        estimatedCost: rates.reduce(
-          (sum, rate) => sum + rate.estimatedCost,
-          0
-        ),
-        currency: rates[0].currency,
-        estimatedDeliveryDays: deliveryDays.length
-          ? Math.max(...deliveryDays)
-          : null,
-        historicalPerformance,
-      };
     })
   );
 };
@@ -673,6 +917,7 @@ const createShippingService = ({
   serviceabilityEvidenceStore = ShippingServiceabilityEvidence,
   configLoader = getShippingConfig,
   evidenceTtlLoader = getServiceabilityEvidenceTtlMinutes,
+  checkoutEnabled = isShippingCheckoutEnabled,
   now = () => new Date(),
 } = {}) => {
   const prepareContext = async (
@@ -1294,14 +1539,30 @@ const createShippingService = ({
         (packageItem) =>
           packageItem.shippingChargeType === "charge"
       );
-      if (chargeablePackages.length > 0) {
+      if (chargeablePackages.length > 0 && !checkoutEnabled()) {
         throw new ShippingError(
-          "A verified account-specific Delhivery customer rate is not configured; checkout shipping cannot be quoted.",
+          "Shipping checkout is disabled.",
           503,
-          "SHIPPING_CUSTOMER_RATE_NOT_CONFIGURED"
+          "SHIPPING_CHECKOUT_DISABLED"
         );
       }
-      const groups = [];
+      if (
+        chargeablePackages.length > 0 &&
+        prepared.packagePlan.packages.length !== 1
+      ) {
+        throw new ShippingError(
+          "Shipping rates are currently supported for one package per prepaid checkout.",
+          422,
+          "SHIPPING_RATE_PACKAGE_COUNT_UNSUPPORTED"
+        );
+      }
+      const groups =
+        chargeablePackages.length > 0
+          ? groupPackagesByWarehouse(
+              chargeablePackages,
+              prepared.allocations
+            )
+          : [];
       const rates = await getProviderRates(
         providers,
         groups,
@@ -1311,12 +1572,53 @@ const createShippingService = ({
         ? selectCourier(rates, prepared.config.scoringWeights)
         : {
             providerId: null,
-            reason: "No courier is required for this order.",
+            reason:
+              prepared.packagePlan.packages.length === 0
+                ? "No courier is required for this order."
+                : "No rate is required for products with configured free shipping.",
             comparisons: [],
           };
       const selectedRate = rates.find(
         (rate) => rate.providerId === selection.providerId
       );
+      if (
+        chargeablePackages.length > 0 &&
+        (!selectedRate || selectedRate.currency !== "INR")
+      ) {
+        throw new ShippingError(
+          "A valid INR courier estimate is required for prepaid checkout.",
+          503,
+          "SHIPPING_RATE_UNAVAILABLE"
+        );
+      }
+      const shippingMethod =
+        prepared.packagePlan.packages.length === 0
+          ? "none"
+          : chargeablePackages.length > 0
+            ? "charge"
+            : "free";
+      const customerShippingChargePaise = selectedRate
+        ? toShippingPaise(selectedRate.estimatedCost, {
+            code: "SHIPPING_PROVIDER_RESPONSE_INVALID",
+            statusCode: 502,
+            message:
+              "The selected courier estimate is not a valid monetary amount.",
+          })
+        : 0;
+      const customerShippingCharge = fromShippingPaise(
+        customerShippingChargePaise
+      );
+      const pricingPolicy = {
+        policy:
+          shippingMethod === "charge"
+            ? SHIPPING_PRICING_POLICIES.passThrough
+            : shippingMethod === "free"
+              ? SHIPPING_PRICING_POLICIES.free
+              : SHIPPING_PRICING_POLICIES.none,
+        version: SHIPPING_PRICING_POLICY_VERSION,
+        markupPaise: 0,
+        carrierTaxTreatment: "unknown",
+      };
       const currentInputs = await prepareContext(userId, request);
       if (currentInputs.inputFingerprint !== prepared.inputFingerprint) {
         throw new ShippingError(
@@ -1340,6 +1642,10 @@ const createShippingService = ({
           productId: allocation.productId,
           variantId: allocation.variantId,
           quantity: allocation.quantity,
+          shippingChargeType:
+            allocation.product?.shippingChargeType === "charge"
+              ? "charge"
+              : "free",
           warehouse: allocation.warehouseSnapshot,
         })),
         packagePlan: prepared.packagePlan,
@@ -1351,10 +1657,12 @@ const createShippingService = ({
           comparisons: providerOptions,
           override: null,
         },
-        customerShippingCharge: 0,
+        shippingMethod,
+        customerShippingCharge,
+        pricingPolicy,
         quotedCourierCost: {
-          amount: selectedRate?.estimatedCost ?? 0,
-          currency: selectedRate?.currency || "INR",
+          amount: selectedRate?.estimatedCost ?? null,
+          currency: selectedRate?.currency || null,
         },
         inputFingerprint: prepared.inputFingerprint,
         expiresAt,
@@ -1377,10 +1685,12 @@ const createShippingService = ({
         providerOptions,
         selectedCourier: selection.providerId,
         selectionReason: selection.reason,
-        customerShippingCharge: 0,
+        shippingMethod,
+        customerShippingCharge,
+        pricingPolicy,
         quotedCourierCost: {
-          amount: selectedRate?.estimatedCost ?? 0,
-          currency: selectedRate?.currency || "INR",
+          amount: selectedRate?.estimatedCost ?? null,
+          currency: selectedRate?.currency || null,
         },
         expiresAt,
         inputFingerprint: prepared.inputFingerprint,
@@ -1414,6 +1724,7 @@ const createShippingService = ({
         prepared.inputFingerprint,
         now()
       );
+      resolveShippingQuotePricing(quote, prepared.packagePlan);
       const chargeablePackages = prepared.packagePlan.packages.filter(
         (packageItem) =>
           packageItem.shippingChargeType === "charge"
@@ -1491,13 +1802,6 @@ const createShippingService = ({
           "SHIPPING_QUOTE_EXPIRED"
         );
       }
-      if (quote.customerShippingCharge !== 0) {
-        throw new ShippingError(
-          "The shipping quote is invalid.",
-          409,
-          "SHIPPING_QUOTE_INVALID"
-        );
-      }
       const normalizedRequest = normalizeRequest(request);
       const quoteRequest = normalizeRequest(quote.request);
       if (
@@ -1518,7 +1822,11 @@ const createShippingService = ({
         prepared.inputFingerprint,
         now()
       );
-      return { quote, ...prepared };
+      const shippingPricing = resolveShippingQuotePricing(
+        quote,
+        prepared.packagePlan
+      );
+      return { quote, shippingPricing, ...prepared };
     },
 
     async bindQuoteToOrder({
@@ -1602,6 +1910,9 @@ module.exports = {
   groupPackagesByWarehouse,
   checkProviderServiceability,
   getProviderRates,
+  toShippingPaise,
+  fromShippingPaise,
+  resolveShippingQuotePricing,
   assertShippingQuoteFresh,
   createShippingService,
 };

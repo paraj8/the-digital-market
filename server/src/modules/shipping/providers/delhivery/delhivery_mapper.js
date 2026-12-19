@@ -405,6 +405,23 @@ const mapLabelResponse = (response, contract) => {
 
 const TRACKING_STATUSES = require("../../tracking_event_model").TRACKING_STATUSES;
 
+const mapDelhiveryDocumentedForwardStatus = (statusType, status) => {
+  const pair = `${String(statusType ?? "").trim().toUpperCase()}|${String(
+    status ?? ""
+  )
+    .trim()
+    .toLowerCase()}`;
+  const documentedForwardStatuses = {
+    "UD|manifested": "shipment_created",
+    "UD|not picked": "shipment_created",
+    "UD|in transit": "in_transit",
+    "UD|pending": "in_transit",
+    "UD|dispatched": "out_for_delivery",
+    "DL|delivered": "delivered",
+  };
+  return documentedForwardStatuses[pair] || "unknown";
+};
+
 const mapTrackingTimestamp = (value) => {
   if (value == null) return { occurredAt: null, timestampIssue: "missing" };
   if (
@@ -477,5 +494,6 @@ module.exports = {
   mapReconciliationResponse,
   mapCancellationResponse,
   mapLabelResponse,
+  mapDelhiveryDocumentedForwardStatus,
   mapTrackingResponse,
 };

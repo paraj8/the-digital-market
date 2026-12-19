@@ -14,16 +14,17 @@ import CheckoutSummary from "../../../components/checkout/CheckoutSummary";
 
 import { useCheckout } from "../../../features/checkout/hooks/useCheckout";
 import { useShippingQuote } from "../../../features/checkout/hooks/useShippingQuote";
+import { useShippingCheckoutStatus } from "../../../features/checkout/hooks/useShippingCheckoutStatus";
 import { useCheckoutServiceability } from "../../../features/checkout/hooks/useCheckoutServiceability";
 import { useShippingQuoteExpiry } from "../../../features/checkout/hooks/useShippingQuoteExpiry";
 import type { ShippingQuoteResponse } from "../../../features/checkout/types/shipping";
 import {
   buildShippingCheckoutRequest,
+  getShippingChargeLabel,
   getShippingCheckoutKey,
   getShippingErrorMessage,
   hasPhysicalItems,
   isServiceabilityStateValid,
-  isShippingCheckoutEnabled,
 } from "../../../features/checkout/shippingCheckout";
 
 function CheckoutPage() {
@@ -46,6 +47,8 @@ function CheckoutPage() {
     mutateAsync: requestShippingQuote,
     isPending: requestingShippingQuote,
   } = useShippingQuote();
+  const shippingCheckoutStatus = useShippingCheckoutStatus();
+  const isShippingCheckoutEnabled = shippingCheckoutStatus.enabled;
   const [shippingQuote, setShippingQuote] =
     useState<ShippingQuoteResponse | null>(null);
   const [shippingQuoteInputKey, setShippingQuoteInputKey] =
@@ -101,6 +104,24 @@ function CheckoutPage() {
     shippingQuoteError?.inputKey === currentShippingInputKey
       ? shippingQuoteError.message
       : null;
+  const quotedShippingCharge =
+    currentQuoteIsValid && shippingQuote
+      ? shippingQuote.customerShippingCharge
+      : 0;
+  const checkoutSummary = {
+    ...summary,
+    shipping: quotedShippingCharge,
+    total: summary.total - summary.shipping + quotedShippingCharge,
+  };
+  const shippingLabel = isShippingCheckoutEnabled
+    ? getShippingChargeLabel(
+        shippingQuote,
+        currentQuoteIsValid,
+        requestingShippingQuote
+      )
+    : shippingCheckoutStatus.available
+      ? "Free"
+      : "Unavailable";
 
   useEffect(() => {
     if (
@@ -144,6 +165,7 @@ function CheckoutPage() {
   }, [
     currentServiceabilityIsValid,
     currentShippingInputKey,
+    isShippingCheckoutEnabled,
     requestShippingQuote,
     shippingQuote,
     shippingQuoteInputKey,
@@ -160,7 +182,11 @@ function CheckoutPage() {
   );
 
   const handleContinueToReview = async () => {
-    if (!selectedAddressId || isContinuing) {
+    if (
+      !selectedAddressId ||
+      isContinuing ||
+      (requiresShipping && !shippingCheckoutStatus.available)
+    ) {
       return;
     }
     setIsContinuing(true);
@@ -268,6 +294,15 @@ function CheckoutPage() {
               serviceabilityStatus={serviceabilityState.status}
               serviceabilityMessage={serviceabilityState.message}
               onRetryServiceability={verifyServiceability}
+              configurationLoading={
+                requiresShipping &&
+                !shippingCheckoutStatus.available &&
+                !shippingCheckoutStatus.isError
+              }
+              configurationUnavailable={
+                requiresShipping && shippingCheckoutStatus.isError
+              }
+              onRetryConfiguration={shippingCheckoutStatus.refetch}
             />
           )}
 
@@ -293,28 +328,32 @@ function CheckoutPage() {
               categoryId: item.categoryId,
               sellingPrice: item.salePrice,
             }))}
-            subtotal={summary.subtotal}
-            shipping={summary.shipping}
-            discount={summary.discount}
-            tax={summary.tax}
-            total={summary.total}
+            subtotal={checkoutSummary.subtotal}
+            shipping={checkoutSummary.shipping}
+            discount={checkoutSummary.discount}
+            tax={checkoutSummary.tax}
+            total={checkoutSummary.total}
+            shippingLabel={shippingLabel}
             couponCode={appliedCouponCode}
             initialCouponDiscount={couponDiscount}
             onCouponChange={setAppliedCouponCode}
             onCouponDiscountChange={setCouponDiscount}
             loading={
               checkingServiceability ||
+              (requiresShipping &&
+                !shippingCheckoutStatus.available &&
+                !shippingCheckoutStatus.isError) ||
               (isShippingCheckoutEnabled &&
                 requestingShippingQuote) ||
               isContinuing
             }
-            freeShipping={isShippingCheckoutEnabled}
             showShipping={
               requiresShipping || isShippingCheckoutEnabled
             }
             disabled={
               !selectedAddressId ||
               !currentServiceabilityIsValid ||
+              (requiresShipping && !shippingCheckoutStatus.available) ||
               (isShippingCheckoutEnabled && !currentQuoteIsValid)
             }
             onPlaceOrder={

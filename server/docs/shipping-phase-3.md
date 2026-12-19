@@ -9,17 +9,17 @@ separately. COD remains unavailable, and this phase does not book shipments.
 
 ## Controlled rollout
 
-The checkout integration is disabled unless both flags are explicitly enabled:
+The backend flag is the single activation source:
 
 - Server: `SHIPPING_CHECKOUT_ENABLED=true`
-- Client: `VITE_SHIPPING_CHECKOUT_ENABLED=true`
 
-The backend flag is authoritative. The client flag only enables quote refresh
-and quote-backed checkout UI. Leave both unset/false until the account-specific
-contracts required for the complete quote flow, including rate estimation, are
-verified and all staging tests pass. The staging PIN serviceability operation
-is configured, but rate estimation remains unsupported; this alone is not
-sufficient to enable checkout. Invalid server flag values fail with
+The frontend reads the public `/api/v1/shipping/checkout-status` endpoint at
+runtime and fails closed if the status cannot be loaded. Leave the server flag
+unset or `false` until the account-specific contracts required for the complete
+quote flow, including rate estimation, are verified and all staging tests
+pass. The staging PIN serviceability operation is configured, but rate
+estimation remains unsupported; this alone is not sufficient to enable
+checkout. Invalid server flag values fail with
 `SHIPPING_CONFIGURATION_INVALID`.
 
 The existing quote TTL is 10 minutes by default and is configurable through

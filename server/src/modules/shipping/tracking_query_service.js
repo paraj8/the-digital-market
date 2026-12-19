@@ -112,6 +112,7 @@ const createTrackingQueryService = ({
           providerId: shipment.providerId,
           trackingIdentifier: shipment.awb || null,
           status: shipment.tracking?.status || "unknown",
+          lastFetchedAt: validDate(shipment.tracking?.lastFetchedAt),
           bookingState: shipment.bookingState,
           events,
         };

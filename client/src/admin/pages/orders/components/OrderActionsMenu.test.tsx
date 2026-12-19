@@ -28,6 +28,10 @@ const makeOrder = (
         reason: "Payment is not marked as paid.",
       },
       cancelOrder: { available: true, reason: null },
+      refundReview: {
+        eligible: false,
+        reason: "A captured payment is required before refund eligibility can be reviewed.",
+      },
     },
     ...overrides,
   }) as AdminOrder;
@@ -96,6 +100,10 @@ describe("OrderActionsMenu", () => {
             cancelOrder: {
               available: false,
               reason: "Cancelled orders cannot be reopened.",
+            },
+            refundReview: {
+              eligible: false,
+              reason: "The order is marked refunded, but refund amount and provider state are not stored.",
             },
           },
         })}

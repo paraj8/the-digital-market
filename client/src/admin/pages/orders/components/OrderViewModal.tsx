@@ -12,6 +12,7 @@ import {
 import { useAdminOrder } from "../../../hooks/useAdminOrder";
 import ShipmentOperations from "./ShipmentOperations";
 import OrderProgress from "./OrderProgress";
+import RefundManagement from "./RefundManagement";
 
 interface OrderViewModalProps {
   isOpen: boolean;
@@ -359,6 +360,8 @@ function OrderViewModal({
                     </div>
                   </div>
                 </section>
+
+                <RefundManagement key={order._id} orderId={order._id} />
 
                 {order.orderStatus === "cancelled" && (
                   <section className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">

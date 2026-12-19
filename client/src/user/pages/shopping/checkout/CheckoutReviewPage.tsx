@@ -26,17 +26,18 @@ import { calculateDiscountEstimate } from "../../../features/discounts/utils/cal
 import {
   useShippingQuote,
 } from "../../../features/checkout/hooks/useShippingQuote";
+import { useShippingCheckoutStatus } from "../../../features/checkout/hooks/useShippingCheckoutStatus";
 import { useCheckoutServiceability } from "../../../features/checkout/hooks/useCheckoutServiceability";
 import { useShippingQuoteExpiry } from "../../../features/checkout/hooks/useShippingQuoteExpiry";
 import type { ShippingQuoteResponse } from "../../../features/checkout/types/shipping";
 import {
   buildShippingCheckoutRequest,
+  getShippingChargeLabel,
   getShippingCheckoutKey,
   getShippingErrorMessage,
   getShippingQuoteErrorCode,
   hasPhysicalItems,
   isServiceabilityStateValid,
-  isShippingCheckoutEnabled,
 } from "../../../features/checkout/shippingCheckout";
 
 function CheckoutReviewPage() {
@@ -65,6 +66,8 @@ function CheckoutReviewPage() {
     isPending: requestingShippingQuote,
     error: shippingQuoteRequestError,
   } = useShippingQuote();
+  const shippingCheckoutStatus = useShippingCheckoutStatus();
+  const isShippingCheckoutEnabled = shippingCheckoutStatus.enabled;
   const [shippingQuote, setShippingQuote] =
     useState<ShippingQuoteResponse | null>(
       state?.shippingQuote ?? null
@@ -116,6 +119,24 @@ function CheckoutReviewPage() {
     shippingQuote !== null &&
     shippingQuoteInputKey === currentShippingInputKey &&
     !quoteExpired;
+  const quotedShippingCharge =
+    currentQuoteIsValid && shippingQuote
+      ? shippingQuote.customerShippingCharge
+      : 0;
+  const reviewSummary = {
+    ...summary,
+    shipping: quotedShippingCharge,
+    total: summary.total - summary.shipping + quotedShippingCharge,
+  };
+  const shippingLabel = isShippingCheckoutEnabled
+    ? getShippingChargeLabel(
+        shippingQuote,
+        currentQuoteIsValid,
+        requestingShippingQuote
+      )
+    : shippingCheckoutStatus.available
+      ? "Free"
+      : "Unavailable";
   const {
     data: availableDiscounts = [],
     isError: isDiscountQueryError,
@@ -183,6 +204,9 @@ function CheckoutReviewPage() {
     creatingRazorpayOrder ||
     verifyingRazorpayPayment ||
     checkingServiceability ||
+    (requiresShipping &&
+      !shippingCheckoutStatus.available &&
+      !shippingCheckoutStatus.isError) ||
     (isShippingCheckoutEnabled && requestingShippingQuote);
 
   /*
@@ -196,7 +220,10 @@ function CheckoutReviewPage() {
     Prevent duplicate clicks
     */
 
-    if (isPaymentLoading) {
+    if (
+      isPaymentLoading ||
+      (requiresShipping && !shippingCheckoutStatus.available)
+    ) {
       return;
     }
     setShippingQuoteError(null);
@@ -240,6 +267,7 @@ function CheckoutReviewPage() {
             await requestShippingQuote(shippingRequest);
           setShippingQuote(validQuote);
           setShippingQuoteInputKey(currentShippingInputKey);
+          return;
         }
         activeShippingQuoteId = validQuote._id;
       }
@@ -621,10 +649,26 @@ function CheckoutReviewPage() {
               (isShippingCheckoutEnabled &&
                 requestingShippingQuote)
             }
-            error={shippingQuoteError}
+            error={
+              shippingQuoteError ||
+              (isShippingCheckoutEnabled &&
+              !currentQuoteIsValid &&
+              !requestingShippingQuote
+                ? "A current shipping quote is required before payment."
+                : null)
+            }
             serviceabilityStatus={serviceabilityState.status}
             serviceabilityMessage={serviceabilityState.message}
             onRetryServiceability={verifyServiceability}
+            configurationLoading={
+              requiresShipping &&
+              !shippingCheckoutStatus.available &&
+              !shippingCheckoutStatus.isError
+            }
+            configurationUnavailable={
+              requiresShipping && shippingCheckoutStatus.isError
+            }
+            onRetryConfiguration={shippingCheckoutStatus.refetch}
           />
         </div>
       )}
@@ -654,7 +698,7 @@ function CheckoutReviewPage() {
         <CheckoutReview
           items={items}
           address={selectedAddress}
-          summary={summary}
+          summary={reviewSummary}
           additionalDiscount={estimatedDiscount?.amount ?? 0}
           additionalDiscountName={estimatedDiscount?.discount.name}
           couponCode={typeof state?.couponCode === "string" ? state.couponCode : null}
@@ -667,6 +711,12 @@ function CheckoutReviewPage() {
               : null
           }
           paymentMethod={paymentMethod}
+          shippingLabel={shippingLabel}
+          confirmLabel={
+            isShippingCheckoutEnabled && !currentQuoteIsValid
+              ? "Refresh shipping quote"
+              : "Confirm & Pay"
+          }
           showShipping={
             requiresShipping || isShippingCheckoutEnabled
           }
@@ -701,6 +751,8 @@ function CheckoutReviewPage() {
           }
           verificationPending={
             checkingServiceability ||
+            (requiresShipping &&
+              !shippingCheckoutStatus.available) ||
             (isShippingCheckoutEnabled &&
               requestingShippingQuote)
           }

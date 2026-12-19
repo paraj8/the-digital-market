@@ -269,7 +269,8 @@ const retrieveShipmentLabel = async (req, res) => {
   try {
     const shipment = await shipmentService.retrieveLabel(
       req.params.id,
-      req.params.shipmentId
+      req.params.shipmentId,
+      { pdfSize: req.body?.pdfSize }
     );
     return res.status(200).json({ success: true, data: shipment });
   } catch (error) {

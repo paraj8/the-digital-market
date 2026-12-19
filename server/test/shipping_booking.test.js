@@ -289,6 +289,7 @@ const makeProvider = (options = {}) => {
     cancelCalls: 0,
     nextReconciliation: { status: "unknown" },
     nextCancellationReconciliation: { status: "unknown" },
+    cancellationResult: true,
     throwOnCreate: false,
     throwOnCancel: false,
     acceptThenTimeout: false,
@@ -361,7 +362,7 @@ const makeProvider = (options = {}) => {
           "SHIPPING_PROVIDER_TIMEOUT"
         );
       }
-      return { cancelled: true };
+      return { cancelled: state.cancellationResult };
     },
     async retrieveLabel() {
       return {
@@ -636,6 +637,32 @@ test("shipment readiness preview reports blockers without mutating orders or cre
   assert.equal(state.createCalls, 0);
 });
 
+test("label retrieval rejects a booked shipment without an AWB before provider access", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  let labelCalls = 0;
+  const originalRetrieveLabel = provider.retrieveLabel;
+  provider.retrieveLabel = async (...args) => {
+    labelCalls += 1;
+    return originalRetrieveLabel(...args);
+  };
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  shipment.awb = null;
+  const attemptsBefore = shipment.attempts.length;
+
+  await assert.rejects(
+    service.retrieveLabel(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_AWB_MISSING" }
+  );
+  assert.equal(labelCalls, 0);
+  assert.equal(shipment.attempts.length, attemptsBefore);
+  assert.equal(state.createCalls, 1);
+});
+
 test("shipment readiness classifies a multi-package warehouse group without activation", async () => {
   const fixture = makeFixture();
   const warehouseAllocation = fixture.quote.allocations[0];
@@ -827,7 +854,7 @@ test("supported courier cancellation is recorded without reopening order cancell
   assert.equal(fixture.order.fulfilmentStatus, "shipment_cancelled");
 });
 
-test("delivered shipments cannot be cancelled and cancellation preserves tracking state", async () => {
+test("delivered shipments cannot be cancelled", async () => {
   const deliveredFixture = makeFixture();
   const deliveredProvider = makeProvider();
   const deliveredService = makeService(
@@ -847,21 +874,55 @@ test("delivered shipments cannot be cancelled and cancellation preserves trackin
     { code: "SHIPMENT_ALREADY_DELIVERED" }
   );
   assert.equal(deliveredProvider.state.cancelCalls, 0);
+});
 
-  const transitFixture = makeFixture();
-  const transitProvider = makeProvider();
-  const transitService = makeService(transitFixture, transitProvider.provider);
-  const [transitShipment] = await transitService.generateShipments(
-    transitFixture.order._id,
+test("courier handover and terminal tracking states require return review, not cancellation", async () => {
+  for (const status of [
+    "picked_up",
+    "in_transit",
+    "out_for_delivery",
+    "delivery_attempted",
+    "exception",
+    "lost",
+  ]) {
+    const fixture = makeFixture();
+    const { provider, state } = makeProvider();
+    const service = makeService(fixture, provider);
+    const [shipment] = await service.generateShipments(
+      fixture.order._id,
+      objectId("a")
+    );
+    shipment.tracking.status = status;
+    await assert.rejects(
+      service.cancelShipment(fixture.order._id, shipment._id),
+      { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
+    );
+    assert.equal(shipment.bookingState, "booked");
+    assert.equal(shipment.tracking.status, status);
+    assert.equal(state.cancelCalls, 0);
+  }
+});
+
+test("one handed-over package does not mutate sibling shipments or order payment and inventory", async () => {
+  const fixture = makeFixture(2);
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const shipments = await service.generateShipments(
+    fixture.order._id,
     objectId("a")
   );
-  transitShipment.tracking.status = "in_transit";
-  const cancelled = await transitService.cancelShipment(
-    transitFixture.order._id,
-    transitShipment._id
+  assert.equal(shipments.length, 2);
+  shipments[0].tracking.status = "in_transit";
+
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipments[0]._id),
+    { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
   );
-  assert.equal(cancelled.bookingState, "cancelled");
-  assert.equal(cancelled.tracking.status, "in_transit");
+  assert.equal(shipments[0].bookingState, "booked");
+  assert.equal(shipments[1].bookingState, "booked");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+  assert.equal(state.cancelCalls, 0);
 });
 
 test("failed shipments cannot be cancelled", async () => {
@@ -911,6 +972,66 @@ test("ambiguous cancellation is reconciled without repeating the cancellation re
   assert.equal(state.cancelCalls, 2);
 });
 
+test("explicit cancellation rejection is recorded separately from an unknown outcome", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.cancellationResult = false;
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_CANCELLATION_REJECTED" }
+  );
+  assert.equal(shipment.bookingState, "booked");
+  assert.equal(shipment.attempts.at(-1).status, "failed");
+  assert.equal(shipment.attempts.at(-1).result, "cancellation_rejected");
+  assert.equal(shipment.attempts.at(-1).retryable, false);
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+  assert.equal(state.cancelCalls, 1);
+});
+
+test("cancellation confirmation racing with courier handover remains unknown for manual review", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  let resolveCancellation;
+  let markCancellationStarted;
+  const cancellationStarted = new Promise((resolve) => {
+    markCancellationStarted = resolve;
+  });
+  provider.cancelShipment = () =>
+    new Promise((resolve) => {
+      resolveCancellation = resolve;
+      markCancellationStarted();
+    });
+
+  const cancellation = service.cancelShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  await cancellationStarted;
+  shipment.tracking.status = "in_transit";
+  resolveCancellation({ cancelled: true });
+  await cancellation;
+
+  assert.equal(shipment.bookingState, "cancellation_unknown");
+  assert.equal(shipment.attempts.at(-1).status, "unknown");
+  assert.equal(shipment.attempts.at(-1).result, "cancellation_conflict");
+  assert.equal(shipment.attempts.at(-1).errorCode, "SHIPMENT_RTO_REQUIRES_REVIEW");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
 test("cancellation reconciliation records confirmed cancellation and remains unknown when ambiguous", async () => {
   for (const result of [
     { status: "cancelled", expectedState: "cancelled", expectedResult: "cancellation_confirmed" },
@@ -934,6 +1055,25 @@ test("cancellation reconciliation records confirmed cancellation and remains unk
     assert.equal(reconciled.attempts.at(-1).result, result.expectedResult);
     assert.equal(state.cancelCalls, 1);
   }
+});
+
+test("cancellation reconciliation does not interpret progressed shipments as canceled or active", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  shipment.bookingState = "cancellation_unknown";
+  shipment.tracking.status = "in_transit";
+
+  await assert.rejects(
+    service.reconcileShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
+  );
+  assert.equal(state.reconcileCalls, 0);
+  assert.equal(shipment.bookingState, "cancellation_unknown");
 });
 
 test("cancellation waits for an active tracking refresh and preserves its delivery update", async () => {

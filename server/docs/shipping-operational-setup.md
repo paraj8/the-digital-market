@@ -119,6 +119,191 @@ boundary. This preparation is not a manifestation request. Shipment booking,
 AWB allocation, and status progression remain disabled pending verified
 carrier request/response and uncertain-booking reconciliation contracts.
 
+### Labels and pickup preparation
+
+The [Delhivery Generate Shipping Label documentation](https://one.delhivery.com/developer-portal/document/b2c/detail/generate-shipping-label)
+documents `GET /api/p/packing_slip`, with
+`pdf=true` returning an S3 PDF link and `pdf_size=A4` or `4R`. Its parameter
+table calls the waybill parameter `waybill`, while the generated production
+example uses `wbns`. A pure request builder is prepared using the example's
+`wbns` form, but label generation remains disabled until Delhivery confirms
+the parameter and documents the returned body, document URL lifetime, and
+content-type behavior. Existing Delhivery label links are not displayed in
+admin and are redacted from serialized shipment responses because their
+lifetime and any URL-embedded access token are unverified.
+The portal samples authenticate with an `Authorization: Token ...` header.
+Any future request must use the existing server-side adapter; credentials are
+not part of either request builder or browser controls.
+
+The [Delhivery Pickup Request Creation documentation](https://one.delhivery.com/developer-portal/document/b2c/detail/pickup-scheduling)
+specifies JSON fields
+`pickup_location`, `pickup_date` (`YYYY-MM-DD`), `pickup_time` (`HH:mm:ss`),
+and `expected_package_count`. The portal says counts are physical packages,
+requests are per warehouse, and another request for that warehouse/day is
+allowed only after the prior request is closed. Pickup is optional, can be
+created in One Panel, and account auto-pickup may be enabled. The portal gives
+no date window, local-time interpretation, or cutoff. The read-only order UI
+shows package counts scoped to that order, not a warehouse-wide total, and
+does not schedule pickups.
+
+The portal lists production rate limits of 3,000 requests per five minutes per
+IP for label generation and 4,000 per five minutes per IP for pickup
+requests. These operations are not enabled, so no additional live request
+budget or client-side retry behavior is configured.
+
+### Tracking and Scan Push readiness
+
+The [Delhivery Shipment Tracking documentation](https://one.delhivery.com/developer-portal/document/b2c/detail/order-tracking)
+documents `GET /api/v1/packages/json/`, `waybill`, optional `ref_ids`, up to
+50 comma-separated waybills per request, and a production limit of 750
+requests per five minutes per IP. Its sample uses the server-side
+`Authorization: Token ...` header.
+
+The portal does not publish the tracking response envelope, scan fields,
+NSL codes, attempt/exception details, or timestamp format/timezone. Tracking
+request preparation supports the documented one-to-50 waybill form, but
+polling remains disabled because there is no verified response mapper.
+
+The [Webhook Functionality documentation](https://one.delhivery.com/developer-portal/document/b2c/detail/webhook_functionality)
+says Scan Push is configured by submitting an account name, endpoint URL, and
+authorization details to Delhivery; Scan Push and Document Push are separate,
+and Delhivery tests status push before production release. The published page
+does not state HTTP method, concrete authorization headers/signature, raw
+payload schema, timestamp/timezone, acknowledgement, replay protection, or
+retry behavior. The endpoint therefore rejects Delhivery events as
+unsupported until those terms are confirmed; no webhook has been registered.
+
+Only documented forward `Status Type`/`Status` pairs are prepared for
+normalization: `UD/Manifested` and `UD/Not Picked` to `shipment_created`,
+`UD/In Transit` and `UD/Pending` to `in_transit`, `UD/Dispatched` to
+`out_for_delivery`, and `DL/Delivered` to `delivered`. Return-to-origin,
+delivery-attempt, exception, lost, reverse-pickup, and unlisted pairs remain
+`unknown`; no new status enum is introduced. These pair mappings are not
+connected to provider payload parsing until Delhivery confirms the event
+fields. The existing event processor deduplicates events, quarantines missing
+or invalid timestamps, ignores stale/invalid transitions, and changes only
+fulfilment/order progress—not payment or inventory.
+
+### Cancellation, refund, and return-to-origin readiness
+
+#### Order and shipment cancellation
+
+Order cancellation is an admin-only order-status action; there is no customer
+order-cancellation route. Before a courier booking attempt, cancellation runs
+in the existing inventory transaction: deducted stock is restored, and an
+unpaid reservation is released only when no payment attempt is ambiguous. An
+ambiguous payment attempt remains in reconciliation. After a successful
+capture, an order can still be cancelled before shipment activity, but its
+payment remains paid and is not refunded. Any persisted shipment attempt
+blocks order-level cancellation; shipped and delivered orders are also
+blocked.
+
+Shipment cancellation requires a booked shipment and a current provider
+capability. It is now blocked after courier handover or a terminal tracking
+event; those cases require manual return review, not order cancellation.
+An explicit normalized provider rejection is recorded as
+`cancellation_rejected` while retaining the booked state. A confirmed
+cancellation requires an explicit normalized `cancelled: true`; missing,
+malformed, or uncertain results remain `cancellation_unknown` and are never
+automatically retried.
+
+The [Delhivery Shipment Cancellation documentation](https://one.delhivery.com/developer-portal/document/b2c/detail/order-cancellation)
+documents `POST /api/p/edit` with JSON `waybill` and
+`cancellation: "true"`, using the server-side `Authorization: Token ...`
+header. Its documented production limit is 12,200 requests per five minutes
+per IP. Forward package statuses listed as eligible are `Manifested`,
+`In Transit`, and `Pending`; RVP `Scheduled` and REPL `Manifested`, `In
+Transit`, and `Pending` are also listed. The page says a forward cancellation
+before pickup remains `UD / Manifested`, while cancellation in `In Transit`
+or `Pending` remains `In Transit` with status type `RT` (Return to Origin).
+RVP `Scheduled` becomes `CN / Canceled`.
+
+The cancellation page does not publish an HTTP response schema or a
+cancellation-reconciliation contract. The request builder validates and
+prepares only the documented JSON body. Delhivery cancellation is hard-gated
+off in the adapter, including staging, until the response and reconciliation
+contracts are verified. No live request or cancellation was made. Existing
+orders and shipment states are not rewritten.
+
+#### Razorpay refund readiness
+
+Razorpay documents normal refunds at
+`POST /v1/payments/{payment_id}/refund`; only captured payments can be
+refunded. The optional `amount` is an integer in the currency's smallest
+unit; for INR this is paise. Omitting it means a full refund. Partial refunds
+must be below the payment amount, cannot exceed the remaining captured
+amount, and the documented minimum is INR 1.00. Responses may be `pending`,
+`processed`, or `failed`; request acceptance is not evidence that a refund
+was processed. Refunds can be listed with
+`GET /v1/payments/{payment_id}/refunds` (default 10, maximum `count` 100) or
+fetched by refund ID.
+
+Razorpay documents the `X-Refund-Idempotency` header for supported
+geographies including India. Keys must be at least 10 characters and contain
+only letters, digits, hyphens, or underscores. Retries must reuse the same
+key and identical body; each distinct refund needs its own key. The admin
+Refund Management workflow and persistent refund ledger are implemented.
+Refund requests use an explicit integer-paise amount, persisted idempotency
+key, and the remaining captured balance; no full refund is inferred from an
+omitted amount. External provider refunds are included in balance
+reconciliation, and pending or uncertain refunds reserve their amounts.
+Partial refunds do not mark the payment fully refunded until processed totals
+equal the captured amount.
+
+The existing Razorpay webhook verifies `X-Razorpay-Signature` as HMAC-SHA256
+over the raw request body using the configured webhook secret. It currently
+handles payment capture/failure and refund events `refund.created`,
+`refund.processed`, `refund.failed`, and `refund.speed_changed`, deduplicated
+by `x-razorpay-event-id`. Refund reconciliation and webhooks are separate
+from refund initiation.
+
+Refund execution is default-disabled by `RAZORPAY_REFUND_ENABLED`; the backend
+service and provider boundary enforce the flag, and admin confirmation cannot
+bypass it. Keep it unset or `false`. Actual refunds and production refund
+webhook registration have not been performed. See
+[Refund Management](./refund-management.md) for admin steps and activation
+requirements.
+
+#### Return-to-origin readiness
+
+The portal's Scan Push status list names return statuses `RT / In Transit`,
+`RT / Pending`, `RT / Dispatched`, and `DL / RTO`. These labels are not
+implemented as Delhivery mappings; the webhook authentication and payload
+contracts remain unresolved. Treat carrier status as a prompt for manual
+review, never as proof that goods reached a warehouse.
+
+Persistent warehouse return cases are implemented: one case per source
+shipment, multiple package/item lines, partial receipts and inspections, and
+an audited internal lifecycle independent of order, payment, shipment, and
+refund statuses. Administrators record externally verified RTO information;
+courier events never advance physical receipt or inspection. Only explicit
+physical receipt and inspection can establish received, sellable, damaged,
+missing, or mismatched quantities.
+
+Sellable inventory restoration uses the existing inventory ledger and is
+transactional and idempotent, but remains default-disabled by
+`RETURN_INVENTORY_RESTORATION_ENABLED`. Damaged, missing, and mismatched units
+are not restored. Refund decisions remain manual and separate; cases may
+record processed refund references or an audited no-refund outcome. Receipt
+and inspection never initiate a refund. The Returns and RTO queue and order
+details access the same case records. See
+[Warehouse Return and RTO Management](./return-management.md) for the
+operator workflow and database provisioning requirements.
+
+Duplicate prevention across orders, durable uncertain-attempt reconciliation,
+and accounting for manually/automatically scheduled pickups require a
+persistent pickup-request record and a cross-order warehouse/date guard.
+Nothing is provisioned or written for pickup scheduling. Before implementing
+that workflow, approve a minimal `ShippingPickupRequest` record containing
+warehouse and registered-location snapshots, pickup date/time, physical
+package count, included shipment keys, status (`started`, `confirmed`,
+`unknown`, `closed`, `failed`), safe provider outcome, and timestamps. Its
+minimum guard is a unique partial index on `{ warehouseId, pickupDate }` for
+requests not confirmed closed/failed; `unknown` must retain the guard until
+reconciled. The carrier provides no response/reconciliation schema in the
+reviewed documentation, so a timeout must remain blocked for manual
+reconciliation and must never be retried automatically.
+
 ## Package configuration template
 
 Set these on the server deployment environment; do not copy blank limits into
@@ -160,6 +345,43 @@ measured box dimensions or packing capacity for a carrier's published rules.
 The current planner uses the entered maximums to reject packages; it does not
 discover or synchronize carrier limits.
 
+## Shipping quote and checkout readiness
+
+The provider-independent quote path snapshots the normalized courier estimate
+and customer shipping charge separately. Its initial policy is exact
+pass-through with no markup or hidden fee; monetary values must be representable
+in whole paise. Configured free-shipping products remain free and are not
+reported as a zero-cost courier estimate. A missing, malformed, or unavailable
+rate blocks a chargeable quote rather than falling back to free shipping.
+Carrier GST treatment is deliberately recorded as unknown; business approval
+and the applicable tax treatment must be settled before activation.
+
+Chargeable prepaid quotes currently support exactly one planned package. A
+multi-package request is rejected until the carrier rate contract and package
+pricing behavior are verified. Test providers are injected only in isolated
+tests; production uses the configured provider adapter. Delhivery rate request
+and response mapping remains disabled pending its verified request fields,
+response schema, success/error conditions, currency/tax treatment, rounding,
+and reconciliation requirements.
+
+The server validates quote ownership, expiry, request and item fingerprints,
+calculates the order total, and snapshots the quote before creating the
+pending order. Razorpay uses that saved total in paise and checks the provider
+amount/currency against it. No payment, inventory settlement, or live carrier
+request was performed in this phase. Keep server-side
+`SHIPPING_CHECKOUT_ENABLED=false`; the frontend obtains this
+status from `/api/v1/shipping/checkout-status` and fails closed if it cannot be
+loaded. The Razorpay refund and return inventory-restoration flags also remain
+disabled.
+
+Automatic shipment booking still rejects non-zero shipping-charge orders.
+Manual Delhivery One dispatch is not represented by persistent shipment
+records yet. A separately approved workflow should require captured payment
+and consumed inventory, record the externally generated courier/AWB/tracking
+reference and dispatch/delivery evidence, keep an audit history, and prevent
+duplicate automated booking. No such records or status transitions are added
+here.
+
 ## Validation and operational restrictions
 
 No values are supplied for unknown physical limits, overhead, volumetric
@@ -167,4 +389,6 @@ divisor, or shipment package cap. Populate those only after operations confirms
 the applicable carrier/account rules and measures the actual packaging.
 Production checkout remains disabled. Consolidation is preview-only: no live
 Delhivery request, shipment creation, AWB allocation, automatic product
-correction, or packaging stock tracking is part of this setup.
+correction, or packaging stock tracking is part of this setup. No live
+Delhivery or Razorpay calls, shipment creation, AWB allocation, pickup
+scheduling, or refunds were performed as part of this readiness work.

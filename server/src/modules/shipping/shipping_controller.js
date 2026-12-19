@@ -1,4 +1,5 @@
 const { createShippingService } = require("./shipping_service");
+const { isShippingCheckoutEnabled } = require("./shipping_config");
 const { ShippingError } = require("./shipping_errors");
 const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
 const { createTrackingEventService } = require("./tracking_event_service");
@@ -37,6 +38,17 @@ const handleError = (res, error) => {
     response.details = error.details;
   }
   return res.status(statusCode).json(response);
+};
+
+const getCheckoutStatus = (_req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: { enabled: isShippingCheckoutEnabled() },
+    });
+  } catch (error) {
+    return handleError(res, error);
+  }
 };
 
 const checkServiceability = async (req, res) => {
@@ -161,6 +173,7 @@ const receiveTrackingWebhook = async (req, res) => {
 };
 
 module.exports = {
+  getCheckoutStatus,
   checkServiceability,
   checkPinCodeServiceability,
   checkPinCodeTransitEstimate,

@@ -60,6 +60,7 @@ export interface CustomerShipmentTimeline {
   providerId: string;
   trackingIdentifier: string | null;
   status: string;
+  lastFetchedAt: string | null;
   bookingState: string;
   events: CustomerTrackingEvent[];
 }

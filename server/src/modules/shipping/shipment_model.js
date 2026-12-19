@@ -176,6 +176,7 @@ const attemptSchema = new mongoose.Schema(
         "booking_confirmed",
         "booking_not_found",
         "cancellation_confirmed",
+        "cancellation_rejected",
         "shipment_active",
         "unknown",
         "cancellation_conflict",
@@ -372,6 +373,15 @@ const shipmentSchema = new mongoose.Schema(
   },
   { timestamps: true, autoIndex: false }
 );
+
+shipmentSchema.set("toJSON", {
+  transform(_document, result) {
+    if (result.providerId === "delhivery" && result.label) {
+      result.label.url = null;
+    }
+    return result;
+  },
+});
 
 shipmentSchema.index(
   { order: 1, shipmentKey: 1 },

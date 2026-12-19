@@ -16,9 +16,11 @@ const {
 const {
   DELHIVERY_ENDPOINT_REGISTRY,
 } = require("./delhivery_endpoint_registry");
+const { isValidAwb } = require("./delhivery_operations_preparation");
 
 const READ_ONLY_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_READ_ONLY_CACHE_ENTRIES = 1000;
+const DELHIVERY_CANCELLATION_RESPONSE_CONTRACT_VERIFIED = false;
 const READ_ONLY_RATE_WINDOW_MS = 5 * 60 * 1000;
 const READ_ONLY_OPERATION_BUDGETS = {
   serviceability: {
@@ -39,6 +41,8 @@ const READ_ONLY_DIAGNOSTIC_OPERATIONS = new Set([
   "rateEstimate",
   "expectedTat",
 ]);
+const DELHIVERY_LABEL_RESPONSE_CONTRACT_VERIFIED = false;
+const DELHIVERY_TRACKING_RESPONSE_CONTRACT_VERIFIED = false;
 
 const OPERATION_CONFIG = {
   serviceability: {
@@ -253,20 +257,84 @@ const createDefaultExpressContract = () => ({
     };
   },
   buildTrackingRequest(input) {
-    const waybill =
-      typeof input?.awb === "string" ? input.awb.trim() : "";
-    if (!waybill || waybill.length > 100) {
+    const rawWaybills = input?.awbs ?? input?.awb;
+    const waybills = Array.isArray(rawWaybills)
+      ? rawWaybills
+      : typeof rawWaybills === "string"
+        ? rawWaybills.split(",")
+        : [];
+    const normalizedWaybills = waybills.map((waybill) =>
+      typeof waybill === "string" ? waybill.trim() : ""
+    );
+    if (
+      normalizedWaybills.length < 1 ||
+      normalizedWaybills.length > 50 ||
+      normalizedWaybills.some(
+        (waybill, index) =>
+          !waybill ||
+          waybill.length > 100 ||
+          /[\u0000-\u001f\u007f,]/.test(waybill) ||
+          waybills[index] !== waybill
+      ) ||
+      new Set(normalizedWaybills).size !== normalizedWaybills.length
+    ) {
       throw new ShippingError(
-        "A valid waybill is required to request Delhivery tracking.",
+        "Delhivery tracking requires 1-50 distinct, valid waybill strings.",
         400,
         "SHIPPING_TRACKING_WAYBILL_INVALID"
       );
     }
+    const params = { waybill: normalizedWaybills.join(",") };
+    if (input?.refIds !== undefined && input.refIds !== null) {
+      if (
+        typeof input.refIds !== "string" ||
+        /[\u0000-\u001f\u007f]/.test(input.refIds)
+      ) {
+        throw new ShippingError(
+          "Delhivery tracking reference IDs must be a string.",
+          400,
+          "SHIPPING_TRACKING_REFERENCE_INVALID"
+        );
+      }
+      if (input.refIds.trim()) params.ref_ids = input.refIds.trim();
+    }
     return {
       method: DELHIVERY_ENDPOINT_REGISTRY.tracking.method,
       path: DELHIVERY_ENDPOINT_REGISTRY.tracking.path,
-      params: { waybill },
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      params,
     };
+  },
+  buildCancellationRequest(input) {
+    if (!isValidAwb(input?.awb)) {
+      throw new ShippingError(
+        "A valid Delhivery waybill is required to prepare cancellation.",
+        400,
+        "DELHIVERY_CANCELLATION_AWB_INVALID"
+      );
+    }
+    return {
+      method: DELHIVERY_ENDPOINT_REGISTRY.cancelShipment.method,
+      path: DELHIVERY_ENDPOINT_REGISTRY.cancelShipment.path,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      data: {
+        waybill: input.awb,
+        cancellation: "true",
+      },
+    };
+  },
+  mapCancellationResponse() {
+    throw new ShippingError(
+      "Delhivery cancellation remains unavailable until its response contract is verified.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED"
+    );
   },
   mapTrackingResponse() {
     throw new ShippingError(
@@ -381,6 +449,24 @@ const createDelhiveryAdapter = ({
     contract?.verified === true;
 
   const hasVerifiedOperation = (operation) => {
+    if (
+      operation === "retrieveLabel" &&
+      !DELHIVERY_LABEL_RESPONSE_CONTRACT_VERIFIED
+    ) {
+      return false;
+    }
+    if (
+      operation === "trackShipment" &&
+      !DELHIVERY_TRACKING_RESPONSE_CONTRACT_VERIFIED
+    ) {
+      return false;
+    }
+    if (
+      operation === "cancelShipment" &&
+      !DELHIVERY_CANCELLATION_RESPONSE_CONTRACT_VERIFIED
+    ) {
+      return false;
+    }
     const operationConfig = OPERATION_CONFIG[operation];
     return (
       hasVerifiedContract() &&

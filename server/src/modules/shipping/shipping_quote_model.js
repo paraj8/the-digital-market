@@ -1,5 +1,35 @@
 const mongoose = require("mongoose");
 
+const pricingPolicySchema = new mongoose.Schema(
+  {
+    policy: {
+      type: String,
+      enum: [
+        "configured_free",
+        "courier_estimate_pass_through",
+        "not_required",
+      ],
+      required: true,
+    },
+    version: { type: Number, required: true, min: 1 },
+    markupPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Shipping markup must be stored as whole paise.",
+      },
+    },
+    carrierTaxTreatment: {
+      type: String,
+      enum: ["unknown"],
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
 const destinationSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true },
@@ -33,6 +63,7 @@ const allocationSchema = new mongoose.Schema(
       type: String,
       enum: ["free", "charge"],
       default: "free",
+      immutable: true,
     },
     warehouse: {
       warehouseId: {
@@ -131,6 +162,12 @@ const packageSchema = new mongoose.Schema(
       },
       min: 1,
     },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+      immutable: true,
+    },
     actualWeightKg: { type: Number, required: true, min: 0 },
     volumetricWeightKg: { type: Number, required: true, min: 0 },
     chargeableWeightKg: { type: Number, required: true, min: 0 },
@@ -171,47 +208,89 @@ const shippingQuoteSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
+      immutable: true,
     },
     request: {
       addressId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Address",
         required: true,
+        immutable: true,
       },
-      mode: { type: String, enum: ["cart", "buyNow"], required: true },
+      mode: {
+        type: String,
+        enum: ["cart", "buyNow"],
+        required: true,
+        immutable: true,
+      },
       productId: {
         type: mongoose.Schema.Types.ObjectId,
         default: null,
+        immutable: true,
       },
       variantId: {
         type: mongoose.Schema.Types.ObjectId,
         default: null,
+        immutable: true,
       },
-      quantity: { type: Number, default: null },
+      quantity: { type: Number, default: null, immutable: true },
     },
-    destination: { type: destinationSchema, required: true },
-    allocations: { type: [allocationSchema], default: [] },
+    destination: {
+      type: destinationSchema,
+      required: true,
+      immutable: true,
+    },
+    allocations: {
+      type: [allocationSchema],
+      default: [],
+      immutable: true,
+    },
     packagePlan: {
       packingPlanVersion: {
         type: Number,
         enum: [1, 2],
         default: 1,
+        immutable: true,
       },
-      fingerprint: { type: String, default: null },
-      packingMethod: { type: String, required: true },
-      packingNote: { type: String, required: true },
-      packages: { type: [packageSchema], default: [] },
+      fingerprint: { type: String, default: null, immutable: true },
+      packingMethod: { type: String, required: true, immutable: true },
+      packingNote: { type: String, required: true, immutable: true },
+      packages: {
+        type: [packageSchema],
+        default: [],
+        immutable: true,
+      },
     },
-    providerOptions: { type: [providerOptionSchema], default: [] },
+    providerOptions: {
+      type: [providerOptionSchema],
+      default: [],
+      immutable: true,
+    },
+    shippingMethod: {
+      type: String,
+      enum: ["none", "free", "charge"],
+      default: null,
+      immutable: true,
+    },
+    pricingPolicy: {
+      type: pricingPolicySchema,
+      default: undefined,
+      immutable: true,
+    },
     selection: {
       mode: {
         type: String,
         enum: ["automatic", "admin_override"],
         default: "automatic",
+        immutable: true,
       },
-      providerId: { type: String, default: null },
-      reason: { type: String, default: null },
-      comparisons: { type: [providerOptionSchema], default: [] },
+      providerId: { type: String, default: null, immutable: true },
+      reason: { type: String, default: null, immutable: true },
+      comparisons: {
+        type: [providerOptionSchema],
+        default: [],
+        immutable: true,
+      },
       override: {
         adminUserId: {
           type: mongoose.Schema.Types.ObjectId,
@@ -227,17 +306,32 @@ const shippingQuoteSchema = new mongoose.Schema(
       required: true,
       default: 0,
       min: 0,
+      immutable: true,
       validate: {
-        validator: (value) => value === 0,
-        message: "Customer shipping charge must remain zero.",
+        validator: (value) =>
+          Number.isFinite(value) &&
+          Math.abs(value * 100 - Math.round(value * 100)) <= 1e-7,
+        message: "Customer shipping charge must be representable in paise.",
       },
     },
     quotedCourierCost: {
-      amount: { type: Number, required: true, min: 0 },
-      currency: { type: String, required: true },
+      amount: {
+        type: Number,
+        default: null,
+        min: 0,
+        immutable: true,
+        validate: {
+          validator: (value) =>
+            value == null ||
+            (Number.isFinite(value) &&
+              Math.abs(value * 100 - Math.round(value * 100)) <= 1e-7),
+          message: "Courier estimate must be representable in paise.",
+        },
+      },
+      currency: { type: String, default: null, immutable: true },
     },
-    inputFingerprint: { type: String, required: true },
-    expiresAt: { type: Date, required: true },
+    inputFingerprint: { type: String, required: true, immutable: true },
+    expiresAt: { type: Date, required: true, immutable: true },
     boundOrder: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Order",

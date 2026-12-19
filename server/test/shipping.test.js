@@ -23,11 +23,16 @@ const {
   createShippingService,
   checkProviderServiceability,
   prepareShippingInput,
+  resolveShippingQuotePricing,
 } = require("../src/modules/shipping/shipping_service");
 const {
   assertCheckoutItemsMatchQuote,
   assertNoClientTotals,
+  buildOrderShippingQuoteSnapshot,
 } = require("../src/modules/orders/order_services/order_creation_service");
+const {
+  calculateOrderTotal,
+} = require("../src/modules/orders/order_services/order_calculation_service");
 const {
   toPaise,
   getRazorpayPaymentExpectation,
@@ -1369,7 +1374,9 @@ test("free-shipping quote keeps customer charge at zero and creates no reservati
   );
   assert.equal(quote.selectedCourier, null);
   assert.equal(quote.customerShippingCharge, 0);
-  assert.equal(quote.quotedCourierCost.amount, 0);
+  assert.equal(quote.quotedCourierCost.amount, null);
+  assert.equal(quote.quotedCourierCost.currency, null);
+  assert.equal(quote.pricingPolicy.policy, "configured_free");
   assert.equal(quote.quoteOnly, true);
   assert.equal(quote.reservationCreated, false);
   assert.equal(savedQuote.customerShippingCharge, 0);
@@ -1380,23 +1387,198 @@ test("free-shipping quote keeps customer charge at zero and creates no reservati
   );
 });
 
-test("chargeable shipping fails closed when no verified customer rate is configured", async () => {
+test("chargeable shipping quote passes through an injected estimate and snapshots the variant package", async () => {
   const context = makeContext();
-  context.items[0].product.shippingChargeType = "charge";
-  context.items[0].product.shippingRequired = true;
+  const variantId = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const variant = verifyVariantMeasurements(product, {
+    _id: variantId,
+    weight: 1.25,
+    length: 12,
+    width: 8,
+    height: 5,
+    isActive: true,
+  });
+  context.items[0].product = {
+    ...product,
+    shippingChargeType: "charge",
+    variants: [variant],
+  };
+  context.items[0].variantId = variantId;
+  context.inventoryRows[0].variantId = variantId;
+  let savedQuote;
+  const provider = makeProvider({
+    id: "mock-shipping-provider",
+    cost: 125.25,
+    eta: 3,
+  });
   const service = createShippingService({
-    providers: [makeProvider({ id: "delhivery", cost: 125, eta: 3 })],
+    providers: [provider],
     contextLoader: async () => context,
     configLoader: () => config,
+    checkoutEnabled: () => true,
+    quoteStore: {
+      create: async (document) => {
+        savedQuote = {
+          ...document,
+          _id: "eeeeeeeeeeeeeeeeeeeeeeee",
+        };
+        return savedQuote;
+      },
+    },
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
   });
+  const quote = await service.createQuote(
+    "ffffffffffffffffffffffff",
+    { addressId: "dddddddddddddddddddddddd", mode: "cart" }
+  );
+  assert.equal(quote.selectedCourier, "mock-shipping-provider");
+  assert.equal(quote.customerShippingCharge, 125.25);
+  assert.deepEqual(quote.quotedCourierCost, {
+    amount: 125.25,
+    currency: "INR",
+  });
+  assert.deepEqual(quote.pricingPolicy, {
+    policy: "courier_estimate_pass_through",
+    version: 1,
+    markupPaise: 0,
+    carrierTaxTreatment: "unknown",
+  });
+  assert.equal(quote.packagePlan.packages.length, 1);
+  assert.equal(quote.packagePlan.packages[0].variantId, variantId);
+  assert.equal(quote.packagePlan.packages[0].actualWeightKg, 1.45);
+  assert.equal(savedQuote.allocations[0].shippingChargeType, "charge");
+
+  const pricing = resolveShippingQuotePricing(savedQuote);
+  assert.equal(pricing.customerShippingCharge, 125.25);
+  const totals = calculateOrderTotal({
+    subtotal: 500,
+    discount: 50,
+    shippingCharge: pricing.customerShippingCharge,
+  });
+  assert.deepEqual(totals, {
+    tax: 0,
+    totalAmount: 575.25,
+  });
+  assert.equal(toPaise(totals.totalAmount), 57525);
+  const snapshot = buildOrderShippingQuoteSnapshot(savedQuote, pricing);
+  assert.equal(snapshot.customerShippingCharge, 125.25);
+  assert.equal(snapshot.quotedCourierCost.amount, 125.25);
+  assert.equal(snapshot.packages[0].variantId, variantId);
+  const order = new Order({
+    user: "ffffffffffffffffffffffff",
+    shippingAddress: "dddddddddddddddddddddddd",
+    shippingQuote: savedQuote._id,
+    shippingQuoteSnapshot: snapshot,
+    shippingMethod: pricing.shippingMethod,
+    customerShippingCharge: pricing.customerShippingCharge,
+    shippingCharge: pricing.customerShippingCharge,
+    subtotal: 500,
+    totalAmount: totals.totalAmount,
+  });
+  await order.validate();
+  assert.equal(order.shippingQuoteSnapshot.customerShippingCharge, 125.25);
+  assert.deepEqual(
+    getRazorpayPaymentExpectation({
+      totalAmount: order.totalAmount,
+    }),
+    {
+      amountPaise: 57525,
+      currency: "INR",
+      orderTotalPaise: 57525,
+      matchesOrderTotal: true,
+    }
+  );
+
+  const tamperedQuote = {
+    ...savedQuote,
+    customerShippingCharge: 0,
+  };
+  assert.throws(
+    () => resolveShippingQuotePricing(tamperedQuote),
+    { code: "SHIPPING_QUOTE_INVALID" }
+  );
+});
+
+test("chargeable quotes reject invalid, unavailable, failing and multi-package rate requests", async () => {
+  const createQuote = async ({ provider, quantity = 1 } = {}) => {
+    const context = makeContext();
+    context.items[0].product.shippingChargeType = "charge";
+    context.items[0].quantity = quantity;
+    context.inventoryRows[0].quantity = 10;
+    return createShippingService({
+      providers: provider ? [provider] : [],
+      contextLoader: async () => context,
+      configLoader: () => config,
+      checkoutEnabled: () => true,
+    }).createQuote("ffffffffffffffffffffffff", {
+      addressId: "dddddddddddddddddddddddd",
+      mode: "cart",
+    });
+  };
+
   await assert.rejects(
     () =>
-      service.createQuote(
-        "ffffffffffffffffffffffff",
-        { addressId: "dddddddddddddddddddddddd", mode: "cart" }
-      ),
-    (error) =>
-      error.code === "SHIPPING_CUSTOMER_RATE_NOT_CONFIGURED"
+      createQuote({
+        provider: {
+          ...makeProvider({ id: "malformed", cost: 1.005 }),
+        },
+      }),
+    { code: "SHIPPING_PROVIDER_RESPONSE_INVALID" }
+  );
+  await assert.rejects(
+    () =>
+      createQuote({
+        provider: makeProvider({
+          id: "unavailable",
+          serviceable: false,
+        }),
+      }),
+    { code: "NO_ELIGIBLE_PROVIDER" }
+  );
+  await assert.rejects(
+    () =>
+      createQuote({
+        provider: {
+          ...makeProvider({ id: "provider-failure" }),
+          rateEstimate: async () => {
+            throw new Error("mock provider failure");
+          },
+        },
+      }),
+    { code: "SHIPPING_PROVIDER_UNAVAILABLE" }
+  );
+  await assert.rejects(
+    () =>
+      createQuote({
+        provider: makeProvider({ id: "single-package-only" }),
+        quantity: 2,
+      }),
+    { code: "SHIPPING_RATE_PACKAGE_COUNT_UNSUPPORTED" }
+  );
+});
+
+test("zero courier rates remain distinct from unavailable estimates", async () => {
+  const context = makeContext();
+  context.items[0].product.shippingChargeType = "charge";
+  const service = createShippingService({
+    providers: [makeProvider({ id: "zero-rate", cost: 0 })],
+    contextLoader: async () => context,
+    configLoader: () => config,
+    checkoutEnabled: () => true,
+    quoteStore: { create: async (document) => document },
+  });
+  const quote = await service.createQuote(
+    "ffffffffffffffffffffffff",
+    { addressId: "dddddddddddddddddddddddd", mode: "cart" }
+  );
+  assert.equal(quote.customerShippingCharge, 0);
+  assert.deepEqual(quote.quotedCourierCost, {
+    amount: 0,
+    currency: "INR",
+  });
+  assert.equal(
+    quote.pricingPolicy.policy,
+    "courier_estimate_pass_through"
   );
 });
 
@@ -1414,11 +1596,72 @@ test("shipping quote schema validates snapshots and exposes expiry indexes", asy
       packages: [],
     },
     customerShippingCharge: 0,
-    quotedCourierCost: { amount: 0, currency: "INR" },
+    quotedCourierCost: { amount: null, currency: null },
+    shippingMethod: "free",
+    pricingPolicy: {
+      policy: "configured_free",
+      version: 1,
+      markupPaise: 0,
+      carrierTaxTreatment: "unknown",
+    },
     inputFingerprint: "a".repeat(64),
     expiresAt: new Date("2026-01-01T00:15:00.000Z"),
   });
   await quote.validate();
+
+  const chargeQuote = new ShippingQuote({
+    user: "ffffffffffffffffffffffff",
+    request: {
+      addressId: "dddddddddddddddddddddddd",
+      mode: "cart",
+    },
+    destination: makeContext().destination,
+    packagePlan: {
+      packingMethod: "one_ready_to_ship_unit_per_package",
+      packingNote: "Simple package plan.",
+      packages: [
+        {
+          packageNumber: 1,
+          orderItemIndex: 0,
+          productId: product._id,
+          variantId: null,
+          warehouseId: warehouseA._id,
+          shippingChargeType: "charge",
+          quantity: 1,
+          actualWeightKg: 2.2,
+          volumetricWeightKg: 1,
+          chargeableWeightKg: 2.2,
+          lengthCm: 41.5,
+          widthCm: 21.5,
+          heightCm: 11.5,
+          volumeCm3: 10274.375,
+        },
+      ],
+    },
+    shippingMethod: "charge",
+    pricingPolicy: {
+      policy: "courier_estimate_pass_through",
+      version: 1,
+      markupPaise: 0,
+      carrierTaxTreatment: "unknown",
+    },
+    customerShippingCharge: 125.25,
+    quotedCourierCost: {
+      amount: 125.25,
+      currency: "INR",
+    },
+    inputFingerprint: "b".repeat(64),
+    expiresAt: new Date("2026-01-01T00:15:00.000Z"),
+  });
+  await chargeQuote.validate();
+  assert.equal(chargeQuote.customerShippingCharge, 125.25);
+
+  const invalidPrecisionQuote = new ShippingQuote({
+    ...chargeQuote.toObject(),
+    customerShippingCharge: 1.005,
+  });
+  await assert.rejects(invalidPrecisionQuote.validate());
+
   assert.ok(
     ShippingQuote.schema.indexes().some(
       ([index]) => index.user === 1 && index.createdAt === -1
@@ -2408,7 +2651,7 @@ test("Delhivery production enables verified TAT while keeping other operations b
   );
   await assert.rejects(
     adapter.trackShipment({ awb: "TEST-WAYBILL" }),
-    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
+    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
   );
   await assert.rejects(adapter.createShipment({}), {
     code: "SHIPPING_OPERATION_UNSUPPORTED",
@@ -2806,15 +3049,28 @@ test("Delhivery redirects are sanitized and never followed or retried", async ()
   assert.equal(requestCount, 1);
 });
 
-test("Delhivery tracking uses the documented staging waybill request and rejects unknown response schemas", async () => {
-  let requestOptions;
+test("Delhivery tracking prepares the documented request while polling remains disabled", async () => {
+  const contract = createDefaultExpressContract();
+  const request = contract.buildTrackingRequest({
+    awb: "TEST-ONLY-WAYBILL",
+  });
+  assert.equal(request.method, "GET");
+  assert.equal(
+    request.path,
+    "/api/v1/packages/json/"
+  );
+  assert.deepEqual(request.params, {
+    waybill: "TEST-ONLY-WAYBILL",
+  });
+
+  let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
       DELHIVERY_EXPRESS_TOKEN: "test-token",
     },
-    httpClient: async (options) => {
-      requestOptions = options;
+    httpClient: async () => {
+      requestCount += 1;
       return { data: {} };
     },
   });
@@ -2822,61 +3078,34 @@ test("Delhivery tracking uses the documented staging waybill request and rejects
 
   await assert.rejects(
     adapter.trackShipment({ awb: "TEST-ONLY-WAYBILL" }),
-    (error) => {
-      assert.equal(error.code, "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED");
-      assert.match(error.message, /response mapping is unsupported/i);
-      return true;
-    }
+    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
   );
-  assert.equal(requestOptions.method, "GET");
-  assert.equal(
-    requestOptions.url,
-    "https://staging-express.delhivery.com/api/v1/packages/json/"
-  );
-  assert.deepEqual(requestOptions.params, {
-    waybill: "TEST-ONLY-WAYBILL",
-  });
-  assert.equal(
-    requestOptions.headers.Authorization,
-    "Token test-token"
-  );
-  assert.equal(requestOptions.maxRedirects, 0);
+  assert.equal(requestCount, 0);
 });
 
-test("Delhivery tracking requires a waybill and redacts provider authentication failures", async () => {
+test("Delhivery tracking builder validates waybills before any carrier request", async () => {
   let requestCount = 0;
-  const rawToken = "test-only-token";
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: rawToken,
+      DELHIVERY_EXPRESS_TOKEN: "test-only-token",
     },
     httpClient: async () => {
       requestCount += 1;
-      const error = new Error(rawToken);
-      error.response = {
-        status: 401,
-        data: { detail: rawToken },
-      };
-      throw error;
     },
   });
 
-  await assert.rejects(
-    adapter.trackShipment({ awb: " " }),
+  assert.throws(
+    () => createDefaultExpressContract().buildTrackingRequest({ awb: " " }),
     { code: "SHIPPING_TRACKING_WAYBILL_INVALID" }
   );
   assert.equal(requestCount, 0);
 
   await assert.rejects(
     adapter.trackShipment({ awb: "TEST-ONLY-WAYBILL" }),
-    (error) => {
-      assert.equal(error.code, "SHIPPING_PROVIDER_AUTH_FAILED");
-      assert.equal(error.message.includes(rawToken), false);
-      return true;
-    }
+    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
   );
-  assert.equal(requestCount, 1);
+  assert.equal(requestCount, 0);
 });
 
 test("Delhivery treats resolved redirect responses as sanitized errors", async () => {
@@ -3058,4 +3287,46 @@ test("Delhivery cancellation reconciliation requires an explicit verified capabi
       ),
     { code: "SHIPPING_PROVIDER_RESPONSE_INVALID" }
   );
+});
+
+test("Delhivery cancellation request is prepared from the documented JSON contract but remains disabled", async () => {
+  const contract = createDefaultExpressContract();
+  assert.deepEqual(contract.buildCancellationRequest({ awb: "TEST-WAYBILL" }), {
+    method: "POST",
+    path: "/api/p/edit",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    data: {
+      waybill: "TEST-WAYBILL",
+      cancellation: "true",
+    },
+  });
+  assert.throws(
+    () => contract.buildCancellationRequest({ awb: " " }),
+    { code: "DELHIVERY_CANCELLATION_AWB_INVALID" }
+  );
+  assert.throws(
+    () => contract.mapCancellationResponse({ status: "cancelled" }),
+    { code: "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED" }
+  );
+
+  let requestCount = 0;
+  const adapter = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+      DELHIVERY_EXPRESS_TOKEN: "synthetic-token-for-test",
+    },
+    httpClient: async () => {
+      requestCount += 1;
+      return { data: {} };
+    },
+  });
+  assert.equal(adapter.getCapabilities().cancellation, false);
+  await assert.rejects(
+    adapter.cancelShipment({ awb: "TEST-WAYBILL" }),
+    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
+  );
+  assert.equal(requestCount, 0);
 });

@@ -65,6 +65,12 @@ function OrderTrackingTimeline({ orderId }: { orderId: string }) {
                     ? ` · Tracking ID ${shipment.trackingIdentifier}`
                     : ""}
                 </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Last successful tracking refresh:{" "}
+                  {shipment.lastFetchedAt
+                    ? new Date(shipment.lastFetchedAt).toLocaleString("en-IN")
+                    : "Unavailable"}
+                </p>
               </div>
               {shipment.status === "exception" ||
               shipment.status === "lost" ? (
@@ -73,6 +79,12 @@ function OrderTrackingTimeline({ orderId }: { orderId: string }) {
                 </span>
               ) : null}
             </div>
+
+            {shipment.status === "unknown" && (
+              <p className="mt-3 text-sm text-slate-400">
+                Current courier status is not available yet.
+              </p>
+            )}
 
             {shipment.events.length ? (
               <ol className="mt-4 space-y-3 border-l border-white/10 pl-4">

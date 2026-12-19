@@ -36,6 +36,21 @@ const getOrderActionEligibility = (order, { hasShipmentAttempt = false } = {}) =
         : hasShipmentAttempt
           ? "A courier booking attempt exists. Review shipment operations before taking action."
           : null;
+  const refundReviewEligible =
+    order.paymentMethod === "Razorpay" &&
+    order.paymentStatus === "paid" &&
+    order.paymentCaptureStatus === "captured" &&
+    Boolean(order.razorpayPaymentId);
+  const refundReviewReason = refundReviewEligible
+    ? "Captured Razorpay payment is available for review. Verify the provider refund balance in Refund Management before approving any refund."
+    : order.paymentMethod !== "Razorpay"
+      ? "Refund review is not prepared for this payment method."
+      : order.paymentStatus === "refunded"
+        ? "The order has a refunded status. Reconcile provider refund history in Refund Management before further action."
+        : order.paymentStatus !== "paid" ||
+            order.paymentCaptureStatus !== "captured"
+          ? "A captured payment is required before refund eligibility can be reviewed."
+          : "A verified Razorpay payment reference is missing.";
 
   return {
     confirmOrder: {
@@ -45,6 +60,10 @@ const getOrderActionEligibility = (order, { hasShipmentAttempt = false } = {}) =
     cancelOrder: {
       available: cancellationReason === null,
       reason: cancellationReason,
+    },
+    refundReview: {
+      eligible: refundReviewEligible,
+      reason: refundReviewReason,
     },
   };
 };

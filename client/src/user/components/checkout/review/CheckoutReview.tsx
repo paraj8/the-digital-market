@@ -24,11 +24,19 @@ interface CheckoutReviewProps {
   discountQueryError: string | null;
   paymentMethod: PaymentMethod;
   deliveryEstimate?: string | null;
+  shippingLabel?: string;
+  confirmLabel?: string;
   showShipping?: boolean;
   onConfirm: () => void | Promise<void>;
   confirming?: boolean;
   verificationPending?: boolean;
 }
+
+const formatPrice = (amount: number) =>
+  `₹${amount.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 
 function CheckoutReview({
   items,
@@ -41,6 +49,8 @@ function CheckoutReview({
   discountQueryError,
   paymentMethod,
   deliveryEstimate = null,
+  shippingLabel,
+  confirmLabel = "Confirm & Pay",
   showShipping = true,
   onConfirm,
   confirming = false,
@@ -144,22 +154,13 @@ function CheckoutReview({
 
                 <div className="text-right">
                   <p className="font-semibold">
-                    ₹
-                    {itemTotal.toLocaleString(
-                      "en-IN"
-                    )}
+                    {formatPrice(itemTotal)}
                   </p>
 
                   {item.price >
                     item.salePrice && (
                     <p className="mt-1 text-xs text-slate-500 line-through">
-                      ₹
-                      {(
-                        item.price *
-                        item.quantity
-                      ).toLocaleString(
-                        "en-IN"
-                      )}
+                      {formatPrice(item.price * item.quantity)}
                     </p>
                   )}
                 </div>
@@ -293,10 +294,7 @@ function CheckoutReview({
             </span>
 
             <span>
-              ₹
-              {summary.subtotal.toLocaleString(
-                "en-IN"
-              )}
+              {formatPrice(summary.subtotal)}
             </span>
           </div>
 
@@ -307,9 +305,7 @@ function CheckoutReview({
               <span className="text-slate-400">Product Savings (included)</span>
 
               <span className="text-slate-300">
-                {summary.discount.toLocaleString(
-                  "en-IN"
-                )}
+                {formatPrice(summary.discount)}
               </span>
             </div>
           )}
@@ -320,7 +316,7 @@ function CheckoutReview({
                 Additional Discount{additionalDiscountName ? ` · ${additionalDiscountName}` : ""}
               </span>
               <span className="text-green-400">
-                - ₹{additionalDiscount.toLocaleString("en-IN")}
+                - {formatPrice(additionalDiscount)}
               </span>
             </div>
           )}
@@ -329,7 +325,7 @@ function CheckoutReview({
             <div className="flex justify-between">
               <span className="text-slate-400">Coupon Discount · {couponCode}</span>
               <span className="text-green-400">
-                - ₹{couponDiscount.toLocaleString("en-IN")}
+                - {formatPrice(couponDiscount)}
               </span>
             </div>
           )}
@@ -361,11 +357,8 @@ function CheckoutReview({
               </span>
 
               <span>
-                {summary.shipping === 0
-                  ? "Free"
-                  : `₹${summary.shipping.toLocaleString(
-                      "en-IN"
-                    )}`}
+                {shippingLabel ??
+                  formatPrice(summary.shipping)}
               </span>
             </div>
           )}
@@ -394,7 +387,12 @@ function CheckoutReview({
               </span>
 
               <span className="text-xl font-bold">
-                ₹{Math.max(0, summary.total - additionalDiscount - couponDiscount).toLocaleString("en-IN")}
+                {formatPrice(
+                  Math.max(
+                    0,
+                    summary.total - additionalDiscount - couponDiscount
+                  )
+                )}
               </span>
             </div>
           </div>
@@ -445,7 +443,7 @@ function CheckoutReview({
             Processing Payment...
           </>
         ) : (
-          "Confirm & Pay"
+          confirmLabel
         )}
       </button>
     </div>
