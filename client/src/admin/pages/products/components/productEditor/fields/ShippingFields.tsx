@@ -22,7 +22,14 @@ function ShippingFields({
         </h3>
 
         <p className="mt-1 text-xs text-gray-400">
-          Enter measurements for one packed, ready-to-ship unit.
+          Measure one complete sellable unit without the outer shipping
+          carton. Enter weight in grams and dimensions in centimetres; package
+          overhead is added by the shipping planner.
+        </p>
+        <p className="mt-2 text-xs text-amber-200">
+          Saving measurements does not verify them.                               After saving, open Admin &gt; Products &gt; Shipping Measurements,
+          search this product, then review and confirm
+          its physical measurements before dynamic checkout can use them.
         </p>
       </div>
 

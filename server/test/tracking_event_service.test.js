@@ -318,24 +318,40 @@ test("exception and lost events remain operational and never cancel the order", 
   assert.notEqual(fixture.order.orderStatus, "cancelled");
 });
 
-test("unknown return events are quarantined without refund or inventory changes", async () => {
+test("normalized courier RTO status is tracked without refund or inventory changes", async () => {
   const fixture = makeFixture();
   fixture.shipment.providerId = "delhivery";
+  fixture.shipment.tracking.status = "in_transit";
+  fixture.shipment.tracking.handedOverAt = new Date(
+    "2026-02-01T09:00:00.000Z"
+  );
+  fixture.order.orderStatus = "shipped";
   fixture.order.paymentStatus = "paid";
   fixture.order.inventoryStatus = "deducted";
   const received = await fixture.service.ingestEvent(
     input(
-      event("unknown", "2026-02-01T10:00:00.000Z", {
-        eventCode: "RT RTO",
-        providerEventId: "unmapped-return",
+      event("return_to_origin", "2026-02-01T10:00:00.000Z", {
+        eventCode: "RT|In Transit",
+        providerEventId: "documented-return",
+      }),
+      { providerId: "delhivery" }
+    )
+  );
+  const regression = await fixture.service.ingestEvent(
+    input(
+      event("in_transit", "2026-02-01T11:00:00.000Z", {
+        eventCode: "UD|In Transit",
+        providerEventId: "late-forward-event",
       }),
       { providerId: "delhivery" }
     )
   );
 
-  assert.equal(received.event.processingStatus, "ignored");
-  assert.equal(fixture.shipment.tracking.status, "unknown");
-  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(received.event.processingStatus, "accepted");
+  assert.equal(regression.event.processingStatus, "ignored");
+  assert.equal(fixture.shipment.tracking.status, "return_to_origin");
+  assert.equal(fixture.order.orderStatus, "shipped");
+  assert.equal(fixture.order.fulfilmentStatus, "tracking_exception");
   assert.equal(fixture.order.paymentStatus, "paid");
   assert.equal(fixture.order.inventoryStatus, "deducted");
 });

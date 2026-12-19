@@ -4,8 +4,13 @@ const HANDED_OVER_STATES = new Set([
   "out_for_delivery",
   "delivery_attempted",
   "delivered",
+  "return_to_origin",
 ]);
-const EXCEPTION_STATES = new Set(["exception", "lost"]);
+const EXCEPTION_STATES = new Set([
+  "exception",
+  "lost",
+  "return_to_origin",
+]);
 
 const hasBeenHandedOver = (shipment) =>
   Boolean(shipment.tracking?.handedOverAt) ||

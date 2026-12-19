@@ -632,7 +632,11 @@ const buildAllocationPreview = (allocations) =>
     quantity: allocation.quantity,
   }));
 
-const getProviderRequest = (group, destination) => ({
+const getProviderRequest = (
+  group,
+  destination,
+  volumetricDivisorCm3PerKg = null
+) => ({
   origin: {
     postalCode: group.warehouse.postalCode,
     city: group.warehouse.city,
@@ -643,7 +647,10 @@ const getProviderRequest = (group, destination) => ({
     postalCode: destination.postalCode,
     country: destination.country,
   },
+  shippingMode: "S",
+  shipmentStatus: "Delivered",
   paymentMode: "prepaid",
+  volumetricDivisorCm3PerKg,
   packages: group.packages.map((packageItem) => ({
     actualWeightKg: packageItem.actualWeightKg,
     volumetricWeightKg: packageItem.volumetricWeightKg,
@@ -707,7 +714,12 @@ const checkProviderServiceability = async (
   };
 };
 
-const getProviderRates = async (providers, groups, destination) => {
+const getProviderRates = async (
+  providers,
+  groups,
+  destination,
+  volumetricDivisorCm3PerKg
+) => {
   if (groups.length === 0) {
     return [];
   }
@@ -738,7 +750,11 @@ const getProviderRates = async (providers, groups, destination) => {
         const rates = await Promise.all(
           groups.map((group) =>
             provider.rateEstimate(
-              getProviderRequest(group, destination)
+              getProviderRequest(
+                group,
+                destination,
+                volumetricDivisorCm3PerKg
+              )
             )
           )
         );
@@ -788,8 +804,37 @@ const getProviderRates = async (providers, groups, destination) => {
             "SHIPPING_PROVIDER_RESPONSE_INVALID"
           );
         }
-        const deliveryDays = normalizedRates
-          .map((rate) => rate.estimatedDeliveryDays)
+        const estimatedTatDays = await Promise.all(
+          groups.map(async (group) => {
+            if (typeof provider.expectedTat !== "function") return null;
+            try {
+              const estimate = await provider.expectedTat({
+                origin: {
+                  postalCode: group.warehouse.postalCode,
+                },
+                destination: {
+                  postalCode: destination.postalCode,
+                },
+                transportMode: "S",
+              });
+              return Number.isFinite(estimate?.tatDays) &&
+                estimate.tatDays > 0
+                ? estimate.tatDays
+                : null;
+            } catch (error) {
+              console.warn("[shipping-rate-tat-estimate]", {
+                provider: provider.id,
+                code:
+                  error?.code || "SHIPPING_PROVIDER_UNAVAILABLE",
+              });
+              return null;
+            }
+          })
+        );
+        const deliveryDays = [
+          ...normalizedRates.map((rate) => rate.estimatedDeliveryDays),
+          ...estimatedTatDays,
+        ]
           .filter(Number.isFinite);
         const historicalPerformance =
           normalizedRates.every((rate) =>
@@ -1548,10 +1593,10 @@ const createShippingService = ({
       }
       if (
         chargeablePackages.length > 0 &&
-        prepared.packagePlan.packages.length !== 1
+        chargeablePackages.length !== 1
       ) {
         throw new ShippingError(
-          "Shipping rates are currently supported for one package per prepaid checkout.",
+          "Shipping rates are currently supported for one chargeable package per prepaid checkout.",
           422,
           "SHIPPING_RATE_PACKAGE_COUNT_UNSUPPORTED"
         );
@@ -1566,7 +1611,8 @@ const createShippingService = ({
       const rates = await getProviderRates(
         providers,
         groups,
-        prepared.context.destination
+        prepared.context.destination,
+        prepared.config.volumetricDivisorCm3PerKg
       );
       const selection = groups.length
         ? selectCourier(rates, prepared.config.scoringWeights)

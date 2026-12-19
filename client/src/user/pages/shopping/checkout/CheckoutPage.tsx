@@ -120,7 +120,9 @@ function CheckoutPage() {
         requestingShippingQuote
       )
     : shippingCheckoutStatus.available
-      ? "Free"
+      ? requiresShipping
+        ? "No separate shipping charge"
+        : "Not required"
       : "Unavailable";
 
   useEffect(() => {

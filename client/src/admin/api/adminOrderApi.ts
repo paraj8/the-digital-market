@@ -334,6 +334,10 @@ export interface AdminShipment {
     errorCode: string | null;
     safeMessage: string | null;
     retryable: boolean;
+    providerDiagnostic?: {
+      httpStatus: number | null;
+      response: unknown;
+    } | null;
   }[];
   selection: {
     mode: "automatic" | "admin_override";
@@ -369,6 +373,7 @@ export interface AdminShipment {
       | "delivered"
       | "exception"
       | "lost"
+      | "return_to_origin"
       | "unknown";
     lastFetchedAt: string | null;
     handedOverAt?: string | null;
@@ -401,8 +406,20 @@ export interface AdminShipmentReadinessGroup {
     code: string;
     status: "ready" | "blocked";
     pickupLocationStatus: "verified" | "unverified" | "missing";
+    pickupLocationName: string | null;
   };
   packageCount: number;
+  packages: {
+    packageNumber: number;
+    quantity: number;
+    actualWeightKg: number;
+    volumetricWeightKg: number;
+    chargeableWeightKg: number;
+    lengthCm: number;
+    widthCm: number;
+    heightCm: number;
+    contents: { title: string; sku: string; quantity: number }[];
+  }[];
   classification: "single_piece" | "potential_multi_piece";
   paymentReady: boolean;
   inventoryReady: boolean;
@@ -436,6 +453,10 @@ export interface AdminShipmentReadinessPreview {
   shipmentReference: string | null;
   packageCount: number;
   shipmentCount: number;
+  quotedCourierCost: {
+    amount: number | null;
+    currency: string | null;
+  } | null;
   classification:
     | "single_piece"
     | "potential_multi_piece"
@@ -444,7 +465,7 @@ export interface AdminShipmentReadinessPreview {
   groups: AdminShipmentReadinessGroup[];
   pickupGroups: AdminPickupReadinessGroup[];
   existingShipmentCount: number;
-  bookingEnabled: false;
+  bookingEnabled: boolean;
   bookingBlockers: string[];
 }
 
@@ -504,9 +525,17 @@ export interface AdminCourierCapabilities {
   providerId: string;
   configurationStatus:
     | "verified_contract_configured"
-    | "contract_not_configured";
+    | "manual_testing_enabled"
+    | "contract_not_configured"
+    | "incomplete";
+  manualTestingEnabled: boolean;
+  operationStatuses: Record<
+    string,
+    "live_verified" | "manual_testing" | "incomplete"
+  >;
   serviceability: boolean;
   rateEstimation: boolean;
+  expectedTat: boolean;
   shipmentBooking: boolean;
   bookingReconciliation: boolean;
   cancellationReconciliation: boolean;
@@ -715,6 +744,17 @@ export const refreshShipmentLabel = (
   shipmentId: string,
   pdfSize: "A4" | "4R" = "A4"
 ) => shipmentAction(orderId, shipmentId, "label/refresh", { pdfSize });
+
+export const downloadShipmentLabelDocument = async (
+  orderId: string,
+  shipmentId: string
+): Promise<Blob> => {
+  const response = await API.get<Blob>(
+  `/admin/orders/${orderId}/shipments/${shipmentId}/label/document`,
+  { responseType: "blob" }
+  );
+  return response.data;
+};
 
 export const cancelShipment = (orderId: string, shipmentId: string) =>
     shipmentAction(orderId, shipmentId, "cancel");

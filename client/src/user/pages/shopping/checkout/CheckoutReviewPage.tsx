@@ -1,5 +1,6 @@
 
 import {
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -119,6 +120,51 @@ function CheckoutReviewPage() {
     shippingQuote !== null &&
     shippingQuoteInputKey === currentShippingInputKey &&
     !quoteExpired;
+  useEffect(() => {
+    if (
+      !isShippingCheckoutEnabled ||
+      !requiresShipping ||
+      !shippingRequest ||
+      !currentShippingInputKey ||
+      !isServiceabilityStateValid(
+        serviceabilityState,
+        currentShippingInputKey,
+        true
+      ) ||
+      (shippingQuote &&
+        shippingQuoteInputKey === currentShippingInputKey &&
+        !quoteExpired)
+    ) {
+      return;
+    }
+
+    let active = true;
+    void requestShippingQuote(shippingRequest)
+      .then((response) => {
+        if (!active) return;
+        setShippingQuoteError(null);
+        setShippingQuote(response);
+        setShippingQuoteInputKey(currentShippingInputKey);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setShippingQuoteError(getShippingErrorMessage(error));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    currentShippingInputKey,
+    isShippingCheckoutEnabled,
+    quoteExpired,
+    requestShippingQuote,
+    requiresShipping,
+    serviceabilityState,
+    shippingQuote,
+    shippingQuoteInputKey,
+    shippingRequest,
+  ]);
   const quotedShippingCharge =
     currentQuoteIsValid && shippingQuote
       ? shippingQuote.customerShippingCharge
@@ -135,7 +181,9 @@ function CheckoutReviewPage() {
         requestingShippingQuote
       )
     : shippingCheckoutStatus.available
-      ? "Free"
+      ? requiresShipping
+        ? "No separate shipping charge"
+        : "Not required"
       : "Unavailable";
   const {
     data: availableDiscounts = [],

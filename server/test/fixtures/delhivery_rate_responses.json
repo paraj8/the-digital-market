@@ -1,0 +1,74 @@
+[
+  {
+    "chargeableWeightGrams": 250,
+    "response": [
+      {
+        "status": "Delivered",
+        "zone": "D2",
+        "charged_weight": 250,
+        "divisor": 5000,
+        "wt_sop_type": "dead_lt",
+        "gross_amount": 55.92,
+        "total_amount": 65.98,
+        "tax_data": {
+          "SGST": 5.03,
+          "CGST": 5.03
+        }
+      }
+    ]
+  },
+  {
+    "chargeableWeightGrams": 500,
+    "response": [
+      {
+        "status": "Delivered",
+        "zone": "D2",
+        "charged_weight": 500,
+        "divisor": 5000,
+        "wt_sop_type": "dead_lt",
+        "gross_amount": 55.92,
+        "total_amount": 65.98,
+        "tax_data": {
+          "SGST": 5.03,
+          "CGST": 5.03
+        }
+      }
+    ]
+  },
+  {
+    "chargeableWeightGrams": 1000,
+    "response": [
+      {
+        "status": "Delivered",
+        "zone": "D2",
+        "charged_weight": 1000,
+        "divisor": 5000,
+        "wt_sop_type": "dead_lt",
+        "gross_amount": 106.72,
+        "total_amount": 125.92,
+        "tax_data": {
+          "SGST": 9.6,
+          "CGST": 9.6
+        }
+      }
+    ]
+  },
+  {
+    "chargeableWeightGrams": 2000,
+    "response": [
+      {
+        "status": "Delivered",
+        "zone": "D2",
+        "charged_weight": 2000,
+        "divisor": 5000,
+        "wt_sop_type": "dead_lt",
+        "gross_amount": 174.12,
+        "total_amount": 205.46,
+        "tax_data": {
+          "SGST": 15.67,
+          "CGST": 15.67
+        }
+      }
+    ]
+  }
+]

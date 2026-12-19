@@ -278,6 +278,24 @@ const retrieveShipmentLabel = async (req, res) => {
   }
 };
 
+const downloadShipmentLabel = async (req, res) => {
+  try {
+    const document = await shipmentService.downloadLabelDocument(
+      req.params.id,
+      req.params.shipmentId
+    );
+    res.set({
+      "Content-Type": document.contentType,
+      "Content-Disposition": `attachment; filename="${document.fileName}"`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    return res.status(200).send(document.data);
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
 const cancelShipment = async (req, res) => {
   try {
     const shipment = await shipmentService.cancelShipment(
@@ -304,6 +322,7 @@ module.exports = {
   getShipmentTrackingHistory,
   retryShipmentTrackingEvent,
   retrieveShipmentLabel,
+  downloadShipmentLabel,
   cancelShipment,
 };
 

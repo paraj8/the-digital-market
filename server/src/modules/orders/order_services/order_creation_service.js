@@ -276,13 +276,6 @@ const createPendingOrder =
         "SHIPPING_QUOTE_REQUIRED"
       );
     }
-    if (!shippingCheckoutEnabled && shippingQuoteId) {
-      throw createCheckoutError(
-        "Shipping checkout is not enabled.",
-        503,
-        "SHIPPING_CHECKOUT_DISABLED"
-      );
-    }
     if (shippingCheckoutEnabled && paymentMethod !== "Razorpay") {
       throw createCheckoutError(
         "Shipping checkout currently supports Razorpay payments only.",
@@ -440,17 +433,6 @@ const createPendingOrder =
       checkoutItems,
       serviceabilityEvidenceId
     );
-    if (
-      hasChargeablePhysicalCheckout(checkoutItems) &&
-      !shippingCheckoutEnabled
-    ) {
-      throw createCheckoutError(
-        "Shipping checkout is disabled for products with chargeable shipping.",
-        503,
-        "SHIPPING_CHECKOUT_DISABLED"
-      );
-    }
-
     /*
     ====================================
     VALIDATE INVENTORY
@@ -531,7 +513,11 @@ const createPendingOrder =
       const shippingPricing = quoteValidation
         ? quoteValidation.shippingPricing
         : {
-            shippingMethod: hasPhysicalItems ? "free" : "none",
+            shippingMethod: hasPhysicalItems
+              ? hasChargeablePhysicalCheckout(checkoutItems)
+                ? "included"
+                : "free"
+              : "none",
             customerShippingCharge: 0,
             quotedCourierCost: { amount: null, currency: null },
             providerId: null,

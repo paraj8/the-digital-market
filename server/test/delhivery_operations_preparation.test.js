@@ -217,7 +217,7 @@ test("pickup request preparation rejects packages from multiple warehouses", () 
   );
 });
 
-test("Delhivery label capability remains disabled while the response schema is unverified", async () => {
+test("Delhivery label requests require a configured runtime before any request", async () => {
   let requests = 0;
   const adapter = createDelhiveryAdapter({
     contract: {
@@ -237,7 +237,7 @@ test("Delhivery label capability remains disabled while the response schema is u
   assert.notEqual(adapter.getCapabilities().pickupScheduling, true);
   await assert.rejects(
     adapter.retrieveLabel({ awb: "1234567890" }),
-    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
+    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
   );
   assert.equal(requests, 0);
 });

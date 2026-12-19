@@ -142,12 +142,15 @@ const buildPackagePlan = (allocations, config) => {
     }
 
     const dimensions = {
-      lengthCm: measurements.length + 2 * config.dimensionOverheadCm,
+      lengthCm:
+        measurements.length * allocation.quantity +
+        2 * config.dimensionOverheadCm,
       widthCm: measurements.width + 2 * config.dimensionOverheadCm,
       heightCm: measurements.height + 2 * config.dimensionOverheadCm,
     };
     const actualWeightKg =
-      measurements.weight + config.packagingWeightOverheadKg;
+      measurements.weight * allocation.quantity +
+      config.packagingWeightOverheadKg;
     if (
       dimensions.lengthCm > config.maxPackageLengthCm ||
       dimensions.widthCm > config.maxPackageWidthCm ||
@@ -155,53 +158,53 @@ const buildPackagePlan = (allocations, config) => {
       actualWeightKg > config.maxPackageWeightKg
     ) {
       throw new ShippingError(
-        `A packed unit of ${product.title || "a shippable product"} exceeds configured package limits.`,
+        `A conservatively packed allocation of ${product.title || "a shippable product"} exceeds configured package limits.`,
         422,
         "SHIPPING_PACKAGE_LIMIT_EXCEEDED"
       );
     }
 
-    for (let unitIndex = 0; unitIndex < allocation.quantity; unitIndex += 1) {
-      if (packages.length >= config.maxPackagesPerShipment) {
-        throw new ShippingError(
-          "The shipment exceeds SHIPPING_MAX_PACKAGES_PER_SHIPMENT.",
-          422,
-          "SHIPPING_PACKAGE_COUNT_EXCEEDED"
-        );
-      }
-      const volumeCm3 =
-        dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
-      const volumetricWeightKg =
-        volumeCm3 / config.volumetricDivisorCm3PerKg;
-      packages.push({
-        packageNumber: packages.length + 1,
-        orderItemIndex: allocation.orderItemIndex,
-        productId: String(product._id),
-        variantId: allocation.variantId
-          ? String(allocation.variantId)
-          : null,
-        warehouseId: String(allocation.warehouseId),
-        warehouseName: allocation.warehouseName,
-        warehouseCode: allocation.warehouseCode,
-        quantity: 1,
-        shippingChargeType:
-          product.shippingChargeType === "charge" ? "charge" : "free",
-        actualWeightKg,
-        volumetricWeightKg,
-        chargeableWeightKg: Math.max(
-          actualWeightKg,
-          volumetricWeightKg
-        ),
-        ...dimensions,
-        volumeCm3,
-      });
+    if (packages.length >= config.maxPackagesPerShipment) {
+      throw new ShippingError(
+        "The shipment exceeds SHIPPING_MAX_PACKAGES_PER_SHIPMENT.",
+        422,
+        "SHIPPING_PACKAGE_COUNT_EXCEEDED"
+      );
     }
+
+    const volumeCm3 =
+      dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
+    const volumetricWeightKg =
+      volumeCm3 / config.volumetricDivisorCm3PerKg;
+    packages.push({
+      packageNumber: packages.length + 1,
+      orderItemIndex: allocation.orderItemIndex,
+      productId: String(product._id),
+      variantId: allocation.variantId
+        ? String(allocation.variantId)
+        : null,
+      warehouseId: String(allocation.warehouseId),
+      warehouseName: allocation.warehouseName,
+      warehouseCode: allocation.warehouseCode,
+      quantity: allocation.quantity,
+      shippingChargeType:
+        product.shippingChargeType === "charge" ? "charge" : "free",
+      actualWeightKg,
+      volumetricWeightKg,
+      chargeableWeightKg: Math.max(
+        actualWeightKg,
+        volumetricWeightKg
+      ),
+      ...dimensions,
+      volumeCm3,
+    });
   }
 
   return {
-    packingMethod: "one_ready_to_ship_unit_per_package",
+    packingPlanVersion: 2,
+    packingMethod: "conservative_single_variant_row",
     packingNote:
-      "Package weight is estimated from the measured unit plus configured overhead. One ready-to-ship unit is planned per package; this plan does not optimize physical carton packing.",
+      "Each product and variant allocation is one package: identical sellable units are placed in a single row along the measured length, without rotation or stacking. Unit weight is multiplied by quantity, packaging overhead is added once, and dimension overhead is added to each outer side. Different allocations remain separate; this plan does not optimize carton packing.",
     packages,
   };
 };

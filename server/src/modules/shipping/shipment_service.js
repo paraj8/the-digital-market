@@ -161,7 +161,11 @@ const aggregateAllocations = (allocations, getKey) => {
   return totals;
 };
 
-const getShipmentReadinessPreview = async (orderId, repository) => {
+const getShipmentReadinessPreview = async (
+  orderId,
+  repository,
+  providerCapabilities = {}
+) => {
   if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
     throw createShipmentError(
       "Order ID is invalid.",
@@ -185,9 +189,7 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
       order.paymentProvider === "Razorpay" &&
       order.paymentCaptureStatus === "captured" &&
       order.paymentCapturedAt &&
-      order.razorpayPaymentId &&
-      order.customerShippingCharge === 0 &&
-      order.shippingCharge === 0
+      order.razorpayPaymentId
   );
   const orderLifecycleReady = ["confirmed", "processing"].includes(
     order.orderStatus
@@ -311,8 +313,33 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
           code: group.warehouse?.warehouseCode || "",
           status: prepared.warehouseReady ? "ready" : "blocked",
           pickupLocationStatus: prepared.pickupLocationStatus,
+          pickupLocationName:
+            typeof warehouse?.delhiveryPickupLocationName === "string"
+              ? warehouse.delhiveryPickupLocationName
+              : null,
         },
         packageCount: group.packages.length,
+        packages: group.packages.map((packageItem) => {
+          const item = order.items?.[packageItem.orderItemIndex];
+          return {
+            packageNumber: packageItem.packageNumber,
+            quantity: packageItem.quantity,
+            actualWeightKg: packageItem.actualWeightKg,
+            volumetricWeightKg: packageItem.volumetricWeightKg,
+            chargeableWeightKg: packageItem.chargeableWeightKg,
+            lengthCm: packageItem.lengthCm,
+            widthCm: packageItem.widthCm,
+            heightCm: packageItem.heightCm,
+            contents: [
+              {
+                title:
+                  typeof item?.title === "string" ? item.title : "",
+                sku: typeof item?.sku === "string" ? item.sku : "",
+                quantity: packageItem.quantity,
+              },
+            ],
+          };
+        }),
         classification:
           group.packages.length > 1
             ? "potential_multi_piece"
@@ -387,6 +414,29 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
   if (!preparedGroups.length) {
     blockers.push("A valid saved package plan is required.");
   }
+  const bookingBlockers = [];
+  if (providerCapabilities.serviceability !== true) {
+    bookingBlockers.push("Delhivery PIN serviceability is unavailable.");
+  }
+  if (providerCapabilities.rateEstimation !== true) {
+    bookingBlockers.push("Delhivery live shipping rates are unavailable.");
+  }
+  if (providerCapabilities.shipmentCreation !== true) {
+    bookingBlockers.push("Shipment creation is not implemented or enabled.");
+  }
+  if (providerCapabilities.shipmentReconciliation !== true) {
+    bookingBlockers.push(
+      "Booking reconciliation is required before shipment retries."
+    );
+  }
+  if (preparedGroups.some((group) => group.packageCount !== 1)) {
+    bookingBlockers.push(
+      "Delhivery shipment creation currently supports one package per warehouse shipment."
+    );
+  }
+  if (blockers.length > 0) {
+    bookingBlockers.push(...blockers);
+  }
   return {
     orderId: String(order._id),
     paymentReady,
@@ -402,6 +452,17 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
         : null,
     packageCount,
     shipmentCount: preparedGroups.length,
+    quotedCourierCost: quote?.quotedCourierCost
+      ? {
+          amount: Number.isFinite(quote.quotedCourierCost.amount)
+            ? quote.quotedCourierCost.amount
+            : null,
+          currency:
+            typeof quote.quotedCourierCost.currency === "string"
+              ? quote.quotedCourierCost.currency
+              : null,
+        }
+      : null,
     classification:
       preparedGroups.some(
         (group) => group.classification === "potential_multi_piece"
@@ -415,10 +476,8 @@ const getShipmentReadinessPreview = async (orderId, repository) => {
     groups: preparedGroups,
     pickupGroups,
     existingShipmentCount: shipments.length,
-    bookingEnabled: false,
-    bookingBlockers: [
-      "Shipment booking remains disabled until the Delhivery manifestation response and uncertain-booking reconciliation contracts are verified.",
-    ],
+    bookingEnabled: bookingBlockers.length === 0,
+    bookingBlockers: [...new Set(bookingBlockers)],
   };
 };
 
@@ -441,16 +500,6 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       "A captured Razorpay payment is required before shipment booking.",
       409,
       "SHIPMENT_PAYMENT_NOT_CAPTURED"
-    );
-  }
-  if (
-    order.customerShippingCharge !== 0 ||
-    order.shippingCharge !== 0
-  ) {
-    throw createShipmentError(
-      "Customer shipping charges must remain zero.",
-      409,
-      "SHIPMENT_CUSTOMER_CHARGE_INVALID"
     );
   }
   if (order.orderStatus === "cancelled") {
@@ -790,32 +839,86 @@ const providerRequest = (
   group,
   destination,
   idempotencyKey,
-  providerId
-) => ({
-  ...(idempotencyKey
-    ? {
-        clientReference: idempotencyKey,
-        idempotencyKey,
-        providerOrderReference: makeProviderShipmentReference(
-          providerId,
-          idempotencyKey
-        ),
-      }
-    : {}),
-  warehouse: group.warehouse,
-  destination,
-  paymentMode: "prepaid",
-  packages: group.packages.map((packageItem) => ({
-    packageNumber: packageItem.packageNumber,
-    quantity: packageItem.quantity,
-    actualWeightKg: packageItem.actualWeightKg,
-    volumetricWeightKg: packageItem.volumetricWeightKg,
-    chargeableWeightKg: packageItem.chargeableWeightKg,
-    lengthCm: packageItem.lengthCm,
-    widthCm: packageItem.widthCm,
-    heightCm: packageItem.heightCm,
-  })),
-});
+  providerId,
+  { order, dispatchWarehouse } = {}
+) => {
+  const warehouseRecord =
+    dispatchWarehouse?.toObject?.() || dispatchWarehouse || {};
+  const packages = group.packages.map((packageItem) => {
+    const item = order?.items?.[packageItem.orderItemIndex];
+    const itemQuantity = Number(item?.quantity);
+    const unitValue =
+      Number.isFinite(Number(item?.subtotal)) &&
+      Number.isInteger(itemQuantity) &&
+      itemQuantity > 0
+        ? Number(item.subtotal) / itemQuantity
+        : NaN;
+    return {
+      packageNumber: packageItem.packageNumber,
+      orderItemIndex: packageItem.orderItemIndex,
+      quantity: packageItem.quantity,
+      actualWeightKg: packageItem.actualWeightKg,
+      volumetricWeightKg: packageItem.volumetricWeightKg,
+      chargeableWeightKg: packageItem.chargeableWeightKg,
+      lengthCm: packageItem.lengthCm,
+      widthCm: packageItem.widthCm,
+      heightCm: packageItem.heightCm,
+      title: typeof item?.title === "string" ? item.title : "",
+      sku: typeof item?.sku === "string" ? item.sku : "",
+      unitValue,
+    };
+  });
+  const declaredAmount = packages.reduce(
+    (total, packageItem) =>
+      total + packageItem.unitValue * packageItem.quantity,
+    0
+  );
+  const productsDescription = packages
+    .map((packageItem) => packageItem.title.trim())
+    .filter(Boolean)
+    .join(", ")
+    .slice(0, 200);
+  const warehouse = {
+    ...group.warehouse,
+    warehouseName:
+      group.warehouse?.warehouseName || warehouseRecord.name || "",
+    warehouseCode:
+      group.warehouse?.warehouseCode || warehouseRecord.code || "",
+    addressLine1:
+      warehouseRecord.addressLine1 || group.warehouse?.addressLine1 || "",
+    phone: warehouseRecord.phone || group.warehouse?.phone || "",
+    contactPerson:
+      warehouseRecord.contactPerson ||
+      group.warehouse?.contactPerson ||
+      "",
+    pickupLocationName:
+      warehouseRecord.delhiveryPickupLocationName ||
+      group.warehouse?.pickupLocationName ||
+      "",
+  };
+  return {
+    ...(idempotencyKey
+      ? {
+          clientReference: idempotencyKey,
+          idempotencyKey,
+          providerOrderReference: makeProviderShipmentReference(
+            providerId,
+            idempotencyKey
+          ),
+        }
+      : {}),
+    warehouse,
+    destination,
+    paymentMode: "prepaid",
+    packages,
+    declaredAmount,
+    productsDescription,
+    quantity: packages.reduce(
+      (total, packageItem) => total + packageItem.quantity,
+      0
+    ),
+  };
+};
 
 const capabilitiesFor = (provider) => {
   const capabilities = provider.getCapabilities() || {};
@@ -1060,6 +1163,7 @@ const safeProviderFailure = (error) => {
     message:
       SAFE_PROVIDER_FAILURES[code] ||
       "The courier outcome could not be confirmed. Reconcile before retrying.",
+    providerDiagnostic: error?.providerDiagnostic || null,
   };
 };
 
@@ -1117,12 +1221,12 @@ const createShipmentService = ({
       const capabilities = provider.getCapabilities() || {};
       return {
         providerId: provider.id,
-        configurationStatus:
-          capabilities.configurationStatus === "verified_contract_configured"
-            ? "verified_contract_configured"
-            : "contract_not_configured",
+        configurationStatus: capabilities.configurationStatus || "incomplete",
+        manualTestingEnabled: capabilities.manualTestingEnabled === true,
+        operationStatuses: capabilities.operationStatuses || {},
         serviceability: capabilities.serviceability === true,
         rateEstimation: capabilities.rateEstimation === true,
+        expectedTat: capabilities.expectedTat === true,
         shipmentBooking: capabilities.shipmentCreation === true,
         bookingReconciliation:
           capabilities.shipmentReconciliation === true,
@@ -1177,6 +1281,25 @@ const createShipmentService = ({
   }) => {
     try {
       const response = await provider.createShipment(request);
+      if (response?.outcome === "unrecognized") {
+        return persistShipmentAndOrder(
+          orderId,
+          shipmentId,
+          (shipment) => {
+            shipment.bookingState = "booking_unknown";
+            if (response.awb) shipment.awb = response.awb;
+            const attempt = shipment.attempts.at(-1);
+            attempt.status = "unknown";
+            attempt.finishedAt = now();
+            attempt.errorCode = "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
+            attempt.safeMessage =
+              "Delhivery responded, but the shipment result could not be safely interpreted. Reconcile before taking another action.";
+            attempt.providerDiagnostic =
+              response.providerDiagnostic || null;
+            attempt.retryable = false;
+          }
+        );
+      }
       ensureProviderResponse(response);
       return await persistShipmentAndOrder(
         orderId,
@@ -1198,6 +1321,8 @@ const createShipmentService = ({
           attempt.errorCode = null;
           attempt.safeMessage = null;
           attempt.retryable = false;
+          attempt.providerDiagnostic =
+            response.providerDiagnostic || null;
         }
       );
     } catch (error) {
@@ -1212,6 +1337,7 @@ const createShipmentService = ({
           attempt.finishedAt = now();
           attempt.errorCode = failure.code;
           attempt.safeMessage = failure.message;
+          attempt.providerDiagnostic = failure.providerDiagnostic;
           attempt.retryable = false;
         }
       );
@@ -1298,6 +1424,36 @@ const createShipmentService = ({
           );
         }
         const capabilities = capabilitiesFor(plan.provider);
+        const dispatchWarehouse = repository.getWarehouse
+          ? await repository.getWarehouse(
+              plan.group.warehouseId,
+              session
+            )
+          : null;
+        if (!dispatchWarehouse) {
+          throw createShipmentError(
+            "The allocated dispatch warehouse no longer exists.",
+            409,
+            "SHIPMENT_WAREHOUSE_MISSING"
+          );
+        }
+        const warehouseRecord =
+          dispatchWarehouse.toObject?.() || dispatchWarehouse;
+        const shipmentWarehouse = {
+          warehouseId: plan.group.warehouseId,
+          ...plan.group.warehouse,
+          warehouseName:
+            plan.group.warehouse.warehouseName || warehouseRecord.name,
+          warehouseCode:
+            plan.group.warehouse.warehouseCode || warehouseRecord.code,
+          contactPerson: warehouseRecord.contactPerson || "",
+          phone: warehouseRecord.phone || "",
+          email: warehouseRecord.email || "",
+          addressLine1: warehouseRecord.addressLine1 || "",
+          addressLine2: warehouseRecord.addressLine2 || "",
+          pickupLocationName:
+            warehouseRecord.delhiveryPickupLocationName || "",
+        };
         const shipment = await repository.createShipment(
           {
             order: context.order._id,
@@ -1306,10 +1462,7 @@ const createShipmentService = ({
             shipmentKey: plan.shipmentKey,
             providerId: plan.provider.id,
             providerCapabilities: capabilities,
-            warehouse: {
-              warehouseId: plan.group.warehouseId,
-              ...plan.group.warehouse,
-            },
+            warehouse: shipmentWarehouse,
             destination: context.quote.destination,
             packages: plan.group.packages,
             paymentMode: "prepaid",
@@ -1345,7 +1498,11 @@ const createShipmentService = ({
             plan.group,
             context.quote.destination,
             plan.idempotencyKey,
-            plan.provider.id
+            plan.provider.id,
+            {
+              order: context.order,
+              dispatchWarehouse,
+            }
           ),
         });
       }
@@ -1697,7 +1854,12 @@ const createShipmentService = ({
     },
 
     async getShipmentReadinessPreview(orderId) {
-      return getShipmentReadinessPreview(orderId, repository);
+      const provider = providers.find((candidate) => candidate.id === "delhivery");
+      return getShipmentReadinessPreview(
+        orderId,
+        repository,
+        provider?.getCapabilities?.() || {}
+      );
     },
 
     async reconcileShipment(orderId, shipmentId) {
@@ -1705,12 +1867,14 @@ const createShipmentService = ({
       const reconciliationTarget =
         context.shipment.bookingState === "booking_unknown"
           ? "booking"
-          : context.shipment.bookingState === "cancellation_unknown"
+          : ["cancellation_unknown", "booked"].includes(
+              context.shipment.bookingState
+            )
             ? "cancellation"
             : null;
       if (!reconciliationTarget) {
         throw createShipmentError(
-          "Only an unknown booking or cancellation can be reconciled.",
+          "Only an uncertain shipment or booked shipment can be reconciled.",
           409,
           "SHIPMENT_NOT_AMBIGUOUS"
         );
@@ -1753,6 +1917,7 @@ const createShipmentService = ({
           clientReference: shipment.idempotencyKey,
           idempotencyKey: shipment.idempotencyKey,
           providerShipmentReference: shipment.providerShipmentReference,
+          providerOrderReference: shipment.providerOrderReference,
           awb: shipment.awb,
         });
         const validStatuses =
@@ -1780,6 +1945,8 @@ const createShipmentService = ({
             }
             attempt.finishedAt = now();
             attempt.reconciliationTarget = reconciliationTarget;
+            attempt.providerDiagnostic =
+              result.providerDiagnostic || null;
             if (reconciliationTarget === "cancellation") {
               if (
                 hasBeenHandedOver(current) ||
@@ -1880,6 +2047,7 @@ const createShipmentService = ({
             attempt.reconciliationTarget = reconciliationTarget;
             attempt.errorCode = failure.code;
             attempt.safeMessage = failure.message;
+            attempt.providerDiagnostic = failure.providerDiagnostic;
             attempt.retryable = false;
           }
         );
@@ -1916,7 +2084,8 @@ const createShipmentService = ({
         group,
         context.shipment.destination,
         context.shipment.idempotencyKey,
-        context.provider.id
+        context.provider.id,
+        { order: context.order }
       );
       const serviceability = await context.provider.serviceability(request);
       if (!serviceability.serviceable) {
@@ -1976,6 +2145,24 @@ const createShipmentService = ({
           awb: context.shipment.awb,
         });
         if (
+          tracking?.outcome === "unrecognized"
+        ) {
+          return finishAuxiliaryAttempt(
+            orderId,
+            shipmentId,
+            "tracking",
+            (_current, _context, attempt) => {
+              attempt.status = "unknown";
+              attempt.errorCode =
+                "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
+              attempt.safeMessage =
+                "Delhivery responded, but the tracking format was not recognized. No shipment status was changed.";
+              attempt.providerDiagnostic =
+                tracking.providerDiagnostic || null;
+            }
+          );
+        }
+        if (
           !tracking ||
           !Array.isArray(tracking.events)
         ) {
@@ -2030,6 +2217,8 @@ const createShipmentService = ({
           }
           attempt.status = "succeeded";
           attempt.finishedAt = now();
+          attempt.providerDiagnostic =
+            tracking.providerDiagnostic || null;
           await repository.saveShipment(current, session);
           return current;
         });
@@ -2043,6 +2232,7 @@ const createShipmentService = ({
             attempt.status = "failed";
             attempt.errorCode = failure.code;
             attempt.safeMessage = failure.message;
+            attempt.providerDiagnostic = failure.providerDiagnostic;
           }
         );
       }
@@ -2089,6 +2279,22 @@ const createShipmentService = ({
           awb: context.shipment.awb,
           ...(context.provider.id === "delhivery" ? { pdfSize } : {}),
         });
+        if (label?.outcome === "unrecognized") {
+          return finishAuxiliaryAttempt(
+            orderId,
+            shipmentId,
+            "label",
+            (_current, _context, attempt) => {
+              attempt.status = "unknown";
+              attempt.errorCode =
+                "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
+              attempt.safeMessage =
+                "Delhivery returned a response that was not recognized as a secure PDF link.";
+              attempt.providerDiagnostic =
+                label.providerDiagnostic || null;
+            }
+          );
+        }
         const validatedLabel =
           context.provider.id === "delhivery"
             ? validateDelhiveryLabelDocument(label)
@@ -2121,6 +2327,8 @@ const createShipmentService = ({
               retrievedAt: now(),
             };
             attempt.status = "succeeded";
+            attempt.providerDiagnostic =
+              label.providerDiagnostic || null;
           }
         );
       } catch (error) {
@@ -2133,9 +2341,64 @@ const createShipmentService = ({
             attempt.status = "failed";
             attempt.errorCode = failure.code;
             attempt.safeMessage = failure.message;
+            attempt.providerDiagnostic = failure.providerDiagnostic;
           }
         );
       }
+    },
+
+    async downloadLabelDocument(orderId, shipmentId) {
+      const context = await findOrderAndShipment(orderId, shipmentId);
+      if (context.shipment.bookingState !== "booked") {
+        throw createShipmentError(
+          "A label is available only for a booked shipment.",
+          409,
+          "SHIPMENT_NOT_BOOKED"
+        );
+      }
+      if (
+        context.provider.id !== "delhivery" ||
+        typeof context.provider.downloadLabelDocument !== "function"
+      ) {
+        throw new ShippingError(
+          `${context.provider.id} does not support secure label downloads.`,
+          501,
+          "SHIPPING_OPERATION_UNSUPPORTED"
+        );
+      }
+      if (
+        !context.shipment.label?.url ||
+        context.shipment.label?.contentType !== "application/pdf"
+      ) {
+        throw createShipmentError(
+          "Retrieve a valid PDF label before downloading it.",
+          409,
+          "SHIPMENT_LABEL_NOT_READY"
+        );
+      }
+      const document = await context.provider.downloadLabelDocument({
+        url: context.shipment.label.url,
+        awb: context.shipment.awb,
+      });
+      if (
+        !document ||
+        !Buffer.isBuffer(document.data) ||
+        document.contentType !== "application/pdf"
+      ) {
+        throw new ShippingError(
+          "The courier label could not be validated as a PDF.",
+          502,
+          "SHIPPING_LABEL_RESPONSE_INVALID"
+        );
+      }
+      const awb = String(context.shipment.awb || "")
+        .replace(/[^A-Za-z0-9_-]/g, "")
+        .slice(0, 80);
+      return {
+        data: document.data,
+        contentType: "application/pdf",
+        fileName: `shipping-label-${awb || "shipment"}.pdf`,
+      };
     },
 
     async cancelShipment(orderId, shipmentId) {
@@ -2188,6 +2451,33 @@ const createShipmentService = ({
           awb: shipment.awb,
           idempotencyKey: shipment.idempotencyKey,
         });
+        if (result?.outcome === "unrecognized") {
+          return persistShipmentAndOrder(
+            orderId,
+            shipmentId,
+            (current) => {
+              current.bookingState = "cancellation_unknown";
+              const attempt = findStartedAttempt(current, "cancel");
+              if (!attempt) {
+                throw createShipmentError(
+                  "The cancellation attempt is no longer active.",
+                  409,
+                  "SHIPMENT_ATTEMPT_NOT_ACTIVE"
+                );
+              }
+              attempt.status = "unknown";
+              attempt.result = "unknown";
+              attempt.finishedAt = now();
+              attempt.errorCode =
+                "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
+              attempt.safeMessage =
+                "Delhivery responded, but cancellation was not confirmed. Reconcile before taking another action.";
+              attempt.providerDiagnostic =
+                result.providerDiagnostic || null;
+              attempt.retryable = false;
+            }
+          );
+        }
         if (result?.cancelled === false) {
           await persistShipmentAndOrder(
             orderId,
@@ -2207,6 +2497,8 @@ const createShipmentService = ({
               attempt.errorCode = "SHIPMENT_CANCELLATION_REJECTED";
               attempt.safeMessage =
                 "The courier explicitly rejected shipment cancellation.";
+              attempt.providerDiagnostic =
+                result.providerDiagnostic || null;
               attempt.retryable = false;
               current.bookingState = "booked";
             }
@@ -2270,6 +2562,8 @@ const createShipmentService = ({
             attempt.result = "cancellation_confirmed";
             attempt.errorCode = null;
             attempt.safeMessage = null;
+            attempt.providerDiagnostic =
+              result.providerDiagnostic || null;
             attempt.providerShipmentReference =
               current.providerShipmentReference;
             attempt.awb = current.awb;
@@ -2298,6 +2592,7 @@ const createShipmentService = ({
             attempt.finishedAt = now();
             attempt.errorCode = failure.code;
             attempt.safeMessage = failure.message;
+            attempt.providerDiagnostic = failure.providerDiagnostic;
             attempt.retryable = false;
           }
         );

@@ -68,8 +68,6 @@ const prepareShipmentPayload = ({
       order?.paymentCaptureStatus === "captured" &&
       order?.paymentCapturedAt &&
       order?.razorpayPaymentId &&
-      order?.customerShippingCharge === 0 &&
-      order?.shippingCharge === 0 &&
       order?.orderStatus !== "cancelled"
   );
   if (!paymentReady) {

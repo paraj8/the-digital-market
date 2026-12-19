@@ -11,6 +11,7 @@ const TRACKING_STATUSES = [
   "delivered",
   "exception",
   "lost",
+  "return_to_origin",
   "unknown",
 ];
 

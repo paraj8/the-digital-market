@@ -39,6 +39,21 @@ customer's zero shipping charge. It requires a valid six-digit Indian PIN,
 prepaid support, pickup support, and a non-ODA result. Digital-only orders do
 not require delivery evidence.
 
+When `SHIPPING_CHECKOUT_ENABLED=false`, order creation preserves the legacy
+pricing path: totals are calculated from server-validated product prices and
+discounts, with no separate customer shipping charge. Physical goods use the
+order shipping method `included` to distinguish that legacy pricing from a
+product explicitly configured for free shipping. This path does not require a
+shipping quote, verified measurements, packaging profiles, packing rules, or
+carrier rate availability. PIN serviceability evidence, inventory reservation,
+server-side totals, and payment verification remain required.
+
+When `SHIPPING_CHECKOUT_ENABLED=true`, physical checkout uses the strict quote
+path. It requires currently verified measurements, valid package planning, and
+a valid server-side quote; missing or unavailable rates must block checkout.
+Do not enable this mode until its provider contract and operational tests are
+complete.
+
 The backend returns an opaque evidence ID to the authenticated customer. It is
 bound server-side to the customer, saved address contents and PIN, current
 cart/product quantities, shipping configuration, allocation, and package plan.
@@ -49,11 +64,11 @@ same transaction as the order and inventory reservation. The order retains a
 serviceability snapshot so payment and fulfilment checks do not depend on the
 short-lived evidence record.
 
-The default Delhivery PIN contract currently permits staging only. Do not send
-a staging token to production. Until an approved production token and verified
-production contract are configured, physical checkout must fail closed in
-production. This does not enable quote checkout, carrier-rate estimation, COD,
-or shipment booking.
+At the time of this phase's original validation, the default Delhivery PIN
+contract permitted staging only. Current production manual-testing eligibility,
+checkout activation, and shipment-operation status are documented in
+[Shipping Operational Setup](./shipping-operational-setup.md). Never send a
+staging token to production.
 
 ## Payment behavior
 

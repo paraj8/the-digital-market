@@ -361,7 +361,7 @@ const orderSchema =
 
       shippingMethod: {
         type: String,
-        enum: ["none", "free", "charge"],
+        enum: ["none", "free", "charge", "included"],
         default: "none",
         immutable: true,
       },

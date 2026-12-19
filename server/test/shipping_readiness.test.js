@@ -269,6 +269,23 @@ test("shipping diagnostics report config, warehouse, provider, and measurement r
   assert.equal(getWarehouseReadCount(), 1);
 });
 
+test("shipping diagnostics do not accept a generic Delhivery credential fallback", async () => {
+  const { service } = createService({
+    env: {
+      ...configuredEnv,
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: undefined,
+      DELHIVERY_EXPRESS_TOKEN: "legacy-test-token",
+    },
+  });
+  const result = await service.getDiagnostics();
+
+  assert.equal(result.provider.runtime.status, "missing");
+  assert.equal(
+    JSON.stringify(result).includes("legacy-test-token"),
+    false
+  );
+});
+
 test("shipping readiness distinguishes an unverified registered pickup location", async () => {
   const { service } = createService({
     WarehouseModel: {
@@ -300,7 +317,7 @@ test("shipping readiness distinguishes an unverified registered pickup location"
   });
 });
 
-test("package preview uses the existing planner and reports one-package Delhivery cgm only", () => {
+test("package preview uses the existing planner and reports single-package Delhivery cgm only", () => {
   const { service } = createService();
   const singlePackage = service.previewPackage({
     weightGrams: 250,
@@ -320,15 +337,19 @@ test("package preview uses the existing planner and reports one-package Delhiver
   assert.equal(singlePackage.delhiveryCgm.value, 350);
   assert.equal(singlePackage.delhiveryCgm.rateEstimationEnabled, false);
 
-  const multiplePackages = service.previewPackage({
+  const quantityPackage = service.previewPackage({
     weightGrams: 250,
     lengthCm: 10,
     widthCm: 8,
     heightCm: 4,
     quantity: 2,
   });
-  assert.equal(multiplePackages.packagePreview.packageCount, 2);
-  assert.equal(multiplePackages.delhiveryCgm.value, null);
+  assert.equal(quantityPackage.packagePreview.packageCount, 1);
+  assert.equal(
+    quantityPackage.packagePreview.actualWeightKgPerPackage,
+    0.6
+  );
+  assert.equal(quantityPackage.delhiveryCgm.value, 600);
 });
 
 test("package preview reports missing configuration instead of inventing estimates", () => {
@@ -479,8 +500,5 @@ test("calculator validates synthetic inputs and Delhivery's gram boundary", () =
     { code: "SHIPPING_CALCULATOR_INPUT_INVALID" }
   );
   assert.equal(toDelhiveryChargeableGrams(0.25), 250);
-  assert.throws(
-    () => toDelhiveryChargeableGrams(0.2505),
-    { code: "DELHIVERY_RATE_WEIGHT_INVALID" }
-  );
+  assert.equal(toDelhiveryChargeableGrams(0.2505), 251);
 });

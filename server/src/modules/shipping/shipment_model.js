@@ -34,6 +34,7 @@ const warehouseSnapshotSchema = new mongoose.Schema(
     email: { type: String, default: "" },
     addressLine1: { type: String, default: "" },
     addressLine2: { type: String, default: "" },
+    pickupLocationName: { type: String, default: "" },
     city: { type: String, required: true },
     state: { type: String, required: true },
     postalCode: { type: String, required: true },
@@ -158,6 +159,14 @@ const comparisonSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const providerDiagnosticSchema = new mongoose.Schema(
+  {
+    httpStatus: { type: Number, min: 100, max: 599, default: null },
+    response: { type: mongoose.Schema.Types.Mixed, default: null },
+  },
+  { _id: false, strict: true }
+);
+
 const attemptSchema = new mongoose.Schema(
   {
     operation: {
@@ -196,6 +205,10 @@ const attemptSchema = new mongoose.Schema(
     errorCode: { type: String, default: null },
     safeMessage: { type: String, default: null },
     retryable: { type: Boolean, default: false },
+    providerDiagnostic: {
+      type: providerDiagnosticSchema,
+      default: null,
+    },
   },
   { _id: false }
 );
@@ -215,6 +228,7 @@ const trackingEventSchema = new mongoose.Schema(
         "delivered",
         "exception",
         "lost",
+        "return_to_origin",
         "unknown",
       ],
       required: true,
@@ -361,6 +375,7 @@ const shipmentSchema = new mongoose.Schema(
           "delivered",
           "exception",
           "lost",
+          "return_to_origin",
           "unknown",
         ],
         default: "unknown",

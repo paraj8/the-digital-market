@@ -16,11 +16,25 @@ const {
 const {
   DELHIVERY_ENDPOINT_REGISTRY,
 } = require("./delhivery_endpoint_registry");
-const { isValidAwb } = require("./delhivery_operations_preparation");
+const {
+  buildDelhiveryLabelRequest,
+  isValidAwb,
+} = require("./delhivery_operations_preparation");
+const {
+  downloadDelhiveryLabelDocument,
+} = require("./delhivery_label_download");
 
 const READ_ONLY_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_READ_ONLY_CACHE_ENTRIES = 1000;
-const DELHIVERY_CANCELLATION_RESPONSE_CONTRACT_VERIFIED = false;
+const DELHIVERY_RATE_ESTIMATE_MODE = "S";
+const DELHIVERY_RATE_ESTIMATE_STATUS = "Delivered";
+const DELHIVERY_PRODUCTION_MANUAL_OPERATIONS = new Set([
+  "createShipment",
+  "reconcileShipment",
+  "cancelShipment",
+  "retrieveLabel",
+  "trackShipment",
+]);
 const READ_ONLY_RATE_WINDOW_MS = 5 * 60 * 1000;
 const READ_ONLY_OPERATION_BUDGETS = {
   serviceability: {
@@ -41,8 +55,84 @@ const READ_ONLY_DIAGNOSTIC_OPERATIONS = new Set([
   "rateEstimate",
   "expectedTat",
 ]);
-const DELHIVERY_LABEL_RESPONSE_CONTRACT_VERIFIED = false;
-const DELHIVERY_TRACKING_RESPONSE_CONTRACT_VERIFIED = false;
+const DIAGNOSTIC_SAFE_VALUE_KEYS = new Set([
+  "success",
+  "status",
+  "status_type",
+  "statustype",
+  "statusType",
+  "status_code",
+  "statusCode",
+  "code",
+  "error_code",
+  "errorCode",
+  "waybill",
+  "awb",
+  "cancelled",
+  "cancellation",
+  "pickup_id",
+  "request_id",
+]);
+const DIAGNOSTIC_PRIVATE_KEY =
+  /token|authorization|password|secret|phone|mobile|email|address|consignee|customer|buyer|contact|name|postal|pincode|(^|_)pin($|_)/i;
+
+const sanitizeProviderResponse = (value, depth = 0, key = "") => {
+  if (DIAGNOSTIC_PRIVATE_KEY.test(key)) return "[redacted]";
+  if (value === null) return null;
+  if (typeof value === "string") {
+    return DIAGNOSTIC_SAFE_VALUE_KEYS.has(key.toLowerCase())
+      ? value.slice(0, 120)
+      : { type: "string" };
+  }
+  if (typeof value === "number") {
+    return DIAGNOSTIC_SAFE_VALUE_KEYS.has(key.toLowerCase()) &&
+      Number.isFinite(value)
+      ? value
+      : { type: "number" };
+  }
+  if (typeof value === "boolean") {
+    return DIAGNOSTIC_SAFE_VALUE_KEYS.has(key.toLowerCase())
+      ? value
+      : { type: "boolean" };
+  }
+  if (Buffer.isBuffer(value)) {
+    return { type: "binary", byteLength: value.length };
+  }
+  if (Array.isArray(value)) {
+    return {
+      type: "array",
+      length: value.length,
+      items:
+        depth < 4
+          ? value
+              .slice(0, 10)
+              .map((item) => sanitizeProviderResponse(item, depth + 1))
+          : undefined,
+    };
+  }
+  if (value && typeof value === "object") {
+    if (depth >= 4) return { type: "object" };
+    const fields = {};
+    for (const [field, fieldValue] of Object.entries(value).slice(0, 40)) {
+      if (DIAGNOSTIC_PRIVATE_KEY.test(field)) {
+        fields[field] = "[redacted]";
+      } else {
+        fields[field] = sanitizeProviderResponse(
+          fieldValue,
+          depth + 1,
+          field
+        );
+      }
+    }
+    return { type: "object", fields };
+  }
+  return { type: typeof value };
+};
+
+const makeProviderDiagnostic = (httpStatus, response) => ({
+  httpStatus: Number.isInteger(httpStatus) ? httpStatus : null,
+  response: sanitizeProviderResponse(response),
+});
 
 const OPERATION_CONFIG = {
   serviceability: {
@@ -88,14 +178,20 @@ const OPERATION_CONFIG = {
 };
 
 const toDelhiveryChargeableGrams = (chargeableWeightKg) => {
-  const chargeableWeightGrams = Number(chargeableWeightKg) * 1000;
+  const rawGrams = Number(chargeableWeightKg) * 1000;
+  const nearestInteger = Math.round(rawGrams);
+  const floatingPointTolerance =
+    Number.EPSILON * Math.max(1, Math.abs(rawGrams)) * 4;
+  const chargeableWeightGrams =
+    Math.abs(rawGrams - nearestInteger) <= floatingPointTolerance
+      ? nearestInteger
+      : Math.ceil(rawGrams);
   if (
-    !Number.isFinite(chargeableWeightGrams) ||
-    chargeableWeightGrams <= 0 ||
-    !Number.isInteger(chargeableWeightGrams)
+    !Number.isSafeInteger(chargeableWeightGrams) ||
+    chargeableWeightGrams <= 0
   ) {
     throw new ShippingError(
-      "Delhivery rate estimation requires chargeable weight in whole grams.",
+      "Delhivery rate estimation requires a positive chargeable weight that can be represented in whole grams.",
       422,
       "DELHIVERY_RATE_WEIGHT_INVALID"
     );
@@ -115,18 +211,32 @@ const toDelhiveryShipmentWeightGrams = (grossWeightKg) => {
   return grams;
 };
 
-const createDefaultExpressContract = () => ({
+const createDefaultExpressContract = ({
+  rateCurrency = process.env.DELHIVERY_RATE_CURRENCY,
+} = {}) => {
+  const normalizedRateCurrency =
+    typeof rateCurrency === "string"
+      ? rateCurrency.trim().toUpperCase()
+      : "";
+  return ({
   verified: true,
-  supportsTracking: false,
+  supportsTracking: true,
+  supportsCancellationReconciliation: true,
+  liveVerifiedOperations: [
+    "serviceability",
+    "rateEstimate",
+    "expectedTat",
+  ],
+  manualTestingOperations: [...DELHIVERY_PRODUCTION_MANUAL_OPERATIONS],
   allowedEnvironmentsByOperation: {
     serviceability: ["staging", "production"],
     rateEstimate: ["staging", "production"],
     expectedTat: ["production"],
-    createShipment: ["staging"],
-    reconcileShipment: ["staging"],
-    cancelShipment: ["staging"],
-    retrieveLabel: ["staging"],
-    trackShipment: ["staging"],
+    createShipment: ["staging", "production"],
+    reconcileShipment: ["staging", "production"],
+    cancelShipment: ["staging", "production"],
+    retrieveLabel: ["staging", "production"],
+    trackShipment: ["staging", "production"],
   },
   buildServiceabilityRequest(input) {
     const pinCode = normalizeIndianPinCode(
@@ -143,6 +253,16 @@ const createDefaultExpressContract = () => ({
       response,
       normalizeIndianPinCode(input?.destination?.postalCode)
     ),
+  mapRateEstimateResponse: (response, input) =>
+    mapper.normalizeDelhiveryRateEstimatePayload(response, {
+      currency: normalizedRateCurrency,
+      shipmentStatus: input?.shipmentStatus,
+      chargeableWeightGrams: toDelhiveryChargeableGrams(
+        input?.packages?.[0]?.chargeableWeightKg
+      ),
+      volumetricDivisorCm3PerKg:
+        input?.volumetricDivisorCm3PerKg,
+    }),
   mapExpectedTatResponse: (response) =>
     mapper.normalizeDelhiveryExpectedTatPayload(response),
   buildRateEstimateRequest(input) {
@@ -308,6 +428,42 @@ const createDefaultExpressContract = () => ({
       params,
     };
   },
+  mapTrackingResponse: (response, input) =>
+    mapper.normalizeDelhiveryTrackingPayload(response, {
+      expectedAwb: input?.awb,
+    }),
+  buildShipmentRequest(input) {
+    return mapper.buildDelhiveryShipmentRequest(input);
+  },
+  mapShipmentResponse: (response, input) =>
+    mapper.normalizeDelhiveryShipmentPayload(response, {
+      shipmentReference: input?.providerOrderReference,
+    }),
+  buildReconciliationRequest(input) {
+    if (!isValidAwb(input?.awb)) {
+      throw new ShippingError(
+        "A known AWB is required to reconcile a Delhivery shipment.",
+        409,
+        "DELHIVERY_RECONCILIATION_AWB_REQUIRED"
+      );
+    }
+    return this.buildTrackingRequest({ awb: input.awb });
+  },
+  mapReconciliationResponse: (response, input) =>
+    mapper.normalizeDelhiveryReconciliationPayload(response, {
+      target: input?.reconciliationTarget,
+      expectedAwb: input?.awb,
+      shipmentReference:
+        input?.providerShipmentReference || input?.providerOrderReference,
+    }),
+  buildLabelRequest(input) {
+    return buildDelhiveryLabelRequest({
+      awb: input?.awb,
+      pdfSize: input?.pdfSize,
+    });
+  },
+  mapLabelResponse: (response) =>
+    mapper.normalizeDelhiveryLabelPayload(response),
   buildCancellationRequest(input) {
     if (!isValidAwb(input?.awb)) {
       throw new ShippingError(
@@ -329,21 +485,10 @@ const createDefaultExpressContract = () => ({
       },
     };
   },
-  mapCancellationResponse() {
-    throw new ShippingError(
-      "Delhivery cancellation remains unavailable until its response contract is verified.",
-      502,
-      "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED"
-    );
-  },
-  mapTrackingResponse() {
-    throw new ShippingError(
-      "Delhivery tracking response mapping is unsupported until its response schema is verified.",
-      502,
-      "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED"
-    );
-  },
-});
+  mapCancellationResponse: (response) =>
+    mapper.normalizeDelhiveryCancellationPayload(response),
+  });
+};
 
 const isRedirectStatus = (status) =>
   Number.isInteger(status) && status >= 300 && status < 400;
@@ -432,7 +577,9 @@ const normalizeHttpError = (error, baseUrl) => {
 
 const createDelhiveryAdapter = ({
   env = process.env,
-  contract = createDefaultExpressContract(),
+  contract = createDefaultExpressContract({
+    rateCurrency: env.DELHIVERY_RATE_CURRENCY,
+  }),
   httpClient = axios.request,
   mapResponse = mapper,
   now = () => Date.now(),
@@ -450,28 +597,28 @@ const createDelhiveryAdapter = ({
 
   const hasVerifiedOperation = (operation) => {
     if (
-      operation === "retrieveLabel" &&
-      !DELHIVERY_LABEL_RESPONSE_CONTRACT_VERIFIED
-    ) {
-      return false;
-    }
-    if (
-      operation === "trackShipment" &&
-      !DELHIVERY_TRACKING_RESPONSE_CONTRACT_VERIFIED
-    ) {
-      return false;
-    }
-    if (
-      operation === "cancelShipment" &&
-      !DELHIVERY_CANCELLATION_RESPONSE_CONTRACT_VERIFIED
+      operation === "rateEstimate" &&
+      (env.DELHIVERY_RATE_CONTRACT_VERIFIED !== "true" ||
+        env.DELHIVERY_RATE_CURRENCY?.trim().toUpperCase() !== "INR")
     ) {
       return false;
     }
     const operationConfig = OPERATION_CONFIG[operation];
-    return (
+    const implementationReady =
       hasVerifiedContract() &&
       typeof contract[operationConfig.builder] === "function" &&
-      typeof contract[operationConfig.map] === "function"
+      typeof contract[operationConfig.map] === "function";
+    if (!implementationReady) return false;
+
+    if (contract.manualTestingOperations?.includes(operation)) {
+      return (
+        env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED === "true" &&
+        env.DELHIVERY_EXPRESS_API_ENV === "production"
+      );
+    }
+    return (
+      !Array.isArray(contract.liveVerifiedOperations) ||
+      contract.liveVerifiedOperations.includes(operation)
     );
   };
 
@@ -613,7 +760,12 @@ const createDelhiveryAdapter = ({
         maxRedirects: 0,
       });
     } catch (error) {
-      throw normalizeHttpError(error, settings.baseUrl);
+      const normalizedError = normalizeHttpError(error, settings.baseUrl);
+      normalizedError.providerDiagnostic = makeProviderDiagnostic(
+        error?.response?.status,
+        error?.response?.data
+      );
+      throw normalizedError;
     }
     if (isRedirectStatus(response?.status)) {
       throw createRedirectError(
@@ -631,20 +783,41 @@ const createDelhiveryAdapter = ({
     }
 
     try {
-      return mapResponse[operationConfig.method](
+      const normalized = mapResponse[operationConfig.method](
         response.data,
         contract,
-        input
+        input,
+        { httpStatus: response?.status ?? null }
       );
+      if (
+        normalized &&
+        typeof normalized === "object" &&
+        DELHIVERY_PRODUCTION_MANUAL_OPERATIONS.has(operation)
+      ) {
+        normalized.providerDiagnostic = makeProviderDiagnostic(
+          response?.status,
+          response.data
+        );
+      }
+      return normalized;
     } catch (error) {
       if (error instanceof ShippingError) {
+        error.providerDiagnostic = makeProviderDiagnostic(
+          response?.status,
+          response.data
+        );
         throw error;
       }
-      throw new ShippingError(
+      const normalizedError = new ShippingError(
         "Delhivery response could not be normalized.",
         502,
         "SHIPPING_PROVIDER_RESPONSE_INVALID"
       );
+      normalizedError.providerDiagnostic = makeProviderDiagnostic(
+        response?.status,
+        response.data
+      );
+      throw normalizedError;
     }
   };
 
@@ -855,6 +1028,16 @@ const createDelhiveryAdapter = ({
       const anyAvailable = Object.keys(OPERATION_CONFIG).some(
         operationAvailable
       );
+      const operationStatuses = Object.fromEntries(
+        Object.keys(OPERATION_CONFIG).map((operation) => [
+          operation,
+          operationAvailable(operation)
+            ? contract.manualTestingOperations?.includes(operation)
+              ? "manual_testing"
+              : "live_verified"
+            : "incomplete",
+        ])
+      );
       return {
         providerId: "delhivery",
         serviceability: operationAvailable("serviceability"),
@@ -872,8 +1055,14 @@ const createDelhiveryAdapter = ({
         labelRetrieval: operationAvailable("retrieveLabel"),
         tracking: operationAvailable("trackShipment"),
         trackingWebhookVerification: false,
+        manualTestingEnabled:
+          env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED === "true" &&
+          settings?.environment === "production",
+        operationStatuses,
         configurationStatus: anyAvailable
-          ? "verified_contract_configured"
+          ? operationStatuses.createShipment === "manual_testing"
+            ? "manual_testing_enabled"
+            : "verified_contract_configured"
           : "contract_not_configured",
       };
     },
@@ -934,6 +1123,12 @@ const createDelhiveryAdapter = ({
         throw unsupportedOperation("Delhivery", "label retrieval");
       }
       return request("retrieveLabel", input, getSettings());
+    },
+    async downloadLabelDocument(input) {
+      if (!hasVerifiedOperation("retrieveLabel")) {
+        throw unsupportedOperation("Delhivery", "label download");
+      }
+      return downloadDelhiveryLabelDocument(input?.url, { httpClient });
     },
     async trackShipment(input) {
       if (!hasVerifiedOperation("trackShipment")) {

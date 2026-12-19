@@ -141,6 +141,14 @@ router.post(
   adminOrderController.retrieveShipmentLabel
 );
 
+router.get(
+  "/:id/shipments/:shipmentId/label/document",
+  authMiddleware,
+  adminMiddleware,
+  courierOperationLimiter,
+  adminOrderController.downloadShipmentLabel
+);
+
 router.post(
   "/:id/shipments/:shipmentId/cancel",
   authMiddleware,

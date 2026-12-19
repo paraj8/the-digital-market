@@ -49,7 +49,7 @@ test("tracking builder rejects empty, duplicate, malformed and more than 50 AWBs
   }
 });
 
-test("documented forward status pairs map only to existing internal statuses", () => {
+test("documented forward and RTO status pairs map to supported internal statuses", () => {
   const documented = [
     ["UD", "Manifested", "shipment_created"],
     ["UD", "Not Picked", "shipment_created"],
@@ -57,22 +57,22 @@ test("documented forward status pairs map only to existing internal statuses", (
     ["UD", "Pending", "in_transit"],
     ["UD", "Dispatched", "out_for_delivery"],
     ["DL", "Delivered", "delivered"],
+    ["RT", "In Transit", "return_to_origin"],
+    ["RT", "Pending", "return_to_origin"],
+    ["RT", "Dispatched", "return_to_origin"],
+    ["DL", "RTO", "return_to_origin"],
   ];
   for (const [type, status, expected] of documented) {
     assert.equal(mapDelhiveryDocumentedForwardStatus(type, status), expected);
   }
 });
 
-test("undocumented attempts, exceptions, lost and return-to-origin states remain unknown", () => {
+test("undocumented attempts, exceptions and lost states remain unknown", () => {
   for (const [type, status] of [
     ["UD", "Picked Up"],
     ["UD", "Delivery Attempted"],
     ["UD", "Exception"],
     ["UD", "Lost"],
-    ["RT", "In Transit"],
-    ["RT", "Pending"],
-    ["RT", "Dispatched"],
-    ["DL", "RTO"],
     ["PP", "Scheduled"],
     ["UN", "anything"],
   ]) {
@@ -86,7 +86,7 @@ test("polling and webhook capabilities remain disabled without verified contract
     env: {
       DELHIVERY_EXPRESS_API_ENV: "production",
       DELHIVERY_EXPRESS_PRODUCTION_BASE_URL: "https://track.delhivery.com",
-      DELHIVERY_EXPRESS_TOKEN: "synthetic-token-for-test",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "synthetic-token-for-test",
     },
     httpClient: async () => {
       requests += 1;

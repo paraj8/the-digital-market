@@ -71,6 +71,7 @@ const makeFixture = (warehouseCount = 1) => {
     status: "used",
     boundOrder: orderId,
     destination,
+    quotedCourierCost: { amount: 65.98, currency: "INR" },
     allocations: allocations.map((allocation) => ({
       orderItemIndex: allocation.orderItemIndex,
       productId: allocation.productId,
@@ -457,6 +458,28 @@ test("shipment eligibility requires captured payment and a consumed matching res
   );
 });
 
+test("shipment readiness and booking accept a captured order with non-zero shipping charges", async () => {
+  const fixture = makeFixture();
+  fixture.order.customerShippingCharge = 65.98;
+  fixture.order.shippingCharge = 65.98;
+  fixture.quote.customerShippingCharge = 65.98;
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+
+  const readiness = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  assert.equal(readiness.paymentReady, true);
+  assert.equal(readiness.payloadReady, true);
+
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(shipment.bookingState, "booked");
+  assert.equal(state.createCalls, 1);
+});
+
 test("shipment progress stays partial until every required shipment reaches handover and delivery", () => {
   const shipments = [
     { bookingState: "booked", tracking: { status: "in_transit" } },
@@ -602,6 +625,29 @@ test("shipment readiness preview reports blockers without mutating orders or cre
   assert.equal(ready.payloadReady, true);
   assert.equal(ready.bookingEnabled, false);
   assert.equal(ready.groups[0].classification, "single_piece");
+  assert.equal(ready.groups[0].warehouse.pickupLocationName, "Registered Pickup A");
+  assert.deepEqual(ready.quotedCourierCost, {
+    amount: 65.98,
+    currency: "INR",
+  });
+  assert.deepEqual(
+    {
+      quantity: ready.groups[0].packages[0].quantity,
+      actualWeightKg: ready.groups[0].packages[0].actualWeightKg,
+      chargeableWeightKg: ready.groups[0].packages[0].chargeableWeightKg,
+      dimensions: [
+        ready.groups[0].packages[0].lengthCm,
+        ready.groups[0].packages[0].widthCm,
+        ready.groups[0].packages[0].heightCm,
+      ],
+    },
+    {
+      quantity: 1,
+      actualWeightKg: 1,
+      chargeableWeightKg: 1,
+      dimensions: [10, 10, 10],
+    }
+  );
   assert.ok(ready.shipmentReference.length <= 50);
   assert.equal(state.createCalls, 0);
   const serializedPreview = JSON.stringify(ready);
@@ -661,6 +707,38 @@ test("label retrieval rejects a booked shipment without an AWB before provider a
   assert.equal(labelCalls, 0);
   assert.equal(shipment.attempts.length, attemptsBefore);
   assert.equal(state.createCalls, 1);
+});
+
+test("saved labels are downloaded through the provider boundary without exposing the stored URL", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  provider.id = "delhivery";
+  let downloadedUrl;
+  provider.downloadLabelDocument = async ({ url }) => {
+    downloadedUrl = url;
+    return {
+      data: Buffer.from("%PDF-1.7\nmock document"),
+      contentType: "application/pdf",
+    };
+  };
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  await service.retrieveLabel(fixture.order._id, shipment._id, {
+    pdfSize: "A4",
+  });
+
+  const document = await service.downloadLabelDocument(
+    fixture.order._id,
+    shipment._id
+  );
+
+  assert.equal(downloadedUrl, shipment.label.url);
+  assert.equal(document.contentType, "application/pdf");
+  assert.equal(document.fileName, `shipping-label-${shipment.awb}.pdf`);
+  assert.equal(document.data.subarray(0, 5).toString("ascii"), "%PDF-");
 });
 
 test("shipment readiness classifies a multi-package warehouse group without activation", async () => {
@@ -1057,6 +1135,27 @@ test("cancellation reconciliation records confirmed cancellation and remains unk
   }
 });
 
+test("booked shipments can be manually reconciled for external cancellation without refund or inventory changes", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  state.nextCancellationReconciliation = { status: "cancelled" };
+
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    shipment._id
+  );
+
+  assert.equal(state.reconcileCalls, 1);
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
 test("cancellation reconciliation does not interpret progressed shipments as canceled or active", async () => {
   const fixture = makeFixture();
   const { provider, state } = makeProvider();
@@ -1360,8 +1459,11 @@ test("courier capability diagnostics expose supported flags without provider set
     {
       providerId: "delhivery",
       configurationStatus: "verified_contract_configured",
+      manualTestingEnabled: false,
+      operationStatuses: {},
       serviceability: true,
       rateEstimation: true,
+      expectedTat: false,
       shipmentBooking: false,
       bookingReconciliation: false,
       cancellationReconciliation: false,

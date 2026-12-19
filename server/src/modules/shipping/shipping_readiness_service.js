@@ -555,13 +555,9 @@ const getProviderRuntimeStatus = (env) => {
       : "DELHIVERY_EXPRESS_PRODUCTION_TOKEN";
   const hasConfiguredUrl = Boolean(
     env[urlName] ||
-      env.DELHIVERY_EXPRESS_API_BASE_URL ||
       rawEnvironment === "staging"
   );
-  const hasConfiguredToken = Boolean(
-    env[tokenName] ||
-      env.DELHIVERY_EXPRESS_TOKEN
-  );
+  const hasConfiguredToken = Boolean(env[tokenName]);
   if (!hasConfiguredUrl || !hasConfiguredToken) {
     return {
       status: "missing",
@@ -831,11 +827,11 @@ const createShippingReadinessService = ({
           firstPackage.chargeableWeightKg
         );
         cgmReason =
-          "This is the single-package cgm conversion only; no courier request or price calculation was made.";
+          "This is a single-package cgm conversion using conservative whole-gram ceiling at the Delhivery API boundary; no courier request or price calculation was made.";
       } catch (error) {
         if (error?.code !== "DELHIVERY_RATE_WEIGHT_INVALID") throw error;
         cgmReason =
-          "The current Delhivery rate contract requires whole grams; configured overhead produces a fractional gram value.";
+          "A positive safe-integer gram value could not be calculated from the package weight.";
       }
     }
 
@@ -927,7 +923,7 @@ const createShippingReadinessService = ({
     if (!configuration.packagePlanning.ready) {
       individualStrategy = {
         ready: false,
-        packingMethod: "one_ready_to_ship_unit_per_package",
+        packingMethod: "conservative_single_variant_row",
         packageCount: null,
         packages: [],
         blockers: configurationBlockers,
@@ -937,7 +933,7 @@ const createShippingReadinessService = ({
     ) {
       individualStrategy = {
         ready: false,
-        packingMethod: "one_ready_to_ship_unit_per_package",
+        packingMethod: "conservative_single_variant_row",
         packageCount: null,
         packages: [],
         blockers: [
@@ -1044,7 +1040,7 @@ const createShippingReadinessService = ({
         if (!Number.isInteger(error?.statusCode)) throw error;
         individualStrategy = {
           ready: false,
-          packingMethod: "one_ready_to_ship_unit_per_package",
+          packingMethod: "conservative_single_variant_row",
           packageCount: null,
           packages: [],
           blockers: [

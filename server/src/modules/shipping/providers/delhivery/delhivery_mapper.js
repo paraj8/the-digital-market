@@ -11,6 +11,12 @@ const invalidServiceabilityResponse = () =>
     502,
     "SHIPPING_PROVIDER_RESPONSE_INVALID"
   );
+const invalidRateEstimateResponse = () =>
+  new ShippingError(
+    "Delhivery rate response did not match the captured, validated response contract.",
+    502,
+    "SHIPPING_PROVIDER_RESPONSE_INVALID"
+  );
 
 const normalizeDelhiveryServiceabilityPayload = (
   response,
@@ -166,13 +172,105 @@ const mapServiceabilityResponse = (response, contract, input) => {
   };
 };
 
-const mapRateEstimateResponse = (response, contract) => {
+const toRatePaise = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  const scaled = value * 100;
+  const paise = Math.round(scaled);
+  return Number.isSafeInteger(paise) &&
+    Math.abs(scaled - paise) <= 1e-7
+    ? paise
+    : null;
+};
+
+const normalizeDelhiveryRateEstimatePayload = (
+  response,
+  {
+    currency,
+    shipmentStatus,
+    chargeableWeightGrams,
+    volumetricDivisorCm3PerKg,
+  } = {}
+) => {
+  if (
+    !Array.isArray(response) ||
+    response.length !== 1 ||
+    !isRecord(response[0]) ||
+    currency !== "INR" ||
+    !["Delivered", "RTO", "DTO"].includes(shipmentStatus) ||
+    !Number.isSafeInteger(chargeableWeightGrams) ||
+    chargeableWeightGrams <= 0 ||
+    !Number.isSafeInteger(volumetricDivisorCm3PerKg) ||
+    volumetricDivisorCm3PerKg <= 0
+  ) {
+    throw invalidRateEstimateResponse();
+  }
+
+  const record = response[0];
+  const grossAmountPaise = toRatePaise(record.gross_amount);
+  const totalAmountPaise = toRatePaise(record.total_amount);
+  const taxData = record.tax_data;
+  if (
+    record.status !== shipmentStatus ||
+    typeof record.zone !== "string" ||
+    !record.zone.trim() ||
+    record.charged_weight !== chargeableWeightGrams ||
+    record.divisor !== volumetricDivisorCm3PerKg ||
+    typeof record.wt_sop_type !== "string" ||
+    !record.wt_sop_type.trim() ||
+    grossAmountPaise === null ||
+    totalAmountPaise === null ||
+    !isRecord(taxData) ||
+    Object.keys(taxData).length === 0
+  ) {
+    throw invalidRateEstimateResponse();
+  }
+
+  const taxAmountsPaise = Object.entries(taxData).map(([name, amount]) => {
+    if (!name.trim()) return null;
+    return toRatePaise(amount);
+  });
+  const chargeAmounts = Object.entries(record)
+    .filter(([name]) => name.startsWith("charge_"))
+    .map(([, amount]) =>
+      typeof amount === "number" &&
+      Number.isFinite(amount) &&
+      amount >= 0
+    );
+  if (
+    taxAmountsPaise.some((amount) => amount === null) ||
+    chargeAmounts.some((isValid) => !isValid)
+  ) {
+    throw invalidRateEstimateResponse();
+  }
+
+  const taxTotalPaise = taxAmountsPaise.reduce(
+    (total, amount) => total + amount,
+    0
+  );
+  if (
+    !Number.isSafeInteger(taxTotalPaise) ||
+    grossAmountPaise + taxTotalPaise !== totalAmountPaise
+  ) {
+    throw invalidRateEstimateResponse();
+  }
+
+  return {
+    estimatedCost: record.total_amount,
+    currency,
+    estimatedDeliveryDays: null,
+    historicalPerformance: null,
+  };
+};
+
+const mapRateEstimateResponse = (response, contract, input) => {
   if (typeof contract?.mapRateEstimateResponse !== "function") {
     throw contractNotConfigured();
   }
   let normalized;
   try {
-    normalized = contract.mapRateEstimateResponse(response);
+    normalized = contract.mapRateEstimateResponse(response, input);
   } catch {
     throw new ShippingError(
       "Delhivery rate response could not be normalized.",
@@ -258,12 +356,143 @@ const mapExpectedTatResponse = (response, contract) => {
   return { tatDays: normalized.tatDays };
 };
 
-const normalizeWithContract = (response, contract, method, operationLabel) => {
+const buildDelhiveryShipmentRequest = (input) => {
+  const destination = input?.destination;
+  const warehouse = input?.warehouse;
+  const packages = input?.packages;
+  const packageItem = Array.isArray(packages) ? packages[0] : null;
+  const providerOrderReference = input?.providerOrderReference;
+  const description =
+    typeof input?.productsDescription === "string"
+      ? input.productsDescription.trim().slice(0, 200)
+      : "";
+  const requiredText = [
+    destination?.fullName,
+    destination?.phone,
+    destination?.addressLine1,
+    destination?.city,
+    destination?.state,
+    destination?.country,
+    warehouse?.pickupLocationName,
+    providerOrderReference,
+  ];
+  const pin = String(destination?.postalCode ?? "");
+  const weightGrams = Number(packageItem?.actualWeightKg) * 1000;
+  const dimensions = [
+    packageItem?.lengthCm,
+    packageItem?.widthCm,
+    packageItem?.heightCm,
+  ].map(Number);
+  const totalAmount = Number(input?.declaredAmount);
+  const quantity = Number(input?.quantity);
+  if (
+    requiredText.some(
+      (value) => typeof value !== "string" || !value.trim()
+    ) ||
+    !/^[1-9]\d{5}$/.test(pin) ||
+    !/^\+?[0-9().\s-]{7,24}$/.test(destination.phone) ||
+    !/^[a-z0-9_-]{1,50}$/i.test(providerOrderReference) ||
+    !Array.isArray(packages) ||
+    packages.length !== 1 ||
+    !Number.isFinite(weightGrams) ||
+    weightGrams <= 0 ||
+    !dimensions.every((value) => Number.isFinite(value) && value > 0) ||
+    !Number.isFinite(totalAmount) ||
+    totalAmount < 0 ||
+    !Number.isInteger(quantity) ||
+    quantity < 1 ||
+    !description
+  ) {
+    throw new ShippingError(
+      "A single prepaid package with verified consignee, pickup, measurements, contents, and declared value is required.",
+      422,
+      "DELHIVERY_SHIPMENT_INPUT_INVALID"
+    );
+  }
+  if (input?.paymentMode !== "prepaid") {
+    throw new ShippingError(
+      "Delhivery shipment creation currently supports prepaid orders only.",
+      422,
+      "DELHIVERY_PAYMENT_MODE_UNSUPPORTED"
+    );
+  }
+  const shipment = {
+    name: destination.fullName.trim(),
+    add: [
+      destination.addressLine1,
+      destination.addressLine2,
+      destination.landmark,
+    ]
+      .filter((value) => typeof value === "string" && value.trim())
+      .map((value) => value.trim())
+      .join(", "),
+    pin: Number(pin),
+    city: destination.city.trim(),
+    state: destination.state.trim(),
+    country: destination.country.trim(),
+    phone: destination.phone.trim(),
+    order: providerOrderReference,
+    payment_mode: "Prepaid",
+    return_name:
+      String(warehouse.contactPerson || warehouse.warehouseName).trim(),
+    return_address: String(
+      warehouse.addressLine1 || warehouse.warehouseName
+    ).trim(),
+    return_city: String(warehouse.city).trim(),
+    return_phone: String(warehouse.phone || "").trim(),
+    return_state: String(warehouse.state).trim(),
+    return_country: String(warehouse.country).trim(),
+    return_pin: /^\d{6}$/.test(String(warehouse.postalCode ?? ""))
+      ? Number(warehouse.postalCode)
+      : undefined,
+    products_desc: description,
+    cod_amount: 0,
+    total_amount: totalAmount,
+    quantity: String(quantity),
+    weight: Math.ceil(weightGrams - Number.EPSILON * weightGrams * 4),
+    shipment_length: dimensions[0],
+    shipment_width: dimensions[1],
+    shipment_height: dimensions[2],
+    shipping_mode: "Surface",
+  };
+  if (["home", "office"].includes(destination.addressType)) {
+    shipment.address_type = destination.addressType;
+  }
+  for (const key of Object.keys(shipment)) {
+    if (shipment[key] === undefined || shipment[key] === "") {
+      delete shipment[key];
+    }
+  }
+  const payload = {
+    shipments: [shipment],
+    pickup_location: { name: warehouse.pickupLocationName.trim() },
+  };
+  return {
+    method: "POST",
+    path: "/api/cmu/create.json",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    data: new URLSearchParams({
+      format: "json",
+      data: JSON.stringify(payload),
+    }).toString(),
+  };
+};
+
+const normalizeWithContract = (
+  response,
+  contract,
+  method,
+  operationLabel,
+  input
+) => {
   if (typeof contract?.[method] !== "function") {
     throw contractNotConfigured();
   }
   try {
-    return contract[method](response);
+    return contract[method](response, input);
   } catch (error) {
     if (error instanceof ShippingError) {
       throw error;
@@ -276,13 +505,23 @@ const normalizeWithContract = (response, contract, method, operationLabel) => {
   }
 };
 
-const mapShipmentResponse = (response, contract) => {
+const mapShipmentResponse = (response, contract, input) => {
   const normalized = normalizeWithContract(
     response,
     contract,
     "mapShipmentResponse",
-    "shipment"
+    "shipment",
+    input
   );
+  if (normalized?.outcome === "unrecognized") {
+    return {
+      outcome: "unrecognized",
+      awb:
+        typeof normalized.awb === "string" && normalized.awb.trim()
+          ? normalized.awb.trim()
+          : null,
+    };
+  }
   if (
     !normalized ||
     typeof normalized.shipmentReference !== "string" ||
@@ -303,6 +542,7 @@ const mapShipmentResponse = (response, contract) => {
     );
   }
   return {
+    outcome: "confirmed",
     shipmentReference: normalized.shipmentReference.trim(),
     awb: normalized.awb?.trim() || null,
     actualCourierCost: normalized.actualCourierCost
@@ -316,13 +556,24 @@ const mapShipmentResponse = (response, contract) => {
   };
 };
 
-const mapReconciliationResponse = (response, contract) => {
+const mapReconciliationResponse = (response, contract, input) => {
   const normalized = normalizeWithContract(
     response,
     contract,
     "mapReconciliationResponse",
-    "reconciliation"
+    "reconciliation",
+    input
   );
+  if (normalized?.status === "unrecognized") {
+    return {
+      status: "unknown",
+      shipmentReference: null,
+      awb:
+        typeof normalized.awb === "string" && normalized.awb.trim()
+          ? normalized.awb.trim()
+          : null,
+    };
+  }
   if (
     !normalized ||
     ![
@@ -360,6 +611,9 @@ const mapCancellationResponse = (response, contract) => {
     "mapCancellationResponse",
     "cancellation"
   );
+  if (normalized?.outcome === "unrecognized") {
+    return { outcome: "unrecognized", cancelled: null };
+  }
   if (!normalized || typeof normalized.cancelled !== "boolean") {
     throw new ShippingError(
       "Delhivery cancellation response did not match the verified normalized contract.",
@@ -377,6 +631,9 @@ const mapLabelResponse = (response, contract) => {
     "mapLabelResponse",
     "label"
   );
+  if (normalized?.outcome === "unrecognized") {
+    return { outcome: "unrecognized", url: null, contentType: null };
+  }
   let url;
   try {
     url = new URL(normalized?.url);
@@ -418,8 +675,237 @@ const mapDelhiveryDocumentedForwardStatus = (statusType, status) => {
     "UD|pending": "in_transit",
     "UD|dispatched": "out_for_delivery",
     "DL|delivered": "delivered",
+    "RT|in transit": "return_to_origin",
+    "RT|pending": "return_to_origin",
+    "RT|dispatched": "return_to_origin",
+    "DL|rto": "return_to_origin",
   };
   return documentedForwardStatuses[pair] || "unknown";
+};
+
+const readField = (record, candidates) => {
+  if (!isRecord(record)) return undefined;
+  for (const candidate of candidates) {
+    if (Object.prototype.hasOwnProperty.call(record, candidate)) {
+      return record[candidate];
+    }
+  }
+  return undefined;
+};
+
+const collectProviderRecords = (value, { maxRecords = 500 } = {}) => {
+  const records = [];
+  const queue = Array.isArray(value)
+    ? value
+        .slice(0, 100)
+        .map((item) => ({ value: item, depth: 0 }))
+    : [{ value, depth: 0 }];
+  const seen = new Set();
+  while (queue.length && records.length < maxRecords) {
+    const current = queue.shift();
+    if (!isRecord(current.value) || seen.has(current.value)) continue;
+    seen.add(current.value);
+    records.push(current.value);
+    if (current.depth >= 6) continue;
+    for (const child of Object.values(current.value)) {
+      if (Array.isArray(child)) {
+        for (const item of child.slice(0, 100)) {
+          if (isRecord(item)) {
+            queue.push({ value: item, depth: current.depth + 1 });
+          }
+        }
+      } else if (isRecord(child)) {
+        queue.push({ value: child, depth: current.depth + 1 });
+      }
+    }
+  }
+  return records;
+};
+
+const findProviderAwb = (response) => {
+  for (const record of collectProviderRecords(response)) {
+    const value = readField(record, ["waybill", "awb", "wbn"]);
+    if (typeof value === "string" && value.trim() && value.length <= 100) {
+      return value.trim();
+    }
+    if (typeof value === "number" && Number.isSafeInteger(value)) {
+      return String(value);
+    }
+  }
+  return null;
+};
+
+const normalizeDelhiveryShipmentPayload = (
+  response,
+  { shipmentReference } = {}
+) => {
+  const records = collectProviderRecords(response);
+  const awb = findProviderAwb(response);
+  const explicitlySuccessful = records.some((record) => {
+    const success = readField(record, ["success", "successful"]);
+    const status = readField(record, ["status", "message"]);
+    return (
+      success === true ||
+      (typeof status === "string" &&
+        ["success", "successful", "created", "manifested"].includes(
+          status.trim().toLowerCase()
+        ))
+    );
+  });
+  if (awb && explicitlySuccessful && typeof shipmentReference === "string") {
+    return {
+      outcome: "confirmed",
+      shipmentReference,
+      awb,
+      actualCourierCost: null,
+    };
+  }
+  return { outcome: "unrecognized", awb };
+};
+
+const normalizeDelhiveryCancellationPayload = (response) => {
+  if (!isRecord(response)) return { outcome: "unrecognized" };
+  if (typeof response.cancelled === "boolean") {
+    return { cancelled: response.cancelled };
+  }
+  return { outcome: "unrecognized" };
+};
+
+const normalizeDelhiveryLabelPayload = (response) => {
+  const candidate =
+    typeof response === "string"
+      ? response
+      : isRecord(response) && typeof response.url === "string"
+        ? response.url
+        : null;
+  if (!candidate) return { outcome: "unrecognized" };
+  try {
+    const url = new URL(candidate);
+    if (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.hash
+    ) {
+      return {
+        url: url.toString(),
+        contentType: "application/pdf",
+      };
+    }
+  } catch {
+    return { outcome: "unrecognized" };
+  }
+  return { outcome: "unrecognized" };
+};
+
+const normalizeDelhiveryTrackingPayload = (
+  response,
+  { expectedAwb } = {}
+) => {
+  const responseAwb = findProviderAwb(response);
+  if (
+    responseAwb &&
+    expectedAwb &&
+    responseAwb.toLowerCase() !== String(expectedAwb).toLowerCase()
+  ) {
+    return { outcome: "unrecognized" };
+  }
+  const events = [];
+  for (const record of collectProviderRecords(response)) {
+    const statusType = readField(record, [
+      "StatusType",
+      "statusType",
+      "status_type",
+    ]);
+    const status = readField(record, ["Status", "status"]);
+    if (typeof statusType !== "string" || typeof status !== "string") {
+      continue;
+    }
+    const normalizedStatus = mapDelhiveryDocumentedForwardStatus(
+      statusType,
+      status
+    );
+    if (normalizedStatus === "unknown") continue;
+    const timestamp = readField(record, [
+      "StatusDateTime",
+      "statusDateTime",
+      "status_datetime",
+      "timestamp",
+    ]);
+    const parsedTimestamp = mapTrackingTimestamp(timestamp);
+    events.push({
+      status: normalizedStatus,
+      occurredAt: parsedTimestamp.occurredAt,
+      description: `Delhivery status: ${status.trim().slice(0, 80)}`,
+      providerEventId: null,
+    });
+  }
+  if (events.length === 0) return { outcome: "unrecognized" };
+  const latest = [...events].reverse().find((event) => event.occurredAt) ||
+    events[events.length - 1];
+  return {
+    outcome: "recognized",
+    status: latest.status,
+    events,
+  };
+};
+
+const normalizeDelhiveryReconciliationPayload = (
+  response,
+  { target, expectedAwb, shipmentReference } = {}
+) => {
+  if (target === "cancellation") {
+    for (const record of collectProviderRecords(response)) {
+      const statusType = readField(record, [
+        "StatusType",
+        "statusType",
+        "status_type",
+      ]);
+      const status = readField(record, ["Status", "status"]);
+      if (
+        typeof statusType === "string" &&
+        statusType.trim().toUpperCase() === "CN" &&
+        typeof status === "string" &&
+        ["canceled", "cancelled", "cancellation"].includes(
+          status.trim().toLowerCase()
+        )
+      ) {
+        return {
+          status: "cancelled",
+          shipmentReference: shipmentReference || null,
+          awb: findProviderAwb(response) || expectedAwb || null,
+        };
+      }
+    }
+    return {
+      status: "unknown",
+      shipmentReference: null,
+      awb: findProviderAwb(response) || expectedAwb || null,
+    };
+  }
+  const tracking = normalizeDelhiveryTrackingPayload(response, {
+    expectedAwb,
+  });
+  if (tracking.outcome !== "recognized") {
+    return {
+      status: "unrecognized",
+      shipmentReference: null,
+      awb: findProviderAwb(response),
+    };
+  }
+  const reference = shipmentReference || expectedAwb || null;
+  if (!reference) {
+    return {
+      status: "unrecognized",
+      shipmentReference: null,
+      awb: findProviderAwb(response),
+    };
+  }
+  return {
+    status: "found",
+    shipmentReference: reference,
+    awb: findProviderAwb(response) || expectedAwb || null,
+  };
 };
 
 const mapTrackingTimestamp = (value) => {
@@ -441,13 +927,17 @@ const mapTrackingTimestamp = (value) => {
     : { occurredAt: null, timestampIssue: "invalid" };
 };
 
-const mapTrackingResponse = (response, contract) => {
+const mapTrackingResponse = (response, contract, input) => {
   const normalized = normalizeWithContract(
     response,
     contract,
     "mapTrackingResponse",
-    "tracking"
+    "tracking",
+    input
   );
+  if (normalized?.outcome === "unrecognized") {
+    return { outcome: "unrecognized", status: "unknown", events: [] };
+  }
   if (
     !normalized ||
     !TRACKING_STATUSES.includes(normalized.status) ||
@@ -472,6 +962,7 @@ const mapTrackingResponse = (response, contract) => {
     );
   }
   return {
+    outcome: "recognized",
     status: normalized.status,
     events: normalized.events.map((event) => ({
       status: event.status,
@@ -487,9 +978,16 @@ const mapTrackingResponse = (response, contract) => {
 module.exports = {
   mapServiceabilityResponse,
   normalizeDelhiveryServiceabilityPayload,
+  normalizeDelhiveryRateEstimatePayload,
   mapRateEstimateResponse,
   normalizeDelhiveryExpectedTatPayload,
   mapExpectedTatResponse,
+  normalizeDelhiveryShipmentPayload,
+  normalizeDelhiveryCancellationPayload,
+  normalizeDelhiveryLabelPayload,
+  normalizeDelhiveryTrackingPayload,
+  normalizeDelhiveryReconciliationPayload,
+  buildDelhiveryShipmentRequest,
   mapShipmentResponse,
   mapReconciliationResponse,
   mapCancellationResponse,

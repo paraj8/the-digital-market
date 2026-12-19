@@ -48,6 +48,7 @@ const {
 } = require("../src/modules/shipping/providers/delhivery/delhivery_mapper");
 const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
 const Order = require("../src/modules/orders/order_model");
+const delhiveryRateFixtures = require("./fixtures/delhivery_rate_responses.json");
 const {
   validateShippingRequest,
   validatePinCodeServiceabilityRequest,
@@ -814,11 +815,15 @@ test("package planning prioritizes variant shipping measurements and quantity", 
     }],
     config
   );
-  assert.equal(plan.packages.length, 2);
-  assert.ok(plan.packages.every((packageItem) => packageItem.actualWeightKg === 1.45));
+  assert.equal(plan.packages.length, 1);
+  assert.equal(plan.packages[0].actualWeightKg, 2.7);
   assert.deepEqual(
-    [plan.packages[0].lengthCm, plan.packages[0].widthCm, plan.packages[0].heightCm],
-    [15, 11, 8]
+    [
+      plan.packages[0].lengthCm,
+      plan.packages[0].widthCm,
+      plan.packages[0].heightCm,
+    ],
+    [27, 11, 8]
   );
 });
 
@@ -891,7 +896,7 @@ test("package planning validates measurements and calculates gross and volumetri
   );
   assert.equal(plan.packages[0].volumetricWeightKg, 12857 / 5000);
   assert.equal(plan.packages[0].chargeableWeightKg, 12857 / 5000);
-  assert.match(plan.packingNote, /does not optimize physical carton packing/);
+  assert.match(plan.packingNote, /does not optimize carton packing/);
 
   assert.throws(
     () =>
@@ -908,20 +913,30 @@ test("package planning validates measurements and calculates gross and volumetri
   );
 });
 
-test("package planning creates multiple packages across warehouse allocations and enforces the cap", () => {
+test("package planning keeps each allocation as one package and enforces the cap", () => {
   const plan = buildPackagePlan(
     [allocation(warehouseA, 2), allocation(warehouseB, 1)],
     config
   );
-  assert.equal(plan.packages.length, 3);
+  assert.equal(plan.packages.length, 2);
   assert.deepEqual(
     plan.packages.map((packageItem) => packageItem.warehouseId),
-    [warehouseA._id, warehouseA._id, warehouseB._id]
+    [warehouseA._id, warehouseB._id]
+  );
+  assert.deepEqual(
+    plan.packages.map((packageItem) => packageItem.quantity),
+    [2, 1]
   );
   assert.throws(
     () =>
       buildPackagePlan(
-        [allocation(warehouseA, 3), allocation(warehouseB, 2)],
+        [
+          allocation(warehouseA, 1),
+          allocation(warehouseA, 1),
+          allocation(warehouseA, 1),
+          allocation(warehouseB, 1),
+          allocation(warehouseB, 1),
+        ],
         { ...config, maxPackagesPerShipment: 4 }
       ),
     { code: "SHIPPING_PACKAGE_COUNT_EXCEEDED" }
@@ -931,6 +946,14 @@ test("package planning creates multiple packages across warehouse allocations an
       buildPackagePlan([allocation(warehouseA, 1)], {
         ...config,
         maxPackageLengthCm: 30,
+      }),
+    { code: "SHIPPING_PACKAGE_LIMIT_EXCEEDED" }
+  );
+  assert.throws(
+    () =>
+      buildPackagePlan([allocation(warehouseA, 2)], {
+        ...config,
+        maxPackageWeightKg: 4.1,
       }),
     { code: "SHIPPING_PACKAGE_LIMIT_EXCEEDED" }
   );
@@ -1354,6 +1377,33 @@ test("historical orders remain valid without shipping quote or payment snapshots
   assert.equal(historicalOrder.paymentCapturedAt, null);
 });
 
+test("legacy orders can record shipping absorbed by the business without relabeling it free", async () => {
+  const order = new Order({
+    user: "ffffffffffffffffffffffff",
+    shippingAddress: "dddddddddddddddddddddddd",
+    items: [
+      {
+        product: "aaaaaaaaaaaaaaaaaaaaaaaa",
+        title: "Chargeable shipping product",
+        sku: "CHARGEABLE-1",
+        price: 10,
+        quantity: 1,
+        subtotal: 10,
+        shippingChargeType: "charge",
+      },
+    ],
+    subtotal: 10,
+    totalAmount: 10,
+    shippingMethod: "included",
+    shippingCharge: 0,
+    customerShippingCharge: 0,
+  });
+  await order.validate();
+  assert.equal(order.items[0].shippingChargeType, "charge");
+  assert.equal(order.shippingMethod, "included");
+  assert.equal(order.totalAmount, 10);
+});
+
 test("free-shipping quote keeps customer charge at zero and creates no reservation", async () => {
   let savedQuote;
   const service = createShippingService({
@@ -1499,17 +1549,164 @@ test("chargeable shipping quote passes through an injected estimate and snapshot
   );
 });
 
-test("chargeable quotes reject invalid, unavailable, failing and multi-package rate requests", async () => {
-  const createQuote = async ({ provider, quantity = 1 } = {}) => {
+test("captured Delhivery rate flows through package planning, quote pricing and Razorpay amount", async () => {
+  const context = makeContext();
+  const measuredProduct = {
+    ...product,
+    weight: 0.25,
+    length: 5,
+    width: 5,
+    height: 5,
+    shippingChargeType: "charge",
+  };
+  measuredProduct.shippingMeasurementVerification = {
+    status: "verified",
+    source: "product",
+    fingerprint: buildVerificationFingerprint({
+      productId: measuredProduct._id,
+      source: "product",
+      measurements: {
+        weight: measuredProduct.weight,
+        length: measuredProduct.length,
+        width: measuredProduct.width,
+        height: measuredProduct.height,
+      },
+      weightUnit: measuredProduct.weightUnit,
+    }),
+  };
+  context.items[0].product = measuredProduct;
+  const freeShippingProduct = {
+    ...product,
+    _id: "abababababababababababab",
+    title: "Free-shipping item",
+    shippingChargeType: "free",
+  };
+  freeShippingProduct.shippingMeasurementVerification = {
+    status: "verified",
+    source: "product",
+    fingerprint: buildVerificationFingerprint({
+      productId: freeShippingProduct._id,
+      source: "product",
+      measurements: {
+        weight: freeShippingProduct.weight,
+        length: freeShippingProduct.length,
+        width: freeShippingProduct.width,
+        height: freeShippingProduct.height,
+      },
+      weightUnit: freeShippingProduct.weightUnit,
+    }),
+  };
+  context.items.push({
+    ...context.items[0],
+    orderItemIndex: 1,
+    product: freeShippingProduct,
+    productId: freeShippingProduct._id,
+  });
+  context.inventoryRows.push({
+    ...context.inventoryRows[0],
+    product: freeShippingProduct._id,
+    quantity: 5,
+  });
+
+  const env = {
+    DELHIVERY_EXPRESS_API_ENV: "staging",
+    DELHIVERY_EXPRESS_STAGING_BASE_URL:
+      "https://staging-express.delhivery.com",
+    DELHIVERY_EXPRESS_STAGING_TOKEN: "fixture-token",
+    DELHIVERY_RATE_CONTRACT_VERIFIED: "true",
+    DELHIVERY_RATE_CURRENCY: "INR",
+  };
+  const adapter = createDelhiveryAdapter({
+    env,
+    httpClient: async (options) => {
+      assert.equal(options.params.cgm, 250);
+      return { data: delhiveryRateFixtures[0].response };
+    },
+  });
+  const provider = {
+    ...makeProvider({ id: "delhivery" }),
+    id: "delhivery",
+    getCapabilities: adapter.getCapabilities,
+    serviceability: async () => ({ serviceable: true }),
+    rateEstimate: adapter.rateEstimate,
+  };
+  let savedQuote;
+  const service = createShippingService({
+    providers: [provider],
+    contextLoader: async () => context,
+    configLoader: () => ({
+      ...config,
+      packagingWeightOverheadKg: 0,
+      dimensionOverheadCm: 0,
+    }),
+    checkoutEnabled: () => true,
+    quoteStore: {
+      create: async (document) => {
+        savedQuote = { ...document, _id: "eeeeeeeeeeeeeeeeeeeeeeee" };
+        return savedQuote;
+      },
+    },
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const quote = await service.createQuote(
+    "ffffffffffffffffffffffff",
+    { addressId: "dddddddddddddddddddddddd", mode: "cart" }
+  );
+  assert.equal(quote.packagePlan.packages.length, 2);
+  assert.equal(
+    quote.packagePlan.packages.filter(
+      (packageItem) => packageItem.shippingChargeType === "charge"
+    ).length,
+    1
+  );
+  assert.equal(quote.packagePlan.packages[0].chargeableWeightKg, 0.25);
+  assert.equal(quote.customerShippingCharge, 65.98);
+  assert.deepEqual(quote.quotedCourierCost, {
+    amount: 65.98,
+    currency: "INR",
+  });
+
+  const totals = calculateOrderTotal({
+    subtotal: 100,
+    discount: 0,
+    shippingCharge: quote.customerShippingCharge,
+  });
+  assert.equal(toPaise(totals.totalAmount), 16598);
+  assert.equal(
+    getRazorpayPaymentExpectation({
+      totalAmount: totals.totalAmount,
+    }).amountPaise,
+    16598
+  );
+  assert.equal(savedQuote.customerShippingCharge, 65.98);
+});
+
+test("chargeable quotes reject invalid and unavailable rates and support quantity within one package", async () => {
+  const createQuote = async ({
+    provider,
+    quantity = 1,
+    splitWarehouses = false,
+  } = {}) => {
     const context = makeContext();
     context.items[0].product.shippingChargeType = "charge";
     context.items[0].quantity = quantity;
     context.inventoryRows[0].quantity = 10;
+    if (splitWarehouses) {
+      context.inventoryRows[0].quantity = 1;
+      context.inventoryRows[0].reservedQuantity = 0;
+      context.inventoryRows.push({
+        ...context.inventoryRows[0],
+        warehouse: warehouseB._id,
+        quantity: 1,
+      });
+      context.warehouses.push(warehouseB);
+    }
     return createShippingService({
       providers: provider ? [provider] : [],
       contextLoader: async () => context,
       configLoader: () => config,
       checkoutEnabled: () => true,
+      quoteStore: { create: async (document) => document },
     }).createQuote("ffffffffffffffffffffffff", {
       addressId: "dddddddddddddddddddddddd",
       mode: "cart",
@@ -1547,11 +1744,20 @@ test("chargeable quotes reject invalid, unavailable, failing and multi-package r
       }),
     { code: "SHIPPING_PROVIDER_UNAVAILABLE" }
   );
+
+  const quantityQuote = await createQuote({
+    provider: makeProvider({ id: "quantity-row" }),
+    quantity: 2,
+  });
+  assert.equal(quantityQuote.packagePlan.packages.length, 1);
+  assert.equal(quantityQuote.packagePlan.packages[0].quantity, 2);
+
   await assert.rejects(
     () =>
       createQuote({
-        provider: makeProvider({ id: "single-package-only" }),
+        provider: makeProvider({ id: "multiple-chargeable-packages" }),
         quantity: 2,
+        splitWarehouses: true,
       }),
     { code: "SHIPPING_RATE_PACKAGE_COUNT_UNSUPPORTED" }
   );
@@ -1716,7 +1922,7 @@ test("Delhivery default serviceability uses the verified staging PIN contract", 
       DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: " Token test-token ",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: " Token test-token ",
       DELHIVERY_EXPRESS_USERNAME: "account-username",
     },
     httpClient: async (options) => {
@@ -1783,7 +1989,7 @@ test("Delhivery coalesces and caches PIN checks for five minutes", async () => {
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
     },
     now: () => now,
     httpClient: async () => {
@@ -1847,7 +2053,7 @@ test("Delhivery enforces its configurable per-process PIN request budget", async
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
       DELHIVERY_SERVICEABILITY_REQUEST_BUDGET: "1",
     },
     now: () => now,
@@ -1940,17 +2146,16 @@ test("Delhivery documented TAT and rate builders require explicit verified input
       }),
     { code: "DELHIVERY_RATE_CONTRACT_NOT_CONFIGURED" }
   );
-  assert.throws(
-    () =>
-      contract.buildRateEstimateRequest({
-        origin: { postalCode: "110042" },
-        destination: { postalCode: "110053" },
-        shippingMode: "E",
-        shipmentStatus: "Delivered",
-        paymentMode: "prepaid",
-        packages: [{ chargeableWeightKg: 0.7505 }],
-      }),
-    { code: "DELHIVERY_RATE_WEIGHT_INVALID" }
+  assert.equal(
+    contract.buildRateEstimateRequest({
+      origin: { postalCode: "110042" },
+      destination: { postalCode: "110053" },
+      shippingMode: "E",
+      shipmentStatus: "Delivered",
+      paymentMode: "prepaid",
+      packages: [{ chargeableWeightKg: 0.7505 }],
+    }).params.cgm,
+    751
   );
   assert.throws(
     () =>
@@ -2400,7 +2605,7 @@ test("Delhivery serviceability validates PINs before making a request", async ()
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
     },
     httpClient: async () => {
       requestCount += 1;
@@ -2422,7 +2627,7 @@ test("Delhivery empty and malformed PIN responses fail safely", async () => {
     createDelhiveryAdapter({
       env: {
         DELHIVERY_EXPRESS_API_ENV: "staging",
-        DELHIVERY_EXPRESS_TOKEN: "test-token",
+        DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
       },
       httpClient: async () => ({ data }),
     });
@@ -2509,7 +2714,7 @@ test("Delhivery serviceability requires prepaid, pickup, and non-ODA eligibility
     createDelhiveryAdapter({
       env: {
         DELHIVERY_EXPRESS_API_ENV: "staging",
-        DELHIVERY_EXPRESS_TOKEN: "test-token",
+        DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
       },
       httpClient: async () => ({
         data: {
@@ -2574,7 +2779,7 @@ test("Delhivery production serviceability uses its configured URL and Token auth
         "https://track.delhivery.com",
       DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
-      DELHIVERY_EXPRESS_TOKEN: "production-test-token",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-test-token",
     },
     httpClient: async (options) => {
       requestOptions = options;
@@ -2622,13 +2827,27 @@ test("Delhivery production serviceability uses its configured URL and Token auth
 });
 
 test("Delhivery production enables verified TAT while keeping other operations blocked", async () => {
+  const defaultContract = createDefaultExpressContract();
+  for (const operation of [
+    "createShipment",
+    "reconcileShipment",
+    "cancelShipment",
+    "retrieveLabel",
+    "trackShipment",
+  ]) {
+    assert.deepEqual(
+      defaultContract.allowedEnvironmentsByOperation[operation],
+      ["staging", "production"]
+    );
+  }
+
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "production",
       DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
         "https://track.delhivery.com",
-      DELHIVERY_EXPRESS_TOKEN: "production-test-token",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-test-token",
     },
     httpClient: async () => {
       requestCount += 1;
@@ -2666,7 +2885,7 @@ test("Delhivery operation-specific permissions deny operations without an enviro
       DELHIVERY_EXPRESS_API_ENV: "production",
       DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
         "https://track.delhivery.com",
-      DELHIVERY_EXPRESS_TOKEN: "production-test-token",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-test-token",
     },
     contract: {
       verified: true,
@@ -2697,7 +2916,7 @@ test("Delhivery invalid production configuration never falls back to staging", a
       DELHIVERY_EXPRESS_API_ENV: "production",
       DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
-      DELHIVERY_EXPRESS_TOKEN: "production-test-token",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-test-token",
     },
     httpClient: async () => {
       requestCount += 1;
@@ -2713,7 +2932,7 @@ test("Delhivery invalid production configuration never falls back to staging", a
   assert.equal(requestCount, 0);
 });
 
-test("Delhivery Express config requires its token and pins the documented staging host", () => {
+test("Delhivery Express config requires an environment-scoped token and isolates staging", () => {
   assert.throws(
     () =>
       getDelhiveryRuntimeConfig({
@@ -2726,25 +2945,24 @@ test("Delhivery Express config requires its token and pins the documented stagin
   assert.equal(
     getDelhiveryRuntimeConfig({
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "express-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "express-token",
     }).baseUrl,
     "https://staging-express.delhivery.com/"
   );
 
-  assert.throws(
-    () =>
-      getDelhiveryRuntimeConfig({
-        DELHIVERY_EXPRESS_API_BASE_URL: "https://api.example.test",
-        DELHIVERY_EXPRESS_API_ENV: "staging",
-        DELHIVERY_EXPRESS_TOKEN: "express-token",
-      }),
-    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
+  assert.equal(
+    getDelhiveryRuntimeConfig({
+      DELHIVERY_EXPRESS_API_BASE_URL: "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_API_ENV: "staging",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "staging-token",
+    }).baseUrl,
+    "https://staging-express.delhivery.com/"
   );
 
   assert.equal(
     getDelhiveryRuntimeConfig({
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "  raw-express-token \t",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "  raw-express-token \t",
     }).apiToken,
     "raw-express-token"
   );
@@ -2752,7 +2970,7 @@ test("Delhivery Express config requires its token and pins the documented stagin
   assert.equal(
     getDelhiveryRuntimeConfig({
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: " \t Token raw-express-token \t",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: " \t Token raw-express-token \t",
     }).apiToken,
     "raw-express-token"
   );
@@ -2763,7 +2981,7 @@ test("Delhivery Express config requires its token and pins the documented stagin
       }),
     {
       code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED",
-      message: /DELHIVERY_EXPRESS_TOKEN/,
+      message: /DELHIVERY_EXPRESS_STAGING_TOKEN/,
     }
   );
   for (const token of [
@@ -2777,18 +2995,27 @@ test("Delhivery Express config requires its token and pins the documented stagin
       () =>
         getDelhiveryRuntimeConfig({
           DELHIVERY_EXPRESS_API_ENV: "staging",
-          DELHIVERY_EXPRESS_TOKEN: token,
+          DELHIVERY_EXPRESS_STAGING_TOKEN: token,
         }),
       { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
     );
   }
+  assert.throws(
+    () =>
+      getDelhiveryRuntimeConfig({
+        DELHIVERY_EXPRESS_API_ENV: "staging",
+        DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-only-token",
+        DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+          "https://track.delhivery.com",
+      }),
+    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
+  );
 });
 
-test("Delhivery selects environment-specific credentials before the legacy token", () => {
+test("Delhivery selects only the credential and URL scoped to its environment", () => {
   const credentials = {
     DELHIVERY_EXPRESS_STAGING_TOKEN: "staging-only-test-token",
     DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-only-test-token",
-    DELHIVERY_EXPRESS_TOKEN: "legacy-test-token",
     DELHIVERY_EXPRESS_STAGING_BASE_URL:
       "https://staging-express.delhivery.com",
     DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
@@ -2808,19 +3035,21 @@ test("Delhivery selects environment-specific credentials before the legacy token
     }).apiToken,
     "production-only-test-token"
   );
-  assert.equal(
-    getDelhiveryRuntimeConfig({
-      DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "legacy-test-token",
-    }).apiToken,
-    "legacy-test-token"
+  assert.throws(
+    () =>
+      getDelhiveryRuntimeConfig({
+        DELHIVERY_EXPRESS_API_ENV: "staging",
+        DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-only-test-token",
+      }),
+    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
   );
 });
 
 test("Delhivery selects the URL configured for the selected environment", () => {
   const env = {
     DELHIVERY_EXPRESS_API_ENV: "staging",
-    DELHIVERY_EXPRESS_TOKEN: "express-token",
+    DELHIVERY_EXPRESS_STAGING_TOKEN: "staging-token",
+    DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "production-token",
     DELHIVERY_EXPRESS_STAGING_BASE_URL:
       "https://staging-express.delhivery.com",
     DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
@@ -2853,6 +3082,7 @@ test("Delhivery selects the URL configured for the selected environment", () => 
         ...env,
         DELHIVERY_EXPRESS_API_ENV: "production",
         DELHIVERY_EXPRESS_PRODUCTION_BASE_URL: undefined,
+        DELHIVERY_EXPRESS_API_BASE_URL: "https://track.delhivery.com",
       }),
     { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
   );
@@ -2861,12 +3091,12 @@ test("Delhivery selects the URL configured for the selected environment", () => 
 test("Delhivery production config requires the documented HTTPS host", () => {
   const productionEnv = {
     DELHIVERY_EXPRESS_API_ENV: "production",
-    DELHIVERY_EXPRESS_TOKEN: "raw-express-token",
+    DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "raw-express-token",
   };
   assert.equal(
     getDelhiveryRuntimeConfig({
       ...productionEnv,
-      DELHIVERY_EXPRESS_API_BASE_URL: "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL: "https://track.delhivery.com",
     }).baseUrl,
     "https://track.delhivery.com/"
   );
@@ -2883,30 +3113,29 @@ test("Delhivery production config requires the documented HTTPS host", () => {
       () =>
         getDelhiveryRuntimeConfig({
           ...productionEnv,
-          DELHIVERY_EXPRESS_API_BASE_URL: baseUrl,
+          DELHIVERY_EXPRESS_PRODUCTION_BASE_URL: baseUrl,
         }),
       { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
     );
   }
-  assert.throws(
-    () =>
-      getDelhiveryRuntimeConfig({
-        ...productionEnv,
-        DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
-          "https://track.delhivery.com",
-        DELHIVERY_EXPRESS_API_BASE_URL:
-          "https://staging-express.delhivery.com",
-      }),
-    { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
+  assert.equal(
+    getDelhiveryRuntimeConfig({
+      ...productionEnv,
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_STAGING_BASE_URL:
+        "https://staging-express.delhivery.com",
+    }).baseUrl,
+    "https://track.delhivery.com/"
   );
 });
 
 test("Delhivery HTTP timeouts are normalized", async () => {
   const env = {
-    DELHIVERY_EXPRESS_API_BASE_URL:
+    DELHIVERY_EXPRESS_STAGING_BASE_URL:
       "https://staging-express.delhivery.com",
     DELHIVERY_EXPRESS_API_ENV: "staging",
-    DELHIVERY_EXPRESS_TOKEN: "test-token",
+    DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
     SHIPPING_PROVIDER_TIMEOUT_MS: "1000",
   };
   const contract = {
@@ -2946,10 +3175,10 @@ test("Delhivery authentication failures are normalized without provider details"
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
-      DELHIVERY_EXPRESS_API_BASE_URL:
+      DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "server-only-test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "server-only-test-token",
       DELHIVERY_EXPRESS_USERNAME: "account-username",
     },
     contract: {
@@ -2997,10 +3226,10 @@ test("Delhivery redirects are sanitized and never followed or retried", async ()
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
-      DELHIVERY_EXPRESS_API_BASE_URL:
+      DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: rawToken,
+      DELHIVERY_EXPRESS_STAGING_TOKEN: rawToken,
     },
     contract: {
       verified: true,
@@ -3067,7 +3296,7 @@ test("Delhivery tracking prepares the documented request while polling remains d
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
     },
     httpClient: async () => {
       requestCount += 1;
@@ -3088,7 +3317,7 @@ test("Delhivery tracking builder validates waybills before any carrier request",
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-only-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-only-token",
     },
     httpClient: async () => {
       requestCount += 1;
@@ -3111,10 +3340,10 @@ test("Delhivery tracking builder validates waybills before any carrier request",
 test("Delhivery treats resolved redirect responses as sanitized errors", async () => {
   const adapter = createDelhiveryAdapter({
     env: {
-      DELHIVERY_EXPRESS_API_BASE_URL:
+      DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "test-token",
     },
     contract: {
       verified: true,
@@ -3184,10 +3413,10 @@ test("Delhivery adapter uses only injected verified shipment mappings", async ()
   let requestOptions;
   const adapter = createDelhiveryAdapter({
     env: {
-      DELHIVERY_EXPRESS_API_BASE_URL:
+      DELHIVERY_EXPRESS_STAGING_BASE_URL:
         "https://staging-express.delhivery.com",
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "server-only-test-token",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "server-only-test-token",
       SHIPPING_PROVIDER_TIMEOUT_MS: "1000",
     },
     contract: {
@@ -3221,9 +3450,20 @@ test("Delhivery adapter uses only injected verified shipment mappings", async ()
       idempotencyKey: "stable-reference",
     }),
     {
+      outcome: "confirmed",
       shipmentReference: "provider-ref",
       awb: "provider-awb",
       actualCourierCost: null,
+      providerDiagnostic: {
+        httpStatus: null,
+        response: {
+          type: "object",
+          fields: {
+            reference: { type: "string" },
+            awb: "provider-awb",
+          },
+        },
+      },
     }
   );
   assert.equal(
@@ -3239,10 +3479,10 @@ test("Delhivery adapter uses only injected verified shipment mappings", async ()
 
 test("Delhivery cancellation reconciliation requires an explicit verified capability", () => {
   const env = {
-    DELHIVERY_EXPRESS_API_BASE_URL:
+    DELHIVERY_EXPRESS_STAGING_BASE_URL:
       "https://staging-express.delhivery.com",
     DELHIVERY_EXPRESS_API_ENV: "staging",
-    DELHIVERY_EXPRESS_TOKEN: "server-only-test-token",
+    DELHIVERY_EXPRESS_STAGING_TOKEN: "server-only-test-token",
   };
   const reconciliationContract = {
     verified: true,
@@ -3289,7 +3529,7 @@ test("Delhivery cancellation reconciliation requires an explicit verified capabi
   );
 });
 
-test("Delhivery cancellation request is prepared from the documented JSON contract but remains disabled", async () => {
+test("Delhivery cancellation request is prepared and remains gated outside production manual-testing mode", async () => {
   const contract = createDefaultExpressContract();
   assert.deepEqual(contract.buildCancellationRequest({ awb: "TEST-WAYBILL" }), {
     method: "POST",
@@ -3307,16 +3547,16 @@ test("Delhivery cancellation request is prepared from the documented JSON contra
     () => contract.buildCancellationRequest({ awb: " " }),
     { code: "DELHIVERY_CANCELLATION_AWB_INVALID" }
   );
-  assert.throws(
-    () => contract.mapCancellationResponse({ status: "cancelled" }),
-    { code: "SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED" }
+  assert.deepEqual(
+    contract.mapCancellationResponse({ status: "cancelled" }),
+    { outcome: "unrecognized" }
   );
 
   let requestCount = 0;
   const adapter = createDelhiveryAdapter({
     env: {
       DELHIVERY_EXPRESS_API_ENV: "staging",
-      DELHIVERY_EXPRESS_TOKEN: "synthetic-token-for-test",
+      DELHIVERY_EXPRESS_STAGING_TOKEN: "synthetic-token-for-test",
     },
     httpClient: async () => {
       requestCount += 1;

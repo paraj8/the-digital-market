@@ -143,6 +143,24 @@ describe("CheckoutDelivery", () => {
     expect(screen.queryByText("Free")).toBeNull();
   });
 
+  it("explains legacy checkout shipping without calling it free", () => {
+    render(
+      <CheckoutDelivery
+        enabled={false}
+        showServiceability
+        serviceabilityStatus="verified"
+        serviceabilityMessage="Delivery is available to this address."
+      />
+    );
+
+    expect(
+      screen.getByText(
+        "No separate shipping charge under current checkout pricing."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText("Free")).toBeNull();
+  });
+
   it("communicates not-checked, checking, verified, unavailable, failed, and expired states", () => {
     const { rerender } = render(
       <CheckoutDelivery

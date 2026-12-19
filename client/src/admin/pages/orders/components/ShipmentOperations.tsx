@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import {
   cancelShipment,
+  downloadShipmentLabelDocument,
   getCourierCapabilities,
   generateOrderShipments,
   getOrderShipments,
@@ -36,6 +37,11 @@ type ShipmentAction =
   | { type: "retry-tracking-event"; shipmentId: string; eventId: string }
   | { type: "label"; shipmentId: string; pdfSize: "A4" | "4R" }
   | { type: "cancel"; shipmentId: string };
+
+type ShipmentBookingAction = Extract<
+  ShipmentAction,
+  { type: "generate" | "generate-override" }
+>;
 
 const getErrorMessage = (error: unknown) => {
   if (
@@ -79,6 +85,7 @@ const RETURN_REVIEW_TRACKING_STATUSES = new Set([
   "delivered",
   "exception",
   "lost",
+  "return_to_origin",
 ]);
 
 function ShipmentReadinessPreview({
@@ -169,7 +176,9 @@ function ShipmentReadinessPreview({
       )}
       <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
         <p className="text-xs font-medium text-amber-200">
-          Preview only · Shipment booking and AWB allocation are disabled.
+          {preview.bookingEnabled
+            ? "Shipment creation is available after administrator confirmation."
+            : "Shipment creation is unavailable under the current operation and order readiness."}
         </p>
         {preview.bookingBlockers.map((blocker) => (
           <p key={blocker} className="mt-1 text-xs text-gray-400">
@@ -299,6 +308,10 @@ function ShipmentCard({
   onAction: (action: ShipmentAction) => void;
 }) {
   const [labelSize, setLabelSize] = useState<"A4" | "4R">("A4");
+  const [labelDownloadBusy, setLabelDownloadBusy] = useState(false);
+  const [labelDownloadError, setLabelDownloadError] = useState<string | null>(
+    null
+  );
   const lastAttempt = shipment.attempts[shipment.attempts.length - 1];
   const isDelivered = shipment.tracking.status === "delivered";
   const returnReviewRequired =
@@ -308,6 +321,50 @@ function ShipmentCard({
     queryKey: ["admin-shipment-tracking", orderId, shipment._id],
     queryFn: () => getShipmentTrackingHistory(orderId, shipment._id),
   });
+  const labelReady =
+    shipment.label?.contentType === "application/pdf" &&
+    Boolean(shipment.label.retrievedAt);
+
+  const openSavedLabel = async (openForPrinting: boolean) => {
+    const printWindow = openForPrinting
+      ? window.open("about:blank", "_blank")
+      : null;
+    if (printWindow) printWindow.opener = null;
+    setLabelDownloadBusy(true);
+    setLabelDownloadError(null);
+    try {
+      const blob = await downloadShipmentLabelDocument(
+        orderId,
+        shipment._id
+      );
+      const objectUrl = URL.createObjectURL(blob);
+      if (openForPrinting && printWindow) {
+        printWindow.location.href = objectUrl;
+      } else {
+        printWindow?.close();
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        const safeAwb = (shipment.awb || "")
+          .replace(/[^A-Za-z0-9_-]/g, "")
+          .slice(0, 80);
+        anchor.download = `shipping-label-${safeAwb || "shipment"}.pdf`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        if (openForPrinting) {
+          setLabelDownloadError(
+            "The print tab was blocked; the PDF was downloaded instead."
+          );
+        }
+      }
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+    } catch (error) {
+      printWindow?.close();
+      setLabelDownloadError(getErrorMessage(error));
+    } finally {
+      setLabelDownloadBusy(false);
+    }
+  };
   return (
     <article className="space-y-4 rounded-xl border border-white/10 bg-slate-900/60 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -416,13 +473,26 @@ function ShipmentCard({
         <div className="space-y-1 text-xs text-gray-500">
           <p className="font-medium uppercase tracking-wide">Attempt history</p>
           {shipment.attempts.map((attempt, index) => (
-            <p key={`${attempt.operation}-${attempt.requestedAt}-${index}`}>
-              {new Date(attempt.requestedAt).toLocaleString()} ·{" "}
-              {attempt.operation} · {formatStatus(attempt.status)}
-              {attempt.result ? ` · ${formatStatus(attempt.result)}` : ""}
-              {attempt.errorCode ? ` · ${attempt.errorCode}` : ""}
-              {attempt.safeMessage ? ` — ${attempt.safeMessage}` : ""}
-            </p>
+            <div key={`${attempt.operation}-${attempt.requestedAt}-${index}`}>
+              <p>
+                {new Date(attempt.requestedAt).toLocaleString()} ·{" "}
+                {attempt.operation} · {formatStatus(attempt.status)}
+                {attempt.result ? ` · ${formatStatus(attempt.result)}` : ""}
+                {attempt.errorCode ? ` · ${attempt.errorCode}` : ""}
+                {attempt.safeMessage ? ` — ${attempt.safeMessage}` : ""}
+              </p>
+              {attempt.providerDiagnostic && (
+                <details className="mt-1 rounded border border-white/5 bg-slate-950/40 p-2">
+                  <summary className="cursor-pointer text-gray-400">
+                    Sanitized provider diagnostic · HTTP{" "}
+                    {attempt.providerDiagnostic.httpStatus ?? "unavailable"}
+                  </summary>
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[10px] text-gray-500">
+                    {JSON.stringify(attempt.providerDiagnostic.response, null, 2)}
+                  </pre>
+                </details>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -448,10 +518,11 @@ function ShipmentCard({
       )}
 
       {shipment.tracking.status === "exception" ||
-      shipment.tracking.status === "lost" ? (
+      shipment.tracking.status === "lost" ||
+      shipment.tracking.status === "return_to_origin" ? (
         <p className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
           Operational tracking exception: {formatStatus(shipment.tracking.status)}.
-          Review the event history; the order and payment were not changed automatically.
+          Review the event history; no refund or inventory restoration is automatic.
         </p>
       ) : null}
       {shipment.providerId === "delhivery" && (
@@ -463,7 +534,9 @@ function ShipmentCard({
             {isDelivered
               ? "Delivery is recorded; no return status is inferred."
               : returnReviewRequired
-                ? "Courier handover or a terminal tracking status is recorded. Verify any return directly with Delhivery; this integration does not normalize or reconcile RTO statuses."
+                ? shipment.tracking.status === "return_to_origin"
+                  ? "Delhivery has reported return-to-origin movement. Review the shipment manually; refunds and inventory restoration are not automatic."
+                  : "Courier handover or a terminal tracking status is recorded. Verify any return directly with Delhivery; refunds and inventory restoration are not automatic."
                 : "No verified return status is available."}
           </p>
           <p className="text-xs text-gray-500">
@@ -475,8 +548,8 @@ function ShipmentCard({
         shipment.bookingState === "booked" &&
         !currentCapabilities?.trackingRefresh && (
           <p className="text-xs text-amber-200">
-            Delhivery tracking refresh is unavailable until its response
-            contract is verified.
+            Delhivery tracking refresh is unavailable in the current production
+            capability configuration.
           </p>
         )}
 
@@ -593,7 +666,7 @@ function ShipmentCard({
             </label>
             <button
               type="button"
-              disabled
+              disabled={busy || !currentCapabilities?.labelGeneration}
               className={buttonClass}
               onClick={() =>
                 onAction({
@@ -603,13 +676,39 @@ function ShipmentCard({
                 })
               }
             >
-              Generate / print label
+              Retrieve {labelSize} label
             </button>
-            <p className="basis-full text-xs text-amber-200">
-              Unavailable: Delhivery documents do not specify the response
-              schema or a verified document content-type/URL contract. Existing
-              Delhivery label links are hidden because they may be temporary.
-            </p>
+            {labelReady && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy || labelDownloadBusy}
+                  onClick={() => void openSavedLabel(false)}
+                  className={buttonClass}
+                >
+                  {labelDownloadBusy ? "Downloading PDF..." : "Download PDF"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || labelDownloadBusy}
+                  onClick={() => void openSavedLabel(true)}
+                  className={buttonClass}
+                >
+                  Open PDF to print
+                </button>
+              </>
+            )}
+            {labelDownloadError && (
+              <p role="alert" className="basis-full text-xs text-red-300">
+                {labelDownloadError}
+              </p>
+            )}
+            {!currentCapabilities?.labelGeneration && (
+              <p className="basis-full text-xs text-amber-200">
+                Label retrieval is unavailable in the current production
+                capability configuration.
+              </p>
+            )}
           </div>
         )}
 
@@ -658,23 +757,20 @@ function ShipmentCard({
                 Refresh tracking
               </button>
             )}
-            {shipment.providerCapabilities.labelRetrieval &&
-              currentCapabilities?.labelGeneration && (
-              <button
-                type="button"
-                disabled={busy}
-                className={buttonClass}
-                onClick={() =>
-                  onAction({
-                    type: "label",
-                    shipmentId: shipment._id,
-                    pdfSize: "A4",
-                  })
-                }
-              >
-                Refresh label
-              </button>
-            )}
+            {shipment.providerCapabilities.cancellationReconciliation &&
+              currentCapabilities?.cancellationReconciliation &&
+              !returnReviewRequired && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className={buttonClass}
+                  onClick={() =>
+                    onAction({ type: "reconcile", shipmentId: shipment._id })
+                  }
+                >
+                  Reconcile external cancellation
+                </button>
+              )}
             {shipment.providerCapabilities.cancellation &&
               currentCapabilities?.shipmentCancellation &&
               !returnReviewRequired && (
@@ -704,8 +800,8 @@ function ShipmentCard({
           (!shipment.providerCapabilities.cancellation ||
             !currentCapabilities?.shipmentCancellation) && (
             <p className="text-xs text-amber-200">
-              Shipment cancellation is unavailable until the provider response
-              and reconciliation contracts are verified.
+              Shipment cancellation is unavailable because its production
+              capability is not enabled or its response could not be verified.
             </p>
           )}
         {shipment.bookingState === "cancellation_unknown" &&
@@ -741,6 +837,11 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
+  const [bookingConfirmation, setBookingConfirmation] =
+    useState<ShipmentBookingAction | null>(null);
+  const [cancelConfirmation, setCancelConfirmation] = useState<
+    Extract<ShipmentAction, { type: "cancel" }> | null
+  >(null);
   const shipmentsQuery = useQuery({
     queryKey: ["admin-order-shipments", order._id],
     queryFn: async () => (await getOrderShipments(order._id)).data,
@@ -791,6 +892,8 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
       return cancelShipment(order._id, action.shipmentId);
     },
     onSuccess: async () => {
+      setBookingConfirmation(null);
+      setCancelConfirmation(null);
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: ["admin-order-shipments", order._id],
@@ -821,6 +924,8 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
   const courierCapabilities = courierCapabilitiesQuery.data?.data ?? [];
   const canGenerate =
     orderReadyForGeneration &&
+    readinessQuery.data?.bookingEnabled === true &&
+    readinessQuery.data?.payloadReady === true &&
     courierCapabilities.some(
       (provider) =>
         provider.serviceability &&
@@ -829,6 +934,10 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
     );
 
   const runAction = (action: ShipmentAction) => {
+    if (action.type === "cancel") {
+      setCancelConfirmation(action);
+      return;
+    }
     mutation.mutate(action);
   };
 
@@ -863,10 +972,14 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
         error={shipmentsQuery.isError}
       />
 
-      <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
-        <h3 className="font-semibold text-white">Courier capabilities</h3>
-        <p className="mt-1 text-xs text-gray-500">
-          Only operations backed by the verified provider contract are available.
+      <details className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+        <summary className="cursor-pointer font-semibold text-white">
+          Technical courier diagnostics
+        </summary>
+        <p className="mt-2 text-xs text-gray-500">
+          Status distinguishes live-verified operations from operations available
+          for administrator production testing. Unimplemented operations remain
+          unavailable.
         </p>
         {courierCapabilitiesQuery.isLoading && (
           <p className="mt-3 text-xs text-gray-400">
@@ -887,19 +1000,25 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
         )}
         {courierCapabilities.map((provider) => {
           const capabilities = [
-            ["Serviceability", provider.serviceability],
-            ["Rate estimation", provider.rateEstimation],
-            ["Shipment booking", provider.shipmentBooking],
-            ["Booking reconciliation", provider.bookingReconciliation],
+            ["Serviceability", provider.serviceability, "serviceability"],
+            ["Rate estimation", provider.rateEstimation, "rateEstimate"],
+            ["Expected delivery time", provider.expectedTat, "expectedTat"],
+            ["Shipment booking", provider.shipmentBooking, "createShipment"],
+            [
+              "Booking reconciliation",
+              provider.bookingReconciliation,
+              "reconcileShipment",
+            ],
             [
               "Cancellation reconciliation",
               provider.cancellationReconciliation,
+              "reconcileShipment",
             ],
-            ["Label generation", provider.labelGeneration],
-            ["Shipment cancellation", provider.shipmentCancellation],
-            ["Tracking refresh", provider.trackingRefresh],
-            ["Webhook verification", provider.webhooks],
-            ["Pickup scheduling", provider.pickupScheduling],
+            ["Label generation", provider.labelGeneration, "retrieveLabel"],
+            ["Shipment cancellation", provider.shipmentCancellation, "cancelShipment"],
+            ["Tracking refresh", provider.trackingRefresh, "trackShipment"],
+            ["Webhook verification", provider.webhooks, "trackingWebhookVerification"],
+            ["Pickup scheduling", provider.pickupScheduling, "pickupScheduling"],
           ] as const;
           return (
             <div
@@ -921,40 +1040,61 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
                   {provider.configurationStatus ===
                   "verified_contract_configured"
                     ? "Provider operations configured"
-                    : "Contract not configured"}
+                    : provider.configurationStatus === "manual_testing_enabled"
+                      ? "Production manual testing enabled"
+                      : "Contract not configured"}
                 </p>
               </div>
               <ul className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                {capabilities.map(([label, available]) => (
+                {capabilities.map(([label, available, operation]) => {
+                  const status = available
+                    ? provider.operationStatuses[operation] ?? "incomplete"
+                    : "incomplete";
+                  return (
                   <li
                     key={label}
                     className={
-                      available ? "text-green-300" : "text-amber-200"
+                      status === "live_verified"
+                        ? "text-green-300"
+                        : status === "manual_testing"
+                          ? "text-amber-200"
+                          : "text-gray-500"
                     }
                   >
-                    {label}: {available ? "available" : "unavailable"}
+                    {label}: {formatStatus(status)}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
               <p className="mt-2 text-xs text-gray-500">
                 Unavailable capabilities are not exposed as working shipment
                 actions. Diagnostics do not make a live courier request.
               </p>
               {provider.configurationStatus !==
-                "verified_contract_configured" && (
+                "verified_contract_configured" &&
+                provider.configurationStatus !== "manual_testing_enabled" && (
                 <p className="mt-2 text-xs text-amber-200">
-                  Courier operations stay disabled until a verified contract and
-                  account configuration are supplied.
+                  Courier operations stay disabled until their implementation
+                  and account configuration are available.
                 </p>
               )}
             </div>
           );
         })}
-      </div>
+      </details>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="font-semibold text-white">Courier shipments</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold text-white">Courier shipments</h3>
+            {courierCapabilities.some(
+              (provider) => provider.manualTestingEnabled
+            ) && (
+              <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-amber-200">
+                Production Testing
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-xs text-gray-500">
             A booking with an unknown outcome must be reconciled before retry.
           </p>
@@ -965,9 +1105,9 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
               type="button"
               disabled={mutation.isPending}
               className={buttonClass}
-              onClick={() => runAction({ type: "generate" })}
+              onClick={() => setBookingConfirmation({ type: "generate" })}
             >
-              Generate shipments
+              Create shipment
             </button>
             <button
               type="button"
@@ -984,10 +1124,17 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
         !courierCapabilitiesQuery.isLoading &&
         !courierCapabilitiesQuery.error &&
         !canGenerate && (
-          <p className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
-            Shipment generation is unavailable because no configured courier
-            supports verified shipment booking.
-          </p>
+          <>
+            <p className="rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-200">
+              Shipment creation is unavailable until the provider booking
+              contract and this order&apos;s shipment preparation are verified.
+            </p>
+            {readinessQuery.data?.bookingBlockers.map((blocker) => (
+              <p key={blocker} className="text-xs text-gray-400">
+                {blocker}
+              </p>
+            ))}
+          </>
         )}
       {!orderReadyForGeneration &&
         ["confirmed", "processing"].includes(order.orderStatus) &&
@@ -1004,7 +1151,7 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
           className="grid gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4 sm:grid-cols-3"
           onSubmit={(event) => {
             event.preventDefault();
-            runAction({
+            setBookingConfirmation({
               type: "generate-override",
               providerId,
               reason: overrideReason,
@@ -1074,6 +1221,209 @@ function ShipmentOperations({ order }: ShipmentOperationsProps) {
           />
         ))}
       </div>
+      {bookingConfirmation && readinessQuery.data && (
+        <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !mutation.isPending) {
+            setBookingConfirmation(null);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !mutation.isPending) {
+            setBookingConfirmation(null);
+          }
+        }}
+        >
+        <section
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="shipment-create-confirm-title"
+          aria-describedby="shipment-create-confirm-description"
+          className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-white/10 bg-slate-950 p-5 shadow-2xl sm:p-6"
+        >
+          <h2
+            id="shipment-create-confirm-title"
+            className="text-lg font-semibold text-white"
+          >
+            Create a real Delhivery shipment?
+          </h2>
+          <p
+            id="shipment-create-confirm-description"
+            className="mt-2 text-sm leading-6 text-amber-200"
+          >
+            Confirmation sends a live carrier request and may allocate an AWB
+            or incur courier charges. If the result is uncertain, reconcile
+            the booking before attempting anything again. This will not
+            change the historical payment amount or charge the customer again.
+          </p>
+          <dl className="mt-4 grid gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-gray-500">Order reference</dt>
+              <dd className="mt-1 break-all text-gray-200">{order._id}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-500">Payment mode</dt>
+              <dd className="mt-1 text-gray-200">Prepaid</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-500">
+                Estimated courier cost
+              </dt>
+              <dd className="mt-1 text-gray-200">
+                {readinessQuery.data.quotedCourierCost?.amount != null &&
+                readinessQuery.data.quotedCourierCost.currency
+                  ? `${readinessQuery.data.quotedCourierCost.currency} ${readinessQuery.data.quotedCourierCost.amount.toFixed(2)}`
+                  : "No courier estimate is saved on this quote"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-500">Package count</dt>
+              <dd className="mt-1 text-gray-200">
+                {readinessQuery.data.packageCount}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-gray-500">Delivery address</dt>
+              <dd className="mt-1 break-words text-gray-200">
+                {[
+                  order.shippingDestination?.fullName ??
+                    order.shippingAddress.fullName,
+                  order.shippingDestination?.phone ??
+                    order.shippingAddress.phone,
+                  order.shippingDestination?.addressLine1 ??
+                    order.shippingAddress.addressLine1,
+                  order.shippingDestination?.addressLine2 ??
+                    order.shippingAddress.addressLine2,
+                  order.shippingDestination?.city ?? order.shippingAddress.city,
+                  order.shippingDestination?.state ?? order.shippingAddress.state,
+                  order.shippingDestination?.postalCode ??
+                    order.shippingAddress.postalCode,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </dd>
+            </div>
+          </dl>
+          <div className="mt-4 space-y-3">
+            {readinessQuery.data.groups.map((group) => (
+              <article
+                key={group.shipmentReference}
+                className="rounded-xl border border-white/10 bg-slate-900/60 p-4"
+              >
+                <h3 className="text-sm font-semibold text-white">
+                  {group.warehouse.name} ({group.warehouse.code})
+                </h3>
+                <p className="mt-1 text-xs text-gray-400">
+                  Registered Delhivery pickup:{" "}
+                  {group.warehouse.pickupLocationName || "not available"}
+                </p>
+                <div className="mt-3 space-y-2">
+                  {group.packages.map((packageItem) => (
+                    <div
+                      key={`${group.shipmentReference}-${packageItem.packageNumber}`}
+                      className="rounded-lg border border-white/5 p-3 text-xs text-gray-300"
+                    >
+                      <p className="font-medium text-gray-100">
+                        Package {packageItem.packageNumber} · Qty{" "}
+                        {packageItem.quantity}
+                      </p>
+                      {packageItem.contents.map((content, index) => (
+                        <p key={`${content.sku}-${index}`} className="mt-1">
+                          {content.title || content.sku || "Order item"} · Qty{" "}
+                          {content.quantity}
+                        </p>
+                      ))}
+                      <p className="mt-1 text-gray-400">
+                        {packageItem.lengthCm} × {packageItem.widthCm} ×{" "}
+                        {packageItem.heightCm} cm ·{" "}
+                        {packageItem.actualWeightKg} kg gross ·{" "}
+                        {packageItem.chargeableWeightKg} kg chargeable
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
+          {mutation.error && (
+            <p role="alert" className="mt-4 text-sm text-red-300">
+              {getErrorMessage(mutation.error)}
+            </p>
+          )}
+          <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              disabled={mutation.isPending}
+              onClick={() => setBookingConfirmation(null)}
+              className={buttonClass}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={mutation.isPending || !canGenerate}
+              onClick={() => mutation.mutate(bookingConfirmation)}
+              className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {mutation.isPending ? "Creating shipment..." : "Confirm create shipment"}
+            </button>
+          </div>
+        </section>
+        </div>
+      )}
+      {cancelConfirmation && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="shipment-cancel-confirm-title"
+            aria-describedby="shipment-cancel-confirm-description"
+            className="w-full max-w-lg rounded-2xl border border-white/10 bg-slate-950 p-5 shadow-2xl sm:p-6"
+          >
+            <h2
+              id="shipment-cancel-confirm-title"
+              className="text-lg font-semibold text-white"
+            >
+              Cancel the real Delhivery shipment?
+            </h2>
+            <p
+              id="shipment-cancel-confirm-description"
+              className="mt-2 text-sm leading-6 text-amber-200"
+            >
+              This sends a live cancellation request to Delhivery. Courier
+              charges or return movement may apply. It will not refund the
+              customer or restore inventory. If the result is uncertain, use
+              reconciliation and do not submit cancellation again.
+            </p>
+            {mutation.error && (
+              <p role="alert" className="mt-4 text-sm text-red-300">
+                {getErrorMessage(mutation.error)}
+              </p>
+            )}
+            <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => setCancelConfirmation(null)}
+                className={buttonClass}
+              >
+                Keep shipment
+              </button>
+              <button
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate(cancelConfirmation)}
+                className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {mutation.isPending
+                  ? "Submitting cancellation..."
+                  : "Confirm cancellation"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }

@@ -86,20 +86,25 @@ vi.mock("../../../components/checkout/CheckoutSummary", () => ({
     loading,
     onPlaceOrder,
     showShipping,
+    shippingLabel,
   }: {
     disabled?: boolean;
     loading?: boolean;
     onPlaceOrder?: () => void;
     showShipping?: boolean;
+    shippingLabel?: string;
   }) => (
-    <button
-      type="button"
-      disabled={disabled || loading}
-      data-show-shipping={String(showShipping)}
-      onClick={onPlaceOrder}
-    >
-      Continue
-    </button>
+    <>
+      <span data-testid="shipping-label">{shippingLabel}</span>
+      <button
+        type="button"
+        disabled={disabled || loading}
+        data-show-shipping={String(showShipping)}
+        onClick={onPlaceOrder}
+      >
+        Continue
+      </button>
+    </>
   ),
 }));
 
@@ -249,6 +254,9 @@ describe("CheckoutPage serviceability gates", () => {
     });
     expect(continueButton.disabled).toBe(false);
     expect(mocks.requestQuote).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shipping-label").textContent).toBe(
+      "No separate shipping charge"
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() => {

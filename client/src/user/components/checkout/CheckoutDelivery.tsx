@@ -149,6 +149,11 @@ function CheckoutDelivery({
 
         {showServiceability && (
           <>
+            {!enabled && (
+              <p className="text-slate-400">
+                No separate shipping charge under current checkout pricing.
+              </p>
+            )}
             <div
               role="status"
               aria-live="polite"

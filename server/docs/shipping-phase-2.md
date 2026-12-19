@@ -31,13 +31,21 @@ are no defaults for physical package limits, overhead, or volumetric divisor:
 - `SHIPPING_DIMENSION_OVERHEAD_CM`
 - `SHIPPING_MAX_PACKAGES_PER_SHIPMENT`
 
-Product measurements are kilograms and centimetres for one packed,
-ready-to-ship unit. Weight overhead is added per package. Dimension overhead
-is a per-side margin and twice the configured value is added to each package
-dimension. The package planner places one product unit in each package and
-does not claim to optimize carton packing. Missing/non-positive product
-measurements, package-limit violations, and package-count violations fail
-explicitly.
+Product measurements are kilograms and centimetres for one complete sellable
+unit, excluding outer courier packaging. For a single product/variant
+allocation, the conservative plan places identical units in one linear row:
+unit weight is multiplied by quantity, packaging weight overhead is added once,
+and dimension overhead is applied to both sides of each outer dimension.
+Different product, variant, or warehouse allocations remain separate
+packages. This plan does not rotate, stack, combine allocations, or optimize
+carton packing. Missing/non-positive or unverified measurements,
+package-limit violations, and package-count violations fail explicitly.
+
+At the Delhivery API boundary, chargeable kg is converted to integer grams by
+rounding upward, except for floating-point values within a small numerical
+tolerance of an exact gram, which are treated as that exact gram. This avoids
+understating package weight; it is an application policy, not a claimed
+Delhivery rounding rule.
 
 `SHIPPING_VOLUMETRIC_DIVISOR_CM3_PER_KG` is an explicit platform configuration,
 not inferred from a courier response. Confirm the value against each intended
@@ -52,6 +60,8 @@ Optional controls:
 - `DELHIVERY_SERVICEABILITY_REQUEST_BUDGET` (default 4500 per process per
   five-minute window; may be lowered for the account)
 - `DELHIVERY_EXPECTED_TAT_REQUEST_BUDGET` (default 750 per process per
+  five-minute window)
+- `DELHIVERY_RATE_ESTIMATION_REQUEST_BUDGET` (default 50 per process per
   five-minute window)
 - `SHIPPING_SCORE_COST_WEIGHT` (default 0.6)
 - `SHIPPING_SCORE_ETA_WEIGHT` (default 0.4)
@@ -106,19 +116,16 @@ references do not provide this merchant account's verified request contract.
 
 The adapter prefers the server-only
 `DELHIVERY_EXPRESS_STAGING_TOKEN` or
-`DELHIVERY_EXPRESS_PRODUCTION_TOKEN` selected by environment. The legacy
-`DELHIVERY_EXPRESS_TOKEN` remains a backward-compatible fallback and should be
-replaced with separate environment-specific secrets when configuring the
-integration. Never print or return any of these values.
+`DELHIVERY_EXPRESS_PRODUCTION_TOKEN` selected by environment. There is no
+generic or cross-environment credential fallback: staging requires the staging
+token and cannot use the production token. Never print or return these values.
 It also reads
 `DELHIVERY_EXPRESS_API_ENV`, and the URL variable for the selected environment:
 `DELHIVERY_EXPRESS_STAGING_BASE_URL` or
 `DELHIVERY_EXPRESS_PRODUCTION_BASE_URL`. Staging may omit its URL and uses the
 documented `https://staging-express.delhivery.com` host; production must
-explicitly configure its trusted HTTPS URL. The legacy
-`DELHIVERY_EXPRESS_API_BASE_URL` is accepted only when it is valid for the
-selected environment and does not conflict with its environment-specific URL.
-Generic Delhivery/LTL configuration names are not accepted. Requests use
+explicitly configure its trusted HTTPS URL. Generic and legacy URL settings
+are ignored. Generic Delhivery/LTL configuration names are not accepted. Requests use
 `Authorization: Token <raw-token>`; whitespace and one existing `Token `
 prefix are normalized, while empty or multiply-prefixed values are rejected.
 Redirects are disabled, the token is never passed to provider request builders,
@@ -136,10 +143,13 @@ shape has now been observed and is mapped only when `success` is `true` and
 it does not infer a calendar date or whether the days are working or calendar
 days. Expected TAT successful reads are cached and coalesced per process for
 five minutes and use the configured request budget. Shipping-cost requests
-convert explicit chargeable weight to whole grams, but the required
-pre-shipment `ss` semantics and response schema remain unresolved. Rate
-estimation remains unavailable. The rate builder also refuses multi-package
-requests rather than guessing how Delhivery prices them.
+convert explicit chargeable weight to whole grams. Delhivery confirmed the
+pre-shipment `ss=Delivered` use, and an approved four-request production
+diagnostic has now observed the raw response shape. Rate estimation remains
+unavailable because the response semantics are not fully confirmed, the
+Delhivery mapper is absent, and the checkout call omits required builder
+context. The rate builder also refuses multi-package requests rather than
+guessing how Delhivery prices them.
 
 The opt-in read-only diagnostic
 `npm --prefix server run delhivery:readonly-diagnostic` requires
@@ -152,10 +162,9 @@ diagnostic refuses the legacy shared-token fallback. It runs only PIN
 serviceability and Expected TAT by default. A separate raw rate diagnostic is
 available only with explicit synthetic inputs, Surface mode, `ss=Delivered`,
 and `--confirm-pre-shipment-status-verified`. That flag is an operator
-attestation, not evidence that Delhivery supports the status for pre-shipment
-estimates; obtain account confirmation and explicit approval before invoking
-it. Requests run sequentially without retries. Response bodies are bounded and
-redacted before printing.
+attestation, not evidence by itself; the diagnostic was run only after
+account confirmation and separate approval. Requests run sequentially without
+retries. Response bodies are bounded and redacted before printing.
 
 The official [Expected TAT API document](https://one.delhivery.com/developer-portal/document/b2c/detail/expected-tat-api)
 confirms `mot` values `S` (Surface), `E` (Express), and `N` (NDD/Next Day
@@ -178,15 +187,49 @@ authentication. Optional `l`,
 The page lists a limit of 50 requests per five minutes per IP and says the
 returned charges are approximate. The adapter's request budget is per
 process, so it does not enforce an IP-wide cap across multiple processes.
-The page does not establish that `ss=Delivered` is supported for a
-pre-shipment forward estimate, define weight rounding, provide a response
-schema, or distinguish freight, taxes, surcharges, and total charges. An
-explicitly guarded raw diagnostic accepts only one synthetic package per
-request at 250, 500, 1000, or 2000 grams and does not normalize or interpret
-the response. It has not been run; obtain Delhivery's confirmation of the
-pre-shipment status and separate approval of the exact command first.
+The account confirmed that `ss=Delivered` is supported for pre-shipment
+estimates. After separate approval, the following raw diagnostic was executed
+once and made four authenticated production GETs. It uses the previously
+verified 700012-to-136118 route and synthetic integer-gram weights:
 
-The approved commands were executed exactly once, for seven read-only GETs:
+```powershell
+npm run delhivery:readonly-diagnostic -- --execute-read-only --environment production --operations rateEstimate --origin-pin 700012 --destination-pin 136118 --transport-mode S --shipment-status Delivered --confirm-pre-shipment-status-verified --weights-grams 250,500,1000,2000
+```
+
+All four returned HTTP 200 and a one-record JSON array. The observed fields
+included `status`, `zone`, `gross_amount`, `total_amount`, `tax_data`,
+`charged_weight`, `divisor`, and `wt_sop_type`. On this route, the returned
+`charged_weight` matched each requested `cgm` value, and `divisor` was 5000.
+Observed monetary values were:
+
+| `cgm` / `charged_weight` (g) | `gross_amount` | `total_amount` | SGST | CGST |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 | 55.92 | 65.98 | 5.03 | 5.03 |
+| 500 | 55.92 | 65.98 | 5.03 | 5.03 |
+| 1000 | 106.72 | 125.92 | 9.60 | 9.60 |
+| 2000 | 174.12 | 205.46 | 15.67 | 15.67 |
+
+For these responses, `total_amount` arithmetically equals `gross_amount` plus
+the reported SGST and CGST. The response has no currency field; therefore the
+currency and whether `total_amount` is the final payable courier amount still
+require written account/provider confirmation. These samples do not establish
+the contractual meanings of the amount/tax fields, charged-weight calculation,
+divisor, weight-tier behavior, or Delhivery's rounding rules. No carrier
+rounding rule is inferred from the samples.
+
+The response mapper now validates the captured one-record structure, status,
+charged weight, divisor, monetary precision, tax fields, and arithmetic
+consistency, and maps `total_amount` as the candidate estimate. Checkout passes
+the confirmed request mode/status and uses this mapper through the existing
+quote service. Production `rateEstimation` remains gated: after the
+currency/amount/tax semantics are confirmed, explicitly configure
+`DELHIVERY_RATE_CURRENCY=INR` and
+`DELHIVERY_RATE_CONTRACT_VERIFIED=true`. The application currently supports
+one chargeable package per rate request; multiple chargeable packages are
+rejected rather than summed using unverified carrier billing semantics.
+
+The earlier approved serviceability and Expected TAT commands were executed
+exactly once, for seven read-only GETs:
 
 ```powershell
 # Six serviceability GETs
@@ -227,21 +270,20 @@ The six serviceability requests went to
 `https://track.delhivery.com/c/api/pin-codes/json/`; the Expected TAT request
 went to
 `https://track.delhivery.com/api/dc/expected_tat`. The production-specific
-token variable was configured and selected without printing its value; the
-successful HTTP responses confirm production authentication. A
-staging-specific token was not configured in the inspected environment, and a
-legacy shared token variable was also present. Replace the legacy shared token
-with separate environment-specific secrets and verify staging credentials
-separately before staging use.
+token variable was selected without printing its value; successful HTTP
+responses confirmed authentication at the time of that read-only check.
 
 The adapter also constructs the documented tracking request
 `GET /api/v1/packages/json/?waybill=<WAYBILL>` in staging, but its response
 mapper intentionally returns `SHIPPING_PROVIDER_RESPONSE_UNSUPPORTED` until
 the account response schema is verified. Tracking events are not accepted from
-that response. Shipment creation, reconciliation, cancellation, rate
-estimation, and label retrieval remain unavailable without separately
-verified response contracts. Application-facing rate estimation remains
-disabled; raw rate diagnostics do not enable or normalize shipping quotes.
+that response. Documented RT/RTO status pairs can be retained as a basic
+return-to-origin tracking state once provided in a verified normalized event;
+this does not trigger refunds or inventory restoration. Shipment creation,
+reconciliation, cancellation, rate estimation, and label retrieval remain
+unavailable without separately verified response contracts.
+Application-facing rate estimation remains disabled; raw rate diagnostics do
+not enable or normalize shipping quotes.
 Never put Delhivery credentials in client environment variables.
 
 ## API

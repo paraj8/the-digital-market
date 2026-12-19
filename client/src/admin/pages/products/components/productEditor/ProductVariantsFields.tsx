@@ -304,6 +304,12 @@ function ProductVariantsFields({
             remain shared; product prices are retained as catalog
             defaults.
           </p>
+          <p className="mt-2 text-xs text-amber-200">
+            Variant measurements override product measurements when complete.
+            Otherwise, the product fallback must be verified for this variant.
+            After saving, review each active variant in Admin &gt; Products
+            &gt; Shipping Measurements.
+          </p>
         </div>
 
         <label className="flex items-center gap-2 text-sm text-gray-300">

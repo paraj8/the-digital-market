@@ -15,6 +15,7 @@ const Product = require("../src/modules/products/products_model");
 const Address = require("../src/modules/address/address_model");
 const Cart = require("../src/modules/carts/cart_model");
 const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
+const delhiveryRateFixtures = require("./fixtures/delhivery_rate_responses.json");
 const inventoryService = require(
   "../src/modules/inventory/inventory_service"
 );
@@ -39,6 +40,9 @@ const {
   prepareShippingInput,
   createShippingService,
 } = require("../src/modules/shipping/shipping_service");
+const {
+  createDelhiveryAdapter,
+} = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
 const {
   buildVerificationFingerprint,
 } = require("../src/modules/shipping/measurement_verification");
@@ -178,6 +182,9 @@ test(
       const Warehouse = require(
         "../src/modules/warehouses/warehouse_model"
       );
+      const ShippingServiceabilityEvidence = require(
+        "../src/modules/shipping/serviceability_evidence_model"
+      );
       await Promise.all([
         Inventory.init(),
         InventoryReservation.init(),
@@ -187,6 +194,7 @@ test(
         Address.init(),
         Cart.init(),
         ShippingQuote.init(),
+        ShippingServiceabilityEvidence.init(),
         Warehouse.init(),
       ]);
 
@@ -217,11 +225,13 @@ test(
           trackInventory: true,
           allowBackorder: false,
         });
-      const assignStock = async (product, quantity) =>
+      const assignStock = async (product, quantity, variantId = null) =>
         runMongoTransaction((session) =>
           inventoryService.syncProductAssignments({
             product,
-            assignments: [{ warehouseId: warehouse._id, quantity }],
+            assignments: [
+              { warehouseId: warehouse._id, variantId, quantity },
+            ],
             adminUser: null,
             session,
           })
@@ -538,6 +548,7 @@ test(
         SHIPPING_PACKAGING_WEIGHT_OVERHEAD_KG: "0",
         SHIPPING_DIMENSION_OVERHEAD_CM: "0",
         SHIPPING_MAX_PACKAGES_PER_SHIPMENT: "10",
+        RAZORPAY_KEY_ID: "isolated-test-key-id",
         RAZORPAY_KEY_SECRET: "isolated-test-key-secret",
       };
       const previousShippingEnvironment = Object.fromEntries(
@@ -622,6 +633,273 @@ test(
         );
 
         await Cart.deleteMany({ user: userId });
+        const legacyVariantProduct = await makeProduct();
+        legacyVariantProduct.hasVariants = true;
+        legacyVariantProduct.shippingChargeType = "charge";
+        legacyVariantProduct.weight = 0.5;
+        legacyVariantProduct.length = 20;
+        legacyVariantProduct.width = 10;
+        legacyVariantProduct.height = 5;
+        legacyVariantProduct.variants.push({
+          attributes: { color: "Black" },
+          sku: `RES-V-${process.pid}-${skuIndex + 1}`,
+          price: 15,
+          salePrice: 0,
+          stock: 2,
+          isActive: true,
+        });
+        await legacyVariantProduct.save();
+        const legacyVariant = legacyVariantProduct.variants[0];
+        await assignStock(
+          legacyVariantProduct,
+          2,
+          legacyVariant._id
+        );
+        const legacyChargeProduct = await makeProduct();
+        legacyChargeProduct.shippingChargeType = "charge";
+        await legacyChargeProduct.save();
+        await assignStock(legacyChargeProduct, 2);
+        const legacyFreeProduct = await makeProduct();
+        legacyFreeProduct.shippingChargeType = "free";
+        await legacyFreeProduct.save();
+        await assignStock(legacyFreeProduct, 2);
+
+        const legacyAddress = await Address.create({
+          user: userId,
+          fullName: "Legacy Checkout Customer",
+          phone: "555-0103",
+          addressLine1: "4 Test Road",
+          city: "Test City",
+          state: "West Bengal",
+          country: "India",
+          postalCode: "700012",
+        });
+        await Cart.create([
+          {
+            user: userId,
+            product: legacyVariantProduct._id,
+            variantId: legacyVariant._id,
+            quantity: 1,
+          },
+          {
+            user: userId,
+            product: legacyChargeProduct._id,
+            quantity: 1,
+          },
+          {
+            user: userId,
+            product: legacyFreeProduct._id,
+            quantity: 1,
+          },
+        ]);
+        const legacyRequest = {
+          addressId: String(legacyAddress._id),
+          mode: "cart",
+        };
+        const legacyProvider = {
+          id: "delhivery",
+          getCapabilities: () => ({ serviceability: true }),
+          async serviceability({ destination }) {
+            return {
+              provider: "delhivery",
+              serviceable: true,
+              pinCode: destination.postalCode,
+              prepaidSupported: true,
+              pickupSupported: true,
+              outOfDeliveryArea: false,
+            };
+          },
+          async rateEstimate() {
+            throw new Error("Legacy checkout must not request a courier rate.");
+          },
+          async expectedTat() {
+            throw new Error("Legacy checkout must not request transit estimates.");
+          },
+          async createShipment() {},
+          async reconcileShipment() {},
+          async cancelShipment() {},
+          async retrieveLabel() {},
+          async trackShipment() {},
+        };
+        const legacyShippingService = createShippingService({
+          providers: [legacyProvider],
+          configLoader: getShippingConfig,
+          checkoutEnabled: () => false,
+        });
+        process.env.SHIPPING_CHECKOUT_ENABLED = "false";
+        const legacyServiceability =
+          await legacyShippingService.checkServiceability(
+            userId,
+            legacyRequest
+          );
+        assert.equal(legacyServiceability.serviceable, true);
+        const legacyOrder =
+          await orderCreationService.createPendingOrder(
+            userId,
+            {
+              addressId: String(legacyAddress._id),
+              paymentMethod: "Razorpay",
+              mode: "cart",
+              serviceabilityEvidenceId:
+                legacyServiceability.serviceabilityEvidenceId,
+            },
+            { shippingService: legacyShippingService }
+          );
+        assert.equal(legacyOrder.shippingQuote, null);
+        assert.equal(legacyOrder.shippingQuoteSnapshot, null);
+        assert.equal(legacyOrder.shippingMethod, "included");
+        assert.equal(legacyOrder.shippingCharge, 0);
+        assert.equal(legacyOrder.customerShippingCharge, 0);
+        assert.equal(legacyOrder.totalAmount, 35);
+        assert.equal(
+          legacyOrder.items.find(
+            (item) =>
+              String(item.product) === String(legacyVariantProduct._id)
+          ).variantId.toString(),
+          legacyVariant._id.toString()
+        );
+        assert.equal(
+          legacyOrder.items.find(
+            (item) =>
+              String(item.product) === String(legacyVariantProduct._id)
+          ).shippingChargeType,
+          "charge"
+        );
+        assert.equal(
+          legacyOrder.items.find(
+            (item) =>
+              String(item.product) === String(legacyChargeProduct._id)
+          ).shippingChargeType,
+          "charge"
+        );
+
+        let legacyRazorpayRequest;
+        const legacyPaymentClient = {
+          orders: {
+            async create(request) {
+              legacyRazorpayRequest = request;
+              return {
+                id: "mock-legacy-razorpay-order",
+                amount: request.amount,
+                currency: request.currency,
+              };
+            },
+            async fetch(id) {
+              return {
+                id,
+                amount: 3500,
+                currency: "INR",
+              };
+            },
+          },
+          payments: {
+            async fetch() {
+              return {
+                id: "mock-legacy-razorpay-payment",
+                order_id: "mock-legacy-razorpay-order",
+                status: "captured",
+                amount: 3500,
+                currency: "INR",
+              };
+            },
+          },
+        };
+        const legacyRazorpayOrder =
+          await createRazorpayOrder(
+            { orderId: legacyOrder._id, userId },
+            { paymentClientFactory: () => legacyPaymentClient }
+          );
+        assert.equal(legacyRazorpayRequest.amount, 3500);
+        assert.equal(legacyRazorpayRequest.currency, "INR");
+        assert.equal(legacyRazorpayOrder.amount, 3500);
+        const legacyPaymentConfirmation = {
+          orderId: legacyOrder._id,
+          userId,
+          razorpayOrderId: legacyRazorpayOrder.razorpayOrderId,
+          razorpayPaymentId: "mock-legacy-razorpay-payment",
+          razorpaySignature: crypto
+            .createHmac(
+              "sha256",
+              process.env.RAZORPAY_KEY_SECRET
+            )
+            .update(
+              `${legacyRazorpayOrder.razorpayOrderId}|mock-legacy-razorpay-payment`
+            )
+            .digest("hex"),
+        };
+        const legacyPaidOrder = await verifyRazorpayPayment(
+          legacyPaymentConfirmation,
+          { paymentClientFactory: () => legacyPaymentClient }
+        );
+        assert.equal(legacyPaidOrder.paymentStatus, "paid");
+        assert.equal(legacyPaidOrder.inventoryStatus, "deducted");
+        assert.equal(
+          (await Inventory.findOne({
+            product: legacyChargeProduct._id,
+            variantId: null,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+        assert.equal(
+          (await Inventory.findOne({
+            product: legacyVariantProduct._id,
+            variantId: legacyVariant._id,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+        assert.equal(
+          (await Inventory.findOne({
+            product: legacyFreeProduct._id,
+            variantId: null,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+        await verifyRazorpayPayment(
+          legacyPaymentConfirmation,
+          { paymentClientFactory: () => legacyPaymentClient }
+        );
+        assert.equal(
+          (await Inventory.findOne({
+            product: legacyVariantProduct._id,
+            variantId: legacyVariant._id,
+            warehouse: warehouse._id,
+          })).quantity,
+          1
+        );
+
+        await Cart.deleteMany({ user: userId });
+        await Cart.create({
+          user: userId,
+          product: legacyVariantProduct._id,
+          variantId: legacyVariant._id,
+          quantity: 1,
+        });
+        process.env.SHIPPING_CHECKOUT_ENABLED = "true";
+        const strictShippingService = createShippingService({
+          providers: [legacyProvider],
+          configLoader: getShippingConfig,
+          checkoutEnabled: () => true,
+        });
+        await assert.rejects(
+          strictShippingService.createQuote(userId, {
+            addressId: String(legacyAddress._id),
+            mode: "cart",
+          }),
+          { code: "SHIPPING_MEASUREMENTS_UNVERIFIED" }
+        );
+        await assert.rejects(
+          orderCreationService.createPendingOrder(userId, {
+            addressId: String(legacyAddress._id),
+            paymentMethod: "Razorpay",
+            mode: "cart",
+          }),
+          { code: "SHIPPING_QUOTE_REQUIRED" }
+        );
+
+        await Cart.deleteMany({ user: userId });
         const chargeableProduct = await makeProduct();
         chargeableProduct.shippingRequired = true;
         chargeableProduct.shippingChargeType = "charge";
@@ -668,14 +946,27 @@ test(
         };
         let nowMs = Date.now();
         let rateCalls = 0;
+        const delhiveryRateAdapter = createDelhiveryAdapter({
+          env: {
+            DELHIVERY_EXPRESS_API_ENV: "staging",
+            DELHIVERY_EXPRESS_STAGING_BASE_URL:
+              "https://staging-express.delhivery.com",
+            DELHIVERY_EXPRESS_STAGING_TOKEN: "isolated-fixture-token",
+            DELHIVERY_RATE_CONTRACT_VERIFIED: "true",
+            DELHIVERY_RATE_CURRENCY: "INR",
+          },
+          now: () => nowMs,
+          httpClient: async (requestOptions) => {
+            assert.equal(requestOptions.params.cgm, 500);
+            rateCalls += 1;
+            return {
+              data: delhiveryRateFixtures[1].response,
+            };
+          },
+        });
         const mockDelhiveryProvider = {
           id: "delhivery",
-          getCapabilities: () => ({
-            serviceability: true,
-            rateCalculation: true,
-            expectedTat: true,
-            expectedTatModes: ["S"],
-          }),
+          getCapabilities: delhiveryRateAdapter.getCapabilities,
           async serviceability({ destination }) {
             return {
               serviceable: true,
@@ -686,15 +977,7 @@ test(
               data: { active: true },
             };
           },
-          async rateEstimate() {
-            rateCalls += 1;
-            return {
-              estimatedCost: 125.25,
-              currency: "INR",
-              estimatedDeliveryDays: 3,
-              historicalPerformance: null,
-            };
-          },
+          rateEstimate: delhiveryRateAdapter.rateEstimate,
           async expectedTat() {
             return { tatDays: 3 };
           },
@@ -769,7 +1052,7 @@ test(
           userId,
           physicalRequest
         );
-        assert.equal(validQuote.customerShippingCharge, 125.25);
+        assert.equal(validQuote.customerShippingCharge, 65.98);
         assert.equal(rateCalls, 2);
         const orderCountBeforeTamperedCheckout =
           await Order.countDocuments();
@@ -807,16 +1090,16 @@ test(
           },
           { shippingService: checkoutShippingService }
         );
-        assert.equal(order.shippingCharge, 125.25);
-        assert.equal(order.totalAmount, 135.25);
+        assert.equal(order.shippingCharge, 65.98);
+        assert.equal(order.totalAmount, 75.98);
         assert.equal(
           order.shippingQuoteSnapshot.customerShippingCharge,
-          125.25
+          65.98
         );
 
         const paymentExpectation =
           getRazorpayPaymentExpectation(order);
-        assert.equal(paymentExpectation.amountPaise, 13525);
+        assert.equal(paymentExpectation.amountPaise, 7598);
         assert.equal(
           providerPaymentMatchesOrder(order, {
             amount: paymentExpectation.amountPaise,
@@ -855,7 +1138,7 @@ test(
           paymentExpectation.amountPaise
         );
         assert.equal(razorpayOrderRequest.currency, "INR");
-        assert.equal(razorpayOrder.amount, 13525);
+        assert.equal(razorpayOrder.amount, 7598);
         assert.equal(razorpayOrder.currency, "INR");
         const paymentReadyOrder = await Order.findById(order._id);
         assert.equal(

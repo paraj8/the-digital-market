@@ -399,19 +399,13 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
       ? "DELHIVERY_EXPRESS_STAGING_TOKEN"
       : "DELHIVERY_EXPRESS_PRODUCTION_TOKEN";
   const environmentUrl = String(env[environmentUrlName] || "").trim();
-  const legacyBaseUrl = String(
-    env.DELHIVERY_EXPRESS_API_BASE_URL || ""
-  ).trim();
   const baseUrl =
     environmentUrl ||
-    legacyBaseUrl ||
     (environment === "staging"
       ? DELHIVERY_BASE_URLS.staging
       : "");
 
-  let apiToken = String(
-    env[environmentTokenName] || env.DELHIVERY_EXPRESS_TOKEN || ""
-  ).trim();
+  let apiToken = String(env[environmentTokenName] || "").trim();
   if (/[\r\n]/.test(apiToken)) {
     apiToken = "";
   }
@@ -420,7 +414,7 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
   }
   if (!apiToken || /^Token\b/i.test(apiToken) || /[\r\n]/.test(apiToken)) {
     throw new ShippingError(
-      `${environmentTokenName} or DELHIVERY_EXPRESS_TOKEN must contain a non-empty API token.`,
+      `${environmentTokenName} must contain a non-empty API token for the selected environment.`,
       503,
       "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
     );
@@ -464,16 +458,6 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
   };
 
   const parsedBaseUrl = parseBaseUrl(baseUrl);
-  if (environmentUrl && legacyBaseUrl) {
-    const parsedLegacyBaseUrl = parseBaseUrl(legacyBaseUrl);
-    if (parsedLegacyBaseUrl.href !== parsedBaseUrl.href) {
-      throw new ShippingError(
-        "Delhivery Express base URL settings conflict.",
-        503,
-        "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
-      );
-    }
-  }
 
   const expectedOrigin =
     environment === "staging"
