@@ -70,6 +70,20 @@ const warehouseSchema = new mongoose.Schema(
       trim: true,
       maxlength: 120,
     },
+    delhiveryPickupLocationName: {
+      type: String,
+      default: null,
+      maxlength: 120,
+    },
+    delhiveryPickupLocationVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    delhiveryPickupLocationVerifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
     isActive: {
       type: Boolean,
       default: true,

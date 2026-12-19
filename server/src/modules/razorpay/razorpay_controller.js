@@ -8,6 +8,9 @@ const {
 const {
   providerPaymentMatchesOrder,
 } = require("./razorpay_amount");
+const { createRefundService } = require("./refund_service");
+
+const refundService = createRefundService();
 
 const createOrder = async (req, res) => {
   try {
@@ -144,6 +147,31 @@ const webhook = async (req, res) => {
   }
 
   const event = req.body?.event;
+  if (typeof event === "string" && event.startsWith("refund.")) {
+    try {
+      const result = await refundService.processRefundWebhook({
+        eventId: req.headers["x-razorpay-event-id"],
+        eventType: event,
+        refundEntity: req.body?.payload?.refund?.entity,
+      });
+      return res.status(200).json({
+        success: true,
+        duplicate: result.duplicate,
+      });
+    } catch (error) {
+      const knownError =
+        Number.isInteger(error.statusCode) && error.statusCode >= 400;
+      return res.status(knownError ? error.statusCode : 500).json({
+        success: false,
+        code: knownError
+          ? error.code || "INVALID_REFUND_WEBHOOK"
+          : "REFUND_WEBHOOK_PROCESSING_FAILED",
+        message: knownError
+          ? error.message
+          : "Refund webhook processing failed; provider retries are safe.",
+      });
+    }
+  }
   const entity = req.body?.payload?.payment?.entity;
   if (!entity) {
     return res.status(200).json({ success: true });

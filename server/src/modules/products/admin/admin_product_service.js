@@ -4,6 +4,9 @@ const Product = require(
 const Order = require("../../orders/order_model");
 const Inventory = require("../../inventory/inventory_model");
 const inventoryService = require("../../inventory/inventory_service");
+const {
+  normalizePackingPolicy,
+} = require("../../shipping/shipping_packing_policy");
 
 const productArrangementService = require(
   "../product_arrangement_service"
@@ -62,6 +65,7 @@ const normalizeProductBooleanFields = (data, current = {}) => {
 };
 
 const normalizeShippingFields = (data, current = {}) => {
+  delete data.shippingMeasurementVerification;
   if (data.isDigital === null || data.isDigital === "") {
     delete data.isDigital;
   }
@@ -287,7 +291,8 @@ const parseArrayField = (data, fieldName) => {
 const normalizeVariantData = async (
   data,
   productSku,
-  productId
+  productId,
+  adminUserId = null
 ) => {
   if (data.hasVariants !== undefined) {
     data.hasVariants = parseBooleanField(data.hasVariants, "hasVariants");
@@ -296,7 +301,27 @@ const normalizeVariantData = async (
   parseArrayField(data, "variantAttributes");
   parseArrayField(data, "variants");
 
-  if (data.variantAttributes === undefined && data.variants === undefined) {
+  const hasVariantInput =
+    data.variantAttributes !== undefined || data.variants !== undefined;
+  const currentProduct = productId
+    ? await Product.findById(productId).select(
+        "isDigital weight length width height packingPolicy variants"
+      )
+    : null;
+  if (data.packingPolicy !== undefined || !productId) {
+    data.packingPolicy = normalizePackingPolicy(data.packingPolicy, {
+      previous: currentProduct?.packingPolicy,
+      measurements: {
+        weight: Number(data.weight ?? currentProduct?.weight),
+        length: Number(data.length ?? currentProduct?.length),
+        width: Number(data.width ?? currentProduct?.width),
+        height: Number(data.height ?? currentProduct?.height),
+      },
+      verifiedBy: adminUserId,
+    });
+  }
+
+  if (!hasVariantInput) {
     if (data.hasVariants) {
       throw new Error("Variant attributes and variants are required");
     }
@@ -305,9 +330,6 @@ const normalizeVariantData = async (
 
   const attributes = data.variantAttributes ?? [];
   const variants = data.variants ?? [];
-  const currentProduct = productId
-    ? await Product.findById(productId).select("isDigital weight length width height variants")
-    : null;
   const currentVariantIds = new Set(
     (currentProduct?.variants ?? []).map((variant) =>
       String(variant._id)
@@ -490,6 +512,29 @@ const normalizeVariantData = async (
       }
     }
 
+    let packingPolicyOverride =
+      variant.packingPolicyOverride !== undefined
+        ? parseBooleanField(
+            variant.packingPolicyOverride,
+            "packingPolicyOverride"
+          )
+        : oldVariant?.packingPolicyOverride === true;
+    let packingPolicy;
+    if (packingPolicyOverride) {
+      packingPolicy = normalizePackingPolicy(variant.packingPolicy, {
+        previous: oldVariant?.packingPolicy,
+        measurements: {
+          weight: resolvedWeight,
+          length: resolvedLength,
+          width: resolvedWidth,
+          height: resolvedHeight,
+        },
+        verifiedBy: adminUserId,
+      });
+    } else {
+      packingPolicyOverride = false;
+    }
+
     return {
       ...(variant._id ? { _id: variant._id } : {}),
       attributes: variantAttributes,
@@ -505,6 +550,14 @@ const normalizeVariantData = async (
       length: isDigital ? null : resolvedLength,
       width: isDigital ? null : resolvedWidth,
       height: isDigital ? null : resolvedHeight,
+      ...(oldVariant?.shippingMeasurementVerification
+        ? {
+            shippingMeasurementVerification:
+              oldVariant.shippingMeasurementVerification,
+          }
+        : {}),
+      packingPolicyOverride,
+      ...(packingPolicy ? { packingPolicy } : {}),
     };
   });
 
@@ -625,7 +678,7 @@ const createProduct = async (
   const sku =
     await generateSKU();
 
-  await normalizeVariantData(data, sku);
+  await normalizeVariantData(data, sku, null, adminUser);
 
   if (
     data.category &&
@@ -924,7 +977,8 @@ const updateProduct = async (
   await normalizeVariantData(
     data,
     product.sku,
-    product._id
+    product._id,
+    adminUser
   );
 
   if (transitioningToWarehouse) {

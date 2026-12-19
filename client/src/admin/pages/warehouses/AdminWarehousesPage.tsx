@@ -30,6 +30,8 @@ const EMPTY_WAREHOUSE: WarehouseInput = {
   state: "",
   postalCode: "",
   country: "India",
+  delhiveryPickupLocationName: "",
+  delhiveryPickupLocationVerified: false,
   isActive: true,
 };
 
@@ -74,7 +76,10 @@ function WarehouseForm({
   };
 
   const fields: Array<{
-    name: Exclude<keyof WarehouseInput, "isActive">;
+    name: Exclude<
+      keyof WarehouseInput,
+      "isActive" | "delhiveryPickupLocationVerified"
+    >;
     label: string;
     required?: boolean;
     wide?: boolean;
@@ -91,6 +96,11 @@ function WarehouseForm({
     { name: "state", label: "State", required: true },
     { name: "postalCode", label: "PIN code", required: true },
     { name: "country", label: "Country", required: true },
+    {
+      name: "delhiveryPickupLocationName",
+      label: "Exact Delhivery registered pickup location name",
+      wide: true,
+    },
   ];
 
   return (
@@ -119,6 +129,26 @@ function WarehouseForm({
           </button>
         </div>
 
+        <div className="mt-4 rounded-lg border border-white/10 p-3">
+          <label className="flex items-start gap-3 text-sm text-gray-300">
+            <input
+              type="checkbox"
+              checked={form.delhiveryPickupLocationVerified}
+              onChange={(event) =>
+                setForm((previous) => ({
+                  ...previous,
+                  delhiveryPickupLocationVerified: event.target.checked,
+                }))
+              }
+              className="mt-1 accent-violet-500"
+            />
+            <span>
+              I verified this exact pickup location name against the Delhivery
+              account. Do not select this based on the internal warehouse name.
+            </span>
+          </label>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           {fields.map((field) => (
             <label
@@ -131,7 +161,13 @@ function WarehouseForm({
                 type={field.type ?? "text"}
                 value={form[field.name]}
                 required={field.required}
-                maxLength={field.name === "code" ? 32 : 200}
+                maxLength={
+                  field.name === "code"
+                    ? 32
+                    : field.name === "delhiveryPickupLocationName"
+                      ? 120
+                      : 200
+                }
                 onChange={updateText}
                 className="mt-1.5 w-full rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-white outline-none focus:border-violet-500"
               />
@@ -213,6 +249,22 @@ function WarehouseCard({
           {`, ${warehouse.city}, ${warehouse.state} ${warehouse.postalCode}, ${warehouse.country}`}
         </span>
       </p>
+
+      <div className="mt-3 rounded-lg border border-white/5 bg-slate-950/40 p-3 text-sm">
+        <p className="text-xs uppercase tracking-wide text-gray-500">
+          Delhivery pickup location
+        </p>
+        <p className="mt-1 break-words text-gray-200">
+          {warehouse.delhiveryPickupLocationName || "Not configured"}
+        </p>
+        <p className="mt-1 text-xs text-gray-400">
+          {warehouse.delhiveryPickupLocationVerifiedAt
+            ? "Verified against carrier account"
+            : warehouse.delhiveryPickupLocationName
+              ? "Not verified"
+              : "Missing"}
+        </p>
+      </div>
 
       <div className="mt-4 flex flex-wrap gap-2 border-t border-white/5 pt-4">
         <button
@@ -457,6 +509,12 @@ function AdminWarehousesPage() {
                   state: editing.state,
                   postalCode: editing.postalCode,
                   country: editing.country,
+                  delhiveryPickupLocationName:
+                    editing.delhiveryPickupLocationName ?? "",
+                  delhiveryPickupLocationVerified: Boolean(
+                    editing.delhiveryPickupLocationVerifiedAt &&
+                      editing.delhiveryPickupLocationVerifiedBy
+                  ),
                   isActive: editing.isActive,
                 }
               : EMPTY_WAREHOUSE

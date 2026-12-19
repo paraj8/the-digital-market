@@ -2,6 +2,7 @@
 const Order = require("../order_model");
 const User = require("../../users/users_model");
 const orderService = require("../order_service");
+const Shipment = require("../../shipping/shipment_model");
 
 const ORDER_STATUSES = [
   "pending",
@@ -12,6 +13,65 @@ const ORDER_STATUSES = [
   "cancelled",
 ];
 const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+
+const getOrderActionEligibility = (order, { hasShipmentAttempt = false } = {}) => {
+  const confirmationReason =
+    order.orderStatus !== "pending"
+      ? "Only pending orders can be confirmed."
+      : order.paymentStatus !== "paid"
+        ? "Payment is not marked as paid."
+        : order.reservationRequired &&
+            order.inventoryStatus !== "deducted"
+          ? "Reserved inventory has not been consumed."
+          : order.reservationRequired &&
+              order.fulfilmentStatus !== "ready"
+            ? "Inventory fulfilment is not ready."
+            : null;
+
+  const cancellationReason =
+    order.orderStatus === "cancelled"
+      ? "Cancelled orders cannot be reopened."
+      : ["shipped", "delivered"].includes(order.orderStatus)
+        ? "This order has shipped and cannot be cancelled through order management."
+        : hasShipmentAttempt
+          ? "A courier booking attempt exists. Review shipment operations before taking action."
+          : null;
+  const refundReviewEligible =
+    order.paymentMethod === "Razorpay" &&
+    order.paymentStatus === "paid" &&
+    order.paymentCaptureStatus === "captured" &&
+    Boolean(order.razorpayPaymentId);
+  const refundReviewReason = refundReviewEligible
+    ? "Captured Razorpay payment is available for review. Verify the provider refund balance in Refund Management before approving any refund."
+    : order.paymentMethod !== "Razorpay"
+      ? "Refund review is not prepared for this payment method."
+      : order.paymentStatus === "refunded"
+        ? "The order has a refunded status. Reconcile provider refund history in Refund Management before further action."
+        : order.paymentStatus !== "paid" ||
+            order.paymentCaptureStatus !== "captured"
+          ? "A captured payment is required before refund eligibility can be reviewed."
+          : "A verified Razorpay payment reference is missing.";
+
+  return {
+    confirmOrder: {
+      available: confirmationReason === null,
+      reason: confirmationReason,
+    },
+    cancelOrder: {
+      available: cancellationReason === null,
+      reason: cancellationReason,
+    },
+    refundReview: {
+      eligible: refundReviewEligible,
+      reason: refundReviewReason,
+    },
+  };
+};
+
+const withActionEligibility = (order, hasShipmentAttempt) => ({
+  ...order.toObject(),
+  actionEligibility: getOrderActionEligibility(order, { hasShipmentAttempt }),
+});
 
 const buildAdminOrderFilter = ({ status, paymentStatus } = {}) => {
   if (status && !ORDER_STATUSES.includes(status)) {
@@ -133,6 +193,18 @@ const getAllOrders = async ({
     ),
   ]);
 
+  const shipmentAttempts = orders.length
+    ? await Shipment.find({
+        order: { $in: orders.map((order) => order._id) },
+        "attempts.0": { $exists: true },
+      })
+        .select("order")
+        .lean()
+    : [];
+  const ordersWithShipmentAttempts = new Set(
+    shipmentAttempts.map((shipment) => String(shipment.order))
+  );
+
   /*
   ====================================
   RETURN
@@ -140,7 +212,12 @@ const getAllOrders = async ({
   */
 
   return {
-    orders,
+    orders: orders.map((order) =>
+      withActionEligibility(
+        order,
+        ordersWithShipmentAttempts.has(String(order._id))
+      )
+    ),
 
     pagination: {
       currentPage,
@@ -308,11 +385,19 @@ const getOrderById = async (
     );
   }
 
-  return order;
+  const hasShipmentAttempt = Boolean(
+    await Shipment.exists({
+      order: order._id,
+      "attempts.0": { $exists: true },
+    })
+  );
+
+  return withActionEligibility(order, hasShipmentAttempt);
 };
 
 module.exports = {
   buildAdminOrderFilter,
+  getOrderActionEligibility,
   getAllOrders,
   updateOrderStatus,
   getOrderById,

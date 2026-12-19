@@ -24,14 +24,17 @@ interface CheckoutSummaryProps {
 
   loading?: boolean;
   disabled?: boolean;
-  freeShipping?: boolean;
+  shippingLabel?: string;
   showShipping?: boolean;
 
   onPlaceOrder?: () => void;
 }
 
 const formatPrice = (price: number) =>
-  `₹${price.toLocaleString("en-IN")}`;
+  `₹${price.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 
 function CheckoutSummary({
   items,
@@ -46,7 +49,7 @@ function CheckoutSummary({
   onCouponDiscountChange,
   loading = false,
   disabled = false,
-  freeShipping = false,
+  shippingLabel,
   showShipping = true,
   onPlaceOrder,
 }: CheckoutSummaryProps) {
@@ -212,7 +215,7 @@ function CheckoutSummary({
       {showShipping && (
         <SummaryRow
           label="Shipping"
-          value={freeShipping ? "Free" : formatPrice(shipping)}
+          value={shippingLabel ?? formatPrice(shipping)}
         />
       )}
 

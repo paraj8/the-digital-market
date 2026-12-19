@@ -1,5 +1,7 @@
 
 import OrderRow from "./OrderRow";
+import OrderStatusBadge from "./OrderStatusBadge";
+import OrderActionsMenu from "./OrderActionsMenu";
 
 import type {
   AdminOrder,
@@ -14,7 +16,7 @@ interface OrdersTableProps {
   onUpdateStatus: (
     orderId: string,
     orderStatus: AdminOrderStatus
-  ) => void;
+  ) => Promise<unknown>;
 
   updating: boolean;
 }
@@ -26,17 +28,85 @@ function OrdersTable({
   updating,
 }: OrdersTableProps) {
   return (
-    <div
-      className="
-        overflow-hidden
-        rounded-2xl
-        border
-        border-white/10
-        bg-slate-900/60
-      "
-    >
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[1100px]">
+    <>
+      <div className="space-y-3 md:hidden">
+        {orders.length > 0 ? (
+          orders.map((order) => (
+            <article
+              key={order._id}
+              className="space-y-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-medium text-violet-300">
+                    #{order._id.slice(-8).toUpperCase()}
+                  </p>
+                  <p className="mt-1 truncate text-sm font-medium text-white">
+                    {order.user?.fullName ?? "Unknown Customer"}
+                  </p>
+                  <p className="truncate text-xs text-gray-500">
+                    {order.user?.email ?? "—"}
+                  </p>
+                </div>
+                <OrderStatusBadge status={order.orderStatus} />
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <p className="text-gray-500">Order date</p>
+                  <p className="mt-1 text-gray-300">
+                    {new Date(order.createdAt).toLocaleDateString("en-IN")}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-gray-500">Total</p>
+                  <p className="mt-1 text-gray-200">
+                    ₹{order.totalAmount.toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-gray-500">Payment</p>
+                  <p className="mt-1 capitalize text-gray-300">
+                    {order.paymentStatus}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-gray-500">Fulfilment</p>
+                  <p className="mt-1 capitalize text-gray-300">
+                    {(order.fulfilmentStatus ?? "not_started").replace(
+                      /_/g,
+                      " "
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-gray-500">Inventory</p>
+                  <p className="mt-1 capitalize text-gray-300">
+                    {(order.inventoryStatus ?? "not_deducted").replace(
+                      /_/g,
+                      " "
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end border-t border-white/5 pt-3">
+                <OrderActionsMenu
+                  order={order}
+                  updating={updating}
+                  onUpdateStatus={onUpdateStatus}
+                  onView={onView}
+                />
+              </div>
+            </article>
+          ))
+        ) : (
+          <div className="rounded-2xl border border-white/10 bg-slate-900/60 px-6 py-12 text-center text-sm text-gray-500">
+            No orders found.
+          </div>
+        )}
+      </div>
+      <div className="hidden overflow-hidden rounded-2xl border border-white/10 bg-slate-900/60 md:block">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[1200px]">
 
           {/* Header */}
 
@@ -80,6 +150,14 @@ function OrdersTable({
                 Status
               </th>
 
+              <th className="px-6 py-4">
+                Fulfilment
+              </th>
+
+              <th className="px-6 py-4">
+                Inventory
+              </th>
+
               <th className="px-6 py-4 text-right">
                 Action
               </th>
@@ -99,17 +177,17 @@ function OrdersTable({
                 <OrderRow
                   key={order._id}
                   order={order}
-                  onView={onView}
                   onUpdateStatus={
                     onUpdateStatus
                   }
                   updating={updating}
+                  onView={onView}
                 />
               ))
             ) : (
               <tr>
                 <td
-                  colSpan={7}
+                  colSpan={9}
                   className="
                     px-6
                     py-12
@@ -125,8 +203,9 @@ function OrdersTable({
           </tbody>
 
         </table>
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

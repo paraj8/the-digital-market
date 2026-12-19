@@ -76,6 +76,31 @@ const normalizeWarehouseData = (input, current = {}) => {
     throw createWarehouseError("Warehouse status must be a boolean.");
   }
 
+  const pickupLocationName =
+    input.delhiveryPickupLocationName === undefined
+      ? current.delhiveryPickupLocationName ?? null
+      : input.delhiveryPickupLocationName === ""
+        ? null
+        : input.delhiveryPickupLocationName;
+  if (
+    pickupLocationName !== null &&
+    (typeof pickupLocationName !== "string" ||
+      pickupLocationName.length > 120 ||
+      !pickupLocationName.trim())
+  ) {
+    throw createWarehouseError(
+      "Delhivery pickup location name must be non-empty and at most 120 characters."
+    );
+  }
+  if (
+    input.delhiveryPickupLocationVerified !== undefined &&
+    typeof input.delhiveryPickupLocationVerified !== "boolean"
+  ) {
+    throw createWarehouseError(
+      "Delhivery pickup location verification must be a boolean."
+    );
+  }
+
   return {
     name,
     code,
@@ -91,8 +116,43 @@ const normalizeWarehouseData = (input, current = {}) => {
     state: text("state", "State", { max: 120 }),
     postalCode: text("postalCode", "PIN code", { max: 16 }),
     country: text("country", "Country", { max: 120 }),
+    delhiveryPickupLocationName: pickupLocationName,
     isActive: isActiveValue,
   };
+};
+
+const applyPickupLocationVerification = (
+  warehouse,
+  input,
+  previousName,
+  actorId,
+  verifiedAt = new Date()
+) => {
+  const nameChanged =
+    warehouse.delhiveryPickupLocationName !== previousName;
+  if (
+    input.delhiveryPickupLocationVerified === true &&
+    typeof warehouse.delhiveryPickupLocationName === "string" &&
+    warehouse.delhiveryPickupLocationName.trim()
+  ) {
+    if (
+      nameChanged ||
+      !warehouse.delhiveryPickupLocationVerifiedAt ||
+      !warehouse.delhiveryPickupLocationVerifiedBy
+    ) {
+      warehouse.delhiveryPickupLocationVerifiedAt = verifiedAt;
+      warehouse.delhiveryPickupLocationVerifiedBy = actorId || null;
+    }
+    return;
+  }
+  if (
+    input.delhiveryPickupLocationVerified === false ||
+    nameChanged ||
+    !warehouse.delhiveryPickupLocationName
+  ) {
+    warehouse.delhiveryPickupLocationVerifiedAt = null;
+    warehouse.delhiveryPickupLocationVerifiedBy = null;
+  }
 };
 
 const listWarehouses = async ({
@@ -151,13 +211,23 @@ const getWarehouse = async (id) => {
   return warehouse;
 };
 
-const createWarehouse = async (input) => {
+const createWarehouse = async (input, actorId) => {
   const data = normalizeWarehouseData({
     ...input,
     isActive: input.isActive === undefined ? true : input.isActive,
   });
+  delete data.delhiveryPickupLocationName;
   try {
-    return await Warehouse.create(data);
+    const warehouse = new Warehouse(data);
+    warehouse.delhiveryPickupLocationName =
+      input.delhiveryPickupLocationName ?? null;
+    applyPickupLocationVerification(
+      warehouse,
+      input,
+      null,
+      actorId
+    );
+    return await warehouse.save();
   } catch (error) {
     if (error.code === 11000) {
       throw createWarehouseError(
@@ -172,7 +242,7 @@ const createWarehouse = async (input) => {
   }
 };
 
-const updateWarehouse = async (id, input) => {
+const updateWarehouse = async (id, input, actorId) => {
   const warehouseId = parseWarehouseId(id);
   try {
     return await runMongoTransaction(async (session) => {
@@ -181,9 +251,17 @@ const updateWarehouse = async (id, input) => {
         throw createWarehouseError("Warehouse not found.", 404);
       }
       const previousStatus = warehouse.isActive;
+      const previousPickupLocationName =
+        warehouse.delhiveryPickupLocationName ?? null;
       Object.assign(
         warehouse,
         normalizeWarehouseData(input, warehouse.toObject())
+      );
+      applyPickupLocationVerification(
+        warehouse,
+        input,
+        previousPickupLocationName,
+        actorId
       );
       await warehouse.save({ session });
 
@@ -222,6 +300,8 @@ const getWarehouseInventory = async (id, query = {}) => {
 };
 
 module.exports = {
+  normalizeWarehouseData,
+  applyPickupLocationVerification,
   listWarehouses,
   getWarehouse,
   createWarehouse,

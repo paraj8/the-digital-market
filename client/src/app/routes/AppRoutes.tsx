@@ -24,6 +24,7 @@ import AdminDiscountsPage from "../../admin/pages/discounts/AdminDiscountsPage";
 import AdminAnalyticsPage from "../../admin/pages/analytics/AdminAnalyticsPage";
 import AdminSettingsPage from "../../admin/pages/settings/AdminSettingsPage";
 import AdminMessagesPage from "../../admin/pages/messages/AdminMessagesPage";
+import AdminReturnsPage from "../../admin/pages/returns/AdminReturnsPage";
 
 // =====================================
 // CUSTOMER
@@ -89,6 +90,10 @@ function AppRoutes() {
           <Route
             path="orders"
             element={<AdminOrdersPage />}
+          />
+          <Route
+            path="returns"
+            element={<AdminReturnsPage />}
           />
 
           {/* Products */}

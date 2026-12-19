@@ -8,6 +8,7 @@ import {
 
 import CheckoutSection from "./common/CheckoutSection";
 import type { ServiceabilityStatus } from "../../features/checkout/shippingCheckout";
+import { formatShippingAmount } from "../../features/checkout/shippingCheckout";
 import type { ShippingQuoteResponse } from "../../features/checkout/types/shipping";
 
 interface CheckoutDeliveryProps {
@@ -19,6 +20,9 @@ interface CheckoutDeliveryProps {
   serviceabilityStatus?: ServiceabilityStatus;
   serviceabilityMessage?: string | null;
   onRetryServiceability?: () => void | Promise<unknown>;
+  configurationLoading?: boolean;
+  configurationUnavailable?: boolean;
+  onRetryConfiguration?: () => void | Promise<unknown>;
 }
 
 const serviceabilityStyles: Record<
@@ -60,6 +64,9 @@ function CheckoutDelivery({
   serviceabilityStatus = "not_checked",
   serviceabilityMessage = null,
   onRetryServiceability,
+  configurationLoading = false,
+  configurationUnavailable = false,
+  onRetryConfiguration,
 }: CheckoutDeliveryProps) {
   const serviceabilityStyle =
     serviceabilityStyles[serviceabilityStatus];
@@ -71,6 +78,30 @@ function CheckoutDelivery({
   );
   const estimatedDelivery =
     selectedOption?.estimatedDeliveryDays;
+  const courierLabel = quote
+    ? quote.selectedCourier ||
+      (quote.shippingMethod === "free"
+        ? "Not rated for configured free shipping"
+        : "Not required")
+    : "Delivery options unavailable";
+  const courierEstimate =
+    quote?.quotedCourierCost.amount == null
+      ? "Not available"
+      : quote.quotedCourierCost.currency === "INR"
+        ? formatShippingAmount(quote.quotedCourierCost.amount)
+        : `${quote.quotedCourierCost.amount.toLocaleString("en-IN")} ${quote.quotedCourierCost.currency}`;
+  const shippingMethod =
+    quote?.shippingMethod === "charge"
+      ? "Courier estimate pass-through"
+      : quote?.shippingMethod === "free"
+        ? "Configured free shipping"
+        : "Not required";
+  const shippingCharge =
+    quote?.shippingMethod === "charge"
+      ? formatShippingAmount(quote.customerShippingCharge)
+      : quote?.shippingMethod === "free"
+        ? "Free (configured for this product)"
+        : "Not required";
   const statusMessage =
     serviceabilityMessage ||
     (serviceabilityStatus === "checking"
@@ -89,8 +120,40 @@ function CheckoutDelivery({
       }
     >
       <div className="space-y-3 text-sm">
+        {configurationLoading && (
+          <p role="status" className="text-slate-300">
+            Loading shipping checkout settings...
+          </p>
+        )}
+
+        {configurationUnavailable && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-amber-200"
+          >
+            <p>
+              Shipping checkout settings are unavailable. Checkout is paused
+              until the server can confirm its configuration.
+            </p>
+            {onRetryConfiguration && (
+              <button
+                type="button"
+                onClick={() => void onRetryConfiguration()}
+                className="min-h-10 rounded-lg px-3 text-sm font-medium text-amber-100 transition hover:bg-amber-500/10"
+              >
+                Retry shipping settings
+              </button>
+            )}
+          </div>
+        )}
+
         {showServiceability && (
           <>
+            {!enabled && (
+              <p className="text-slate-400">
+                No separate shipping charge under current checkout pricing.
+              </p>
+            )}
             <div
               role="status"
               aria-live="polite"
@@ -129,31 +192,38 @@ function CheckoutDelivery({
               <span>
                 {loading
                   ? "Preparing delivery options..."
-                  : quote
-                    ? quote.selectedCourier || "No courier required"
-                    : "Delivery options unavailable"}
+                  : courierLabel}
               </span>
             </div>
 
             {quote && (
               <>
                 <div className="flex flex-wrap justify-between gap-2">
-                  <span className="text-slate-400">Shipping</span>
-                  <span>Free</span>
+                  <span className="text-slate-400">Shipping method</span>
+                  <span>{shippingMethod}</span>
                 </div>
 
-                {estimatedDelivery !== null &&
-                  estimatedDelivery !== undefined && (
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <span className="text-slate-400">
-                        Estimated delivery
-                      </span>
-                      <span>
-                        {estimatedDelivery} business{" "}
-                        {estimatedDelivery === 1 ? "day" : "days"}
-                      </span>
-                    </div>
-                  )}
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="text-slate-400">Courier estimate</span>
+                  <span>{courierEstimate}</span>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="text-slate-400">Shipping charge</span>
+                  <span>{shippingCharge}</span>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="text-slate-400">Estimated delivery</span>
+                  <span>
+                    {estimatedDelivery === null ||
+                    estimatedDelivery === undefined
+                      ? "Not provided"
+                      : `${estimatedDelivery} business ${
+                          estimatedDelivery === 1 ? "day" : "days"
+                        }`}
+                  </span>
+                </div>
               </>
             )}
           </>

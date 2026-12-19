@@ -1,5 +1,15 @@
 import type { Product } from "../../../../../shared/types/product";
 
+export type AdminPackingPolicy = NonNullable<Product["packingPolicy"]> & {
+  maxStackLoadGrams?: number;
+  measurementBasisConfirmed?: boolean;
+  verifyPackingRules?: boolean;
+};
+
+export type AdminProductVariant = NonNullable<Product["variants"]>[number] & {
+  packingPolicy?: AdminPackingPolicy;
+};
+
 export type AdminProduct = Partial<
   Omit<
     Product,
@@ -15,6 +25,7 @@ export type AdminProduct = Partial<
   > & {
     hasVariants?: boolean;
     variantAttributes?: Product["variantAttributes"];
-    variants?: Product["variants"];
+    packingPolicy?: AdminPackingPolicy;
+    variants?: AdminProductVariant[];
   }
 >;

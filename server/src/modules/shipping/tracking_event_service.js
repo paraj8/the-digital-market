@@ -24,6 +24,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   shipment_created: new Set([
     "pickup_scheduled",
@@ -35,6 +36,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   pickup_scheduled: new Set([
     "pre_transit",
@@ -45,6 +47,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   pre_transit: new Set([
     "pickup_scheduled",
@@ -55,6 +58,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   picked_up: new Set([
     "in_transit",
@@ -63,6 +67,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   in_transit: new Set([
     "out_for_delivery",
@@ -70,6 +75,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   out_for_delivery: new Set([
     "in_transit",
@@ -77,6 +83,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   delivery_attempted: new Set([
     "in_transit",
@@ -84,6 +91,7 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivered",
     "exception",
     "lost",
+    "return_to_origin",
   ]),
   exception: new Set([
     "in_transit",
@@ -91,9 +99,11 @@ const EVENT_TRANSITIONS = Object.freeze({
     "delivery_attempted",
     "delivered",
     "lost",
+    "return_to_origin",
   ]),
   delivered: new Set(),
   lost: new Set(),
+  return_to_origin: new Set(),
 });
 
 const MAX_PROCESSING_ATTEMPTS = 5;
@@ -797,6 +807,18 @@ const createTrackingEventService = ({
           session,
           event,
           "Lost shipment state requires manual resolution."
+        );
+      }
+      if (
+        currentStatus === "return_to_origin" &&
+        event.status !== "return_to_origin"
+      ) {
+        return ignoreClaimedEvent(
+          eventId,
+          claimToken,
+          session,
+          event,
+          "Return-to-origin shipment state requires manual resolution."
         );
       }
 

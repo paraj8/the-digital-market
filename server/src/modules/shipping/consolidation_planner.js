@@ -1,0 +1,986 @@
+const {
+  getEffectivePackingPolicy,
+  isPackingPolicyVerified,
+  ROTATION_POLICIES,
+} = require("./shipping_packing_policy");
+const {
+  resolveVariantShippingMeasurements,
+} = require("./package_planner");
+const {
+  isMeasurementVerificationCurrent,
+} = require("./measurement_verification");
+
+const MAX_EXPANDED_UNITS = 300;
+const MAX_PACKAGES = 100;
+const MAX_PLACEMENT_ATTEMPTS = 50000;
+
+const ROTATIONS = {
+  fixed: [[0, 1, 2]],
+  base: [
+    [0, 1, 2],
+    [1, 0, 2],
+  ],
+  any_orthogonal: [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ],
+};
+
+const addBlocker = (blockers, code, message) => {
+  if (!blockers.some((blocker) => blocker.code === code)) {
+    blockers.push({ code, message });
+  }
+};
+
+const dimensionsOf = (value) => [
+  Number(value?.lengthCm),
+  Number(value?.widthCm),
+  Number(value?.heightCm),
+];
+
+const isValidDimensions = (dimensions) =>
+  dimensions.every(
+    (dimension) => Number.isFinite(dimension) && dimension > 0
+  );
+
+const findVariant = (product, variantId) =>
+  product?.variants?.find?.(
+    (candidate) => String(candidate._id) === String(variantId)
+  ) || null;
+
+const resolveAllocationInput = (allocation) => {
+  const product = allocation.product;
+  const variant =
+    allocation.variant ||
+    (allocation.variantId ? findVariant(product, allocation.variantId) : null);
+  const resolved = allocation.measurements
+    ? null
+    : resolveVariantShippingMeasurements(product, allocation.variantId);
+  const rawMeasurements =
+    allocation.measurements || {
+      weight: resolved?.weight,
+      length: resolved?.length,
+      width: resolved?.width,
+      height: resolved?.height,
+    };
+  const measurements = {
+    weightKg: Number(rawMeasurements.weightKg ?? rawMeasurements.weight),
+    lengthCm: Number(rawMeasurements.lengthCm ?? rawMeasurements.length),
+    widthCm: Number(rawMeasurements.widthCm ?? rawMeasurements.width),
+    heightCm: Number(rawMeasurements.heightCm ?? rawMeasurements.height),
+  };
+  const policy =
+    allocation.packingPolicy ||
+    getEffectivePackingPolicy(product, variant);
+  let measurementVerified = allocation.measurementVerified;
+  let packingPolicyVerified = allocation.packingPolicyVerified;
+  if (measurementVerified === undefined && resolved) {
+    const verificationContext = {
+      productId: String(product._id),
+      variantId: resolved.variant?._id
+        ? String(resolved.variant._id)
+        : null,
+      source: resolved.measurementSource,
+      measurements: {
+        weight: measurements.weightKg,
+        length: measurements.lengthCm,
+        width: measurements.widthCm,
+        height: measurements.heightCm,
+      },
+      weightUnit: resolved.source?.weightUnit,
+    };
+    measurementVerified =
+      resolved.measurementSource === "product_fallback"
+        ? isMeasurementVerificationCurrent(
+            product.shippingMeasurementVerification,
+            {
+              ...verificationContext,
+              variantId: null,
+              source: "product",
+              measurements: {
+                weight: Number(product.weight),
+                length: Number(product.length),
+                width: Number(product.width),
+                height: Number(product.height),
+              },
+              weightUnit: product.weightUnit,
+            }
+          ) &&
+          isMeasurementVerificationCurrent(
+            resolved.variant?.shippingMeasurementVerification,
+            verificationContext
+          )
+        : isMeasurementVerificationCurrent(
+            resolved.source?.shippingMeasurementVerification,
+            verificationContext
+          );
+  }
+  if (
+    packingPolicyVerified === undefined &&
+    policy &&
+    measurements.weightKg > 0
+  ) {
+    packingPolicyVerified = isPackingPolicyVerified(policy, {
+      weight: measurements.weightKg,
+      length: measurements.lengthCm,
+      width: measurements.widthCm,
+      height: measurements.heightCm,
+    });
+  }
+  return {
+    measurements,
+    policy,
+    measurementVerified: measurementVerified === true,
+    packingPolicyVerified: packingPolicyVerified === true,
+  };
+};
+
+const profileWarehouseIds = (profile) =>
+  (profile.warehouseIds || [profile.warehouseId])
+    .filter(Boolean)
+    .map(String);
+
+const isProfileVerified = (profile) =>
+  profile.isVerified === true ||
+  profile.verificationStatus === "verified";
+
+const isProfileAvailable = (profile, warehouseId) =>
+  profile.isActive === true &&
+  isProfileVerified(profile) &&
+  profileWarehouseIds(profile).includes(String(warehouseId));
+
+const getAllowedOrientations = (dimensions, itemPolicy, profilePolicy) => {
+  const itemRotation = itemPolicy?.rotationPolicy || "fixed";
+  const profileRotation = profilePolicy?.rotationPolicy || "fixed";
+  if (
+    !ROTATION_POLICIES.includes(itemRotation) ||
+    !ROTATION_POLICIES.includes(profileRotation)
+  ) {
+    return [];
+  }
+  const itemAllowed = new Set(ROTATIONS[itemRotation].map((order) => order.join("")));
+  const profileAllowed = new Set(
+    ROTATIONS[profileRotation].map((order) => order.join(""))
+  );
+  return ROTATIONS.any_orthogonal
+    .filter((order) => itemAllowed.has(order.join("")) && profileAllowed.has(order.join("")))
+    .map((order) => ({
+      order,
+      dimensions: order.map((index) => dimensions[index]),
+      key: order.join(""),
+    }))
+    .filter(
+      (orientation, index, list) =>
+        list.findIndex(
+          (candidate) =>
+            candidate.dimensions.join(",") ===
+            orientation.dimensions.join(",")
+        ) === index
+    );
+};
+
+const overlaps = (left, right) =>
+  left.x < right.x + right.lengthCm &&
+  left.x + left.lengthCm > right.x &&
+  left.y < right.y + right.widthCm &&
+  left.y + left.widthCm > right.y &&
+  left.z < right.z + right.heightCm &&
+  left.z + left.heightCm > right.z;
+
+const supportsPlacement = (placement, placements, profile) => {
+  if (placement.z === 0) return { supportedBy: null };
+  if (profile.stackingAllowed !== true) return null;
+  const supportIndex = placements.findIndex(
+    (support) =>
+      Math.abs(support.z + support.heightCm - placement.z) < 1e-9 &&
+      support.x <= placement.x &&
+      support.y <= placement.y &&
+      support.x + support.lengthCm >= placement.x + placement.lengthCm &&
+      support.y + support.widthCm >= placement.y + placement.widthCm &&
+      support.unit.stackingAllowed === true &&
+      Number.isFinite(support.unit.maxStackLoadKg)
+  );
+  if (supportIndex < 0) return null;
+  const support = placements[supportIndex];
+  if (
+    support.supportedLoadKg + placement.unit.weightKg >
+    support.unit.maxStackLoadKg
+  ) {
+    return null;
+  }
+  return { supportedBy: supportIndex };
+};
+
+const propagateStackLoad = (placements, placement, supportedBy) => {
+  let parentIndex = supportedBy;
+  while (parentIndex !== null) {
+    const parent = placements[parentIndex];
+    parent.supportedLoadKg += placement.unit.weightKg;
+    parentIndex = parent.supportedBy;
+  }
+};
+
+const candidateCoordinates = (placements, dimensionKey, positionKey) => {
+  const coordinates = new Set([0]);
+  for (const placement of placements) {
+    coordinates.add(
+      placement[positionKey] + placement[dimensionKey]
+    );
+  }
+  return [...coordinates].sort((left, right) => left - right);
+};
+
+const findPlacement = (
+  unit,
+  placements,
+  profile,
+  attempts
+) => {
+  const internal = dimensionsOf(profile.internalDimensionsCm);
+  const orientations = getAllowedOrientations(
+    [unit.lengthCm, unit.widthCm, unit.heightCm],
+    unit.policy,
+    profile
+  );
+  const xCoordinates = candidateCoordinates(
+    placements,
+    "lengthCm",
+    "x"
+  );
+  const yCoordinates = candidateCoordinates(
+    placements,
+    "widthCm",
+    "y"
+  );
+  const zCoordinates = [...new Set([
+    0,
+    ...placements.map(
+      (placement) => placement.z + placement.heightCm
+    ),
+  ])].sort((left, right) => left - right);
+
+  for (const z of zCoordinates) {
+    for (const y of yCoordinates) {
+      for (const x of xCoordinates) {
+        for (const orientation of orientations) {
+          attempts.count += 1;
+          if (attempts.count > attempts.limit) {
+            return { computationLimit: true };
+          }
+          const [lengthCm, widthCm, heightCm] =
+            orientation.dimensions;
+          const candidate = {
+            x,
+            y,
+            z,
+            lengthCm,
+            widthCm,
+            heightCm,
+            unit,
+          };
+          if (
+            x + lengthCm > internal[0] + 1e-9 ||
+            y + widthCm > internal[1] + 1e-9 ||
+            z + heightCm > internal[2] + 1e-9 ||
+            placements.some((placement) => overlaps(candidate, placement))
+          ) {
+            continue;
+          }
+          const support = supportsPlacement(candidate, placements, profile);
+          if (support === null) continue;
+          return {
+            placement: {
+              ...candidate,
+              rotation: orientation.key,
+              supportedBy: support.supportedBy,
+              supportedLoadKg: 0,
+            },
+          };
+        }
+      }
+    }
+  }
+  return { noFit: true };
+};
+
+const sortUnits = (units) =>
+  [...units].sort(
+    (left, right) =>
+      right.volumeCm3 - left.volumeCm3 ||
+      right.weightKg - left.weightKg ||
+      left.unitKey.localeCompare(right.unitKey)
+  );
+
+const canUseProfile = (profile, group) => {
+  if (!isProfileAvailable(profile, group.warehouseId)) return false;
+  if (group.mode === "separate") {
+    return profile.allowSingleItemPacking !== false;
+  }
+  return group.classNames.every((className) =>
+    profile.compatiblePackingClasses?.includes(className)
+  );
+};
+
+const buildUnitGroups = (units, profiles) => {
+  const groups = [];
+  const compatibleClassGroups = new Map();
+  for (const unit of units) {
+    if (unit.policy.consolidationMode === "separate") {
+      groups.push({
+        warehouseId: unit.warehouseId,
+        warehouseName: unit.warehouseName,
+        warehouseCode: unit.warehouseCode,
+        mode: "separate",
+        className: null,
+        classNames: [],
+        units: [unit],
+      });
+      continue;
+    }
+    const key = `${unit.warehouseId}:${unit.policy.compatibilityClass}`;
+    if (!compatibleClassGroups.has(key)) {
+      compatibleClassGroups.set(key, {
+        warehouseId: unit.warehouseId,
+        warehouseName: unit.warehouseName,
+        warehouseCode: unit.warehouseCode,
+        className: unit.policy.compatibilityClass,
+        units: [],
+      });
+    }
+    compatibleClassGroups.get(key).units.push(unit);
+  }
+
+  const classGroups = [...compatibleClassGroups.values()].sort(
+    (left, right) =>
+      left.warehouseId.localeCompare(right.warehouseId) ||
+      left.className.localeCompare(right.className)
+  );
+  for (const classGroup of classGroups) {
+    const compatibleGroup = groups.find(
+      (group) =>
+        group.mode === "compatible_class" &&
+        group.warehouseId === classGroup.warehouseId &&
+        profiles.some(
+          (profile) =>
+            isProfileAvailable(profile, group.warehouseId) &&
+            [...group.classNames, classGroup.className].every((className) =>
+              profile.compatiblePackingClasses?.includes(className)
+            )
+        )
+    );
+    if (compatibleGroup) {
+      compatibleGroup.classNames.push(classGroup.className);
+      compatibleGroup.units.push(...classGroup.units);
+    } else {
+      groups.push({
+        ...classGroup,
+        mode: "compatible_class",
+        classNames: [classGroup.className],
+      });
+    }
+  }
+  return groups;
+};
+
+const profileExternalLimitFailure = (profile, config) => {
+  if (!config) return false;
+  const external = dimensionsOf(profile.externalDimensionsCm);
+  return (
+    (Number.isFinite(config.maxPackageLengthCm) &&
+      external[0] > config.maxPackageLengthCm) ||
+    (Number.isFinite(config.maxPackageWidthCm) &&
+      external[1] > config.maxPackageWidthCm) ||
+    (Number.isFinite(config.maxPackageHeightCm) &&
+      external[2] > config.maxPackageHeightCm)
+  );
+};
+
+const packIntoProfile = (units, profile, config, attempts) => {
+  if (profile.allowSingleItemPacking === false && units.length === 1) {
+    return { placements: [], reason: "SINGLE_ITEM_NOT_ALLOWED" };
+  }
+  if (profileExternalLimitFailure(profile, config)) {
+    return { placements: [], reason: "CARRIER_DIMENSION_LIMIT" };
+  }
+  const placements = [];
+  let payloadWeightKg = 0;
+  let reason = "NO_GEOMETRIC_FIT";
+  for (const unit of sortUnits(units)) {
+    if (
+      payloadWeightKg + unit.weightKg >
+      Number(profile.maxPayloadWeightKg) + 1e-9
+    ) {
+      reason = "PROFILE_PAYLOAD_LIMIT";
+      continue;
+    }
+    const result = findPlacement(unit, placements, profile, attempts);
+    if (result.computationLimit) {
+      return { placements, reason: "COMPUTATION_LIMIT" };
+    }
+    if (!result.placement) {
+      if (profile.stackingAllowed !== true && placements.length > 0) {
+        reason = "STACKING_RESTRICTION";
+      }
+      continue;
+    }
+    if (
+      config &&
+      Number.isFinite(config.maxPackageWeightKg) &&
+      payloadWeightKg +
+        unit.weightKg +
+        Number(profile.emptyPackagingWeightKg) >
+        config.maxPackageWeightKg + 1e-9
+    ) {
+      reason = "CARRIER_WEIGHT_LIMIT";
+      continue;
+    }
+    if (result.placement.supportedBy !== null) {
+      propagateStackLoad(
+        placements,
+        result.placement,
+        result.placement.supportedBy
+      );
+    }
+    placements.push(result.placement);
+    payloadWeightKg += unit.weightKg;
+  }
+  if (
+    profile.allowSingleItemPacking === false &&
+    placements.length === 1
+  ) {
+    return { placements: [], reason: "SINGLE_ITEM_NOT_ALLOWED" };
+  }
+  return { placements, reason };
+};
+
+const contentsFromPlacements = (placements) => {
+  const contents = new Map();
+  for (const placement of placements) {
+    const unit = placement.unit;
+    const key = [
+      unit.orderItemIndex,
+      unit.productId,
+      unit.variantId || "",
+      unit.sku,
+      unit.weightKg,
+      unit.lengthCm,
+      unit.widthCm,
+      unit.heightCm,
+    ].join(":");
+    const current = contents.get(key);
+    if (current) {
+      current.quantity += 1;
+    } else {
+      contents.set(key, {
+        orderItemIndex: unit.orderItemIndex,
+        productId: unit.productId,
+        variantId: unit.variantId,
+        sku: unit.sku,
+        quantity: 1,
+        unitWeightKg: unit.weightKg,
+        unitLengthCm: unit.lengthCm,
+        unitWidthCm: unit.widthCm,
+        unitHeightCm: unit.heightCm,
+      });
+    }
+  }
+  return [...contents.values()];
+};
+
+const packageSnapshot = (profile) => ({
+  profileId: String(profile._id || profile.id || ""),
+  code: profile.code,
+  name: profile.name,
+  type: profile.type,
+  revision: Number(profile.revision),
+  internalDimensionsCm: profile.internalDimensionsCm,
+  externalDimensionsCm: profile.externalDimensionsCm,
+  emptyPackagingWeightKg: Number(profile.emptyPackagingWeightKg),
+  maxPayloadWeightKg: Number(profile.maxPayloadWeightKg),
+});
+
+const buildConsolidatedPackagePlan = ({
+  allocations,
+  profiles,
+  config = null,
+  configurationBlockers = [],
+  maxExpandedUnits = MAX_EXPANDED_UNITS,
+  maxPlacementAttempts = MAX_PLACEMENT_ATTEMPTS,
+}) => {
+  const blockers = [...configurationBlockers];
+  const unpacked = [];
+  const splitReasons = [];
+  const units = [];
+  if (!Array.isArray(allocations) || !Array.isArray(profiles)) {
+    return {
+      ready: false,
+      packingMethod: "conservative_3d_first_fit_v1",
+      packages: [],
+      unpacked: [],
+      splitReasons: [],
+      blockers: [
+        {
+          code: "INPUT_INVALID",
+          message: "Packing allocations and profiles must be arrays.",
+        },
+      ],
+      placementAttempts: 0,
+      globallyOptimal: false,
+    };
+  }
+
+  let totalQuantity = 0;
+  for (const allocation of allocations) {
+    const quantity = Number(allocation?.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      addBlocker(
+        blockers,
+        "ALLOCATION_QUANTITY_INVALID",
+        "Every allocation must have a positive whole-number quantity."
+      );
+      return {
+        ready: false,
+        packingMethod: "conservative_3d_first_fit_v1",
+        packages: [],
+        unpacked: [],
+        splitReasons: [],
+        blockers,
+        placementAttempts: 0,
+        globallyOptimal: false,
+      };
+    }
+    totalQuantity += quantity;
+    if (totalQuantity > maxExpandedUnits) {
+      addBlocker(
+        blockers,
+        "EXPANSION_LIMIT",
+        `Preview quantity exceeds the ${maxExpandedUnits}-unit computation limit.`
+      );
+      return {
+        ready: false,
+        packingMethod: "conservative_3d_first_fit_v1",
+        packages: [],
+        unpacked: allocations.map((item, allocationIndex) => ({
+          allocationIndex,
+          quantity: Number(item.quantity) || 0,
+          reason: "EXPANSION_LIMIT",
+        })),
+        splitReasons: [],
+        blockers,
+        placementAttempts: 0,
+        globallyOptimal: false,
+      };
+    }
+  }
+
+  allocations.forEach((allocation, allocationIndex) => {
+    const quantity = Number(allocation.quantity);
+    const resolved = resolveAllocationInput(allocation);
+    const measurements = resolved.measurements;
+    if (!allocation.warehouseId) {
+      addBlocker(
+        blockers,
+        "WAREHOUSE_REQUIRED",
+        "Each sellable-unit allocation must resolve to a warehouse before packing."
+      );
+      unpacked.push({
+        allocationIndex,
+        quantity,
+        reason: "WAREHOUSE_REQUIRED",
+      });
+      return;
+    }
+    const measurementIsValid =
+      Number.isFinite(measurements.weightKg) &&
+      measurements.weightKg > 0 &&
+      isValidDimensions([
+        measurements.lengthCm,
+        measurements.widthCm,
+        measurements.heightCm,
+      ]);
+    if (!measurementIsValid) {
+      addBlocker(
+        blockers,
+        "MEASUREMENTS_INVALID",
+        "Every sellable unit requires positive weight and dimensions."
+      );
+      unpacked.push({
+        allocationIndex,
+        quantity,
+        reason: "MEASUREMENTS_INVALID",
+      });
+      return;
+    }
+    if (!resolved.measurementVerified) {
+      addBlocker(
+        blockers,
+        "MEASUREMENTS_UNVERIFIED",
+        "Unverified or stale sellable-unit measurements cannot be packed."
+      );
+      unpacked.push({
+        allocationIndex,
+        quantity,
+        reason: "MEASUREMENTS_UNVERIFIED",
+      });
+      return;
+    }
+    const policy = resolved.policy;
+    if (
+      !policy ||
+      !["separate", "compatible_class"].includes(
+        policy.consolidationMode
+      )
+    ) {
+      addBlocker(
+        blockers,
+        "PACKING_POLICY_INVALID",
+        "A valid packing policy is required."
+      );
+      unpacked.push({
+        allocationIndex,
+        quantity,
+        reason: "PACKING_POLICY_INVALID",
+      });
+      return;
+    }
+    if (policy.consolidationMode === "compatible_class") {
+      if (
+        !resolved.packingPolicyVerified ||
+        typeof policy.compatibilityClass !== "string" ||
+        !policy.compatibilityClass.trim()
+      ) {
+        addBlocker(
+          blockers,
+          "PACKING_POLICY_UNVERIFIED",
+          "Compatible-class rules and their measurement basis must be verified."
+        );
+        unpacked.push({
+          allocationIndex,
+          quantity,
+          reason: "PACKING_POLICY_UNVERIFIED",
+        });
+        return;
+      }
+    }
+    if (
+      policy.stackingAllowed === true &&
+      (!resolved.packingPolicyVerified ||
+        !Number.isFinite(Number(policy.maxStackLoadKg)) ||
+        Number(policy.maxStackLoadKg) <= 0)
+    ) {
+      addBlocker(
+        blockers,
+        "STACKING_POLICY_UNVERIFIED",
+        "Stacking requires verified rules and a positive maximum supported load."
+      );
+      unpacked.push({
+        allocationIndex,
+        quantity,
+        reason: "STACKING_POLICY_UNVERIFIED",
+      });
+      return;
+    }
+
+    for (let unitIndex = 0; unitIndex < quantity; unitIndex += 1) {
+      units.push({
+        unitKey: `${allocationIndex}:${unitIndex}`,
+        orderItemIndex: Number.isInteger(allocation.orderItemIndex)
+          ? allocation.orderItemIndex
+          : allocationIndex,
+        productId: String(allocation.productId || `synthetic-${allocationIndex}`),
+        variantId: allocation.variantId
+          ? String(allocation.variantId)
+          : null,
+        sku: String(allocation.sku || ""),
+        warehouseId: String(allocation.warehouseId || ""),
+        warehouseName: allocation.warehouseName || "",
+        warehouseCode: allocation.warehouseCode || "",
+        weightKg: measurements.weightKg,
+        lengthCm: measurements.lengthCm,
+        widthCm: measurements.widthCm,
+        heightCm: measurements.heightCm,
+        volumeCm3:
+          measurements.lengthCm *
+          measurements.widthCm *
+          measurements.heightCm,
+        policy: {
+          ...policy,
+          compatibilityClass: policy.compatibilityClass
+            ? String(policy.compatibilityClass).trim().toLowerCase()
+            : null,
+          maxStackLoadKg: Number(policy.maxStackLoadKg),
+        },
+        stackingAllowed: policy.stackingAllowed === true,
+        maxStackLoadKg: Number(policy.maxStackLoadKg),
+      });
+    }
+  });
+
+  const groups = buildUnitGroups(units, profiles);
+
+  const attempts = { count: 0, limit: maxPlacementAttempts };
+  const packages = [];
+  const packageLimit =
+    Number.isInteger(config?.maxPackagesPerShipment) &&
+    config.maxPackagesPerShipment > 0
+      ? Math.min(MAX_PACKAGES, config.maxPackagesPerShipment)
+      : MAX_PACKAGES;
+  const availableProfiles = profiles.filter(
+    (profile) => profile && profile.isActive === true && isProfileVerified(profile)
+  );
+  for (const group of groups) {
+    let remaining = [...group.units];
+    const profilesForGroup = availableProfiles
+      .filter((profile) => canUseProfile(profile, group))
+      .sort(
+        (left, right) =>
+          dimensionsOf(left.externalDimensionsCm).reduce((a, b) => a * b, 1) -
+            dimensionsOf(right.externalDimensionsCm).reduce(
+              (a, b) => a * b,
+              1
+            ) ||
+          String(left.code).localeCompare(String(right.code))
+      );
+    if (profilesForGroup.length === 0) {
+      const hasUnverifiedProfile = profiles.some(
+        (profile) =>
+          profileWarehouseIds(profile).includes(group.warehouseId) &&
+          profile.isActive === true &&
+          !isProfileVerified(profile)
+      );
+      const code = hasUnverifiedProfile
+        ? "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE"
+        : "NO_COMPATIBLE_PACKAGING_PROFILE";
+      addBlocker(
+        blockers,
+        code,
+        "No active, verified packaging profile is available for this warehouse and packing policy."
+      );
+      unpacked.push(
+        ...remaining.map((unit) => ({
+          orderItemIndex: unit.orderItemIndex,
+          productId: unit.productId,
+          variantId: unit.variantId,
+          quantity: 1,
+          reason: code,
+        }))
+      );
+      continue;
+    }
+    while (remaining.length > 0) {
+      if (packages.length >= packageLimit) {
+        addBlocker(
+          blockers,
+          "PACKAGE_LIMIT",
+          `The preview exceeded the ${packageLimit}-package shipment or computation limit.`
+        );
+        unpacked.push(
+          ...remaining.map((unit) => ({
+            orderItemIndex: unit.orderItemIndex,
+            productId: unit.productId,
+            variantId: unit.variantId,
+            quantity: 1,
+            reason: "PACKAGE_LIMIT",
+          }))
+        );
+        break;
+      }
+      const candidates = profilesForGroup.map((profile) => ({
+        profile,
+        ...packIntoProfile(remaining, profile, config, attempts),
+      }));
+      if (candidates.some((candidate) => candidate.reason === "COMPUTATION_LIMIT")) {
+        addBlocker(
+          blockers,
+          "COMPUTATION_LIMIT",
+          `The preview exceeded the ${maxPlacementAttempts}-placement computation limit.`
+        );
+        unpacked.push(
+          ...remaining.map((unit) => ({
+            orderItemIndex: unit.orderItemIndex,
+            productId: unit.productId,
+            variantId: unit.variantId,
+            quantity: 1,
+            reason: "COMPUTATION_LIMIT",
+          }))
+        );
+        break;
+      }
+      const best = candidates
+        .filter((candidate) => candidate.placements.length > 0)
+        .sort(
+          (left, right) =>
+            right.placements.length - left.placements.length ||
+            dimensionsOf(left.profile.externalDimensionsCm).reduce(
+              (a, b) => a * b,
+              1
+            ) -
+              dimensionsOf(right.profile.externalDimensionsCm).reduce(
+                (a, b) => a * b,
+                1
+              ) ||
+            String(left.profile.code).localeCompare(
+              String(right.profile.code)
+            )
+        )[0];
+      if (!best) {
+        const reason =
+          candidates.find((candidate) => candidate.reason)?.reason ||
+          "NO_GEOMETRIC_FIT";
+        addBlocker(
+          blockers,
+          reason,
+          reason === "CARRIER_DIMENSION_LIMIT"
+            ? "No verified profile satisfies the configured carrier dimension limits."
+            : reason === "CARRIER_WEIGHT_LIMIT"
+              ? "The package gross weight exceeds the configured carrier weight limit."
+                : reason === "SINGLE_ITEM_NOT_ALLOWED"
+                  ? "This verified profile is not permitted for a single sellable unit."
+              : reason === "PROFILE_PAYLOAD_LIMIT"
+                ? "The remaining sellable units exceed the profile payload limit."
+                : "A sellable unit cannot be placed without violating profile or stacking rules."
+        );
+        unpacked.push(
+          ...remaining.map((unit) => ({
+            orderItemIndex: unit.orderItemIndex,
+            productId: unit.productId,
+            variantId: unit.variantId,
+            quantity: 1,
+            reason,
+          }))
+        );
+        break;
+      }
+
+      const placedKeys = new Set(
+        best.placements.map((placement) => placement.unit.unitKey)
+      );
+      const payloadWeightKg = best.placements.reduce(
+        (total, placement) => total + placement.unit.weightKg,
+        0
+      );
+      const actualWeightKg =
+        payloadWeightKg + Number(best.profile.emptyPackagingWeightKg);
+      const external = dimensionsOf(best.profile.externalDimensionsCm);
+      const volumeCm3 = external.reduce((total, dimension) => total * dimension, 1);
+      const volumetricWeightKg =
+        Number.isFinite(config?.volumetricDivisorCm3PerKg) &&
+        config.volumetricDivisorCm3PerKg > 0
+          ? volumeCm3 / config.volumetricDivisorCm3PerKg
+          : null;
+      packages.push({
+        packageNumber: packages.length + 1,
+        warehouseId: group.warehouseId,
+        warehouseName: group.warehouseName,
+        warehouseCode: group.warehouseCode,
+        packagingProfileSnapshot: packageSnapshot(best.profile),
+        contents: contentsFromPlacements(best.placements),
+        placements: best.placements.map((placement) => ({
+          orderItemIndex: placement.unit.orderItemIndex,
+          productId: placement.unit.productId,
+          variantId: placement.unit.variantId,
+          xCm: placement.x,
+          yCm: placement.y,
+          zCm: placement.z,
+          lengthCm: placement.lengthCm,
+          widthCm: placement.widthCm,
+          heightCm: placement.heightCm,
+          rotation: placement.rotation,
+        })),
+        productPayloadWeightKg: payloadWeightKg,
+        packagingTareWeightKg: Number(best.profile.emptyPackagingWeightKg),
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg:
+          volumetricWeightKg === null
+            ? null
+            : Math.max(actualWeightKg, volumetricWeightKg),
+        lengthCm: external[0],
+        widthCm: external[1],
+        heightCm: external[2],
+        volumeCm3,
+      });
+      const nextRemaining = remaining.filter(
+        (unit) => !placedKeys.has(unit.unitKey)
+      );
+      if (nextRemaining.length > 0) {
+        splitReasons.push({
+          warehouseId: group.warehouseId,
+          packingClass: group.classNames.join(","),
+          reason: best.reason || "PACKAGE_CAPACITY_OR_GEOMETRY",
+          remainingUnits: nextRemaining.length,
+        });
+      }
+      remaining = nextRemaining;
+    }
+  }
+
+  if (
+    Number.isFinite(config?.maxPackagesPerShipment) &&
+    packages.length > config.maxPackagesPerShipment
+  ) {
+    addBlocker(
+      blockers,
+      "MAX_PACKAGES_PER_SHIPMENT",
+      "The consolidated plan exceeds the configured maximum packages per shipment."
+    );
+  }
+  if (
+    !Number.isFinite(config?.volumetricDivisorCm3PerKg) ||
+    config.volumetricDivisorCm3PerKg <= 0
+  ) {
+    addBlocker(
+      blockers,
+      "VOLUMETRIC_DIVISOR_MISSING",
+      "Volumetric and chargeable weights are unavailable until the volumetric divisor is configured."
+    );
+  }
+  const packagedQuantity = packages.reduce(
+    (total, packageItem) =>
+      total +
+      packageItem.contents.reduce(
+        (contentsTotal, content) => contentsTotal + content.quantity,
+        0
+      ),
+    0
+  );
+  const unpackedQuantity = unpacked.reduce(
+    (total, item) => total + item.quantity,
+    0
+  );
+  if (packagedQuantity + unpackedQuantity !== totalQuantity) {
+    addBlocker(
+      blockers,
+      "QUANTITY_RECONCILIATION_FAILED",
+      "Packed and unpacked quantities do not reconcile to the requested quantities."
+    );
+  }
+
+  return {
+    ready:
+      blockers.length === 0 &&
+      unpacked.length === 0 &&
+      packagedQuantity === totalQuantity,
+    packingMethod: "conservative_3d_first_fit_v1",
+    packingNote:
+      "Bounded deterministic placement heuristic; it is not globally optimal and does not apply compression.",
+    packages,
+    unpacked,
+    splitReasons,
+    blockers,
+    placementAttempts: attempts.count,
+    globallyOptimal: false,
+  };
+};
+
+module.exports = {
+  MAX_EXPANDED_UNITS,
+  MAX_PACKAGES,
+  MAX_PLACEMENT_ATTEMPTS,
+  buildConsolidatedPackagePlan,
+  getAllowedOrientations,
+};

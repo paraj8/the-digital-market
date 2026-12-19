@@ -1,9 +1,7 @@
 const { ShippingError } = require("./shipping_errors");
-
-const DELHIVERY_EXPRESS_STAGING_BASE_URL =
-  "https://staging-express.delhivery.com";
-const DELHIVERY_EXPRESS_PRODUCTION_BASE_URL =
-  "https://track.delhivery.com";
+const {
+  DELHIVERY_BASE_URLS,
+} = require("./providers/delhivery/delhivery_endpoint_registry");
 
 const isShippingCheckoutEnabled = (env = process.env) => {
   const value = env.SHIPPING_CHECKOUT_ENABLED;
@@ -26,7 +24,7 @@ const parseNumber = (
   { allowZero = false, integer = false } = {}
 ) => {
   const raw = env[name];
-  if (raw === undefined || raw.trim() === "") {
+  if (raw === undefined || String(raw).trim() === "") {
     throw new ShippingError(
       `Shipping configuration ${name} is required.`,
       503,
@@ -173,6 +171,194 @@ const getPackagePlanningConfig = (env = process.env) => {
   };
 };
 
+const inspectShippingConfiguration = (env = process.env) => {
+  const numericSettings = [
+    {
+      key: "maxPackageWeight",
+      envName: "SHIPPING_MAX_PACKAGE_WEIGHT_KG",
+      unit: "kg",
+      description: "Caps actual packed weight for each planned package.",
+      options: {},
+    },
+    {
+      key: "maxPackageLength",
+      envName: "SHIPPING_MAX_PACKAGE_LENGTH_CM",
+      unit: "cm",
+      description: "Enforces the carrier's maximum package length.",
+      options: {},
+    },
+    {
+      key: "maxPackageWidth",
+      envName: "SHIPPING_MAX_PACKAGE_WIDTH_CM",
+      unit: "cm",
+      description: "Enforces the carrier's maximum package width.",
+      options: {},
+    },
+    {
+      key: "maxPackageHeight",
+      envName: "SHIPPING_MAX_PACKAGE_HEIGHT_CM",
+      unit: "cm",
+      description: "Enforces the carrier's maximum package height.",
+      options: {},
+    },
+    {
+      key: "volumetricDivisor",
+      envName: "SHIPPING_VOLUMETRIC_DIVISOR_CM3_PER_KG",
+      unit: "cm^3/kg",
+      description: "Converts package volume into volumetric weight.",
+      options: {},
+    },
+    {
+      key: "packagingWeightOverhead",
+      envName: "SHIPPING_PACKAGING_WEIGHT_OVERHEAD_KG",
+      unit: "kg",
+      description: "Adds the configured packaging weight to each unit.",
+      options: { allowZero: true },
+    },
+    {
+      key: "dimensionOverhead",
+      envName: "SHIPPING_DIMENSION_OVERHEAD_CM",
+      unit: "cm per side",
+      description: "Adds twice this allowance to each package dimension.",
+      options: { allowZero: true },
+    },
+    {
+      key: "maxPackagesPerShipment",
+      envName: "SHIPPING_MAX_PACKAGES_PER_SHIPMENT",
+      unit: "packages",
+      description: "Bounds package expansion for a single shipment.",
+      options: { integer: true },
+    },
+  ];
+
+  const numericEntries = numericSettings.map((setting) => {
+    const raw = env[setting.envName];
+    if (raw === undefined || String(raw).trim() === "") {
+      return {
+        key: setting.key,
+        envName: setting.envName,
+        value: null,
+        unit: setting.unit,
+        status: "missing",
+        reason: `${setting.envName} is required. ${setting.description}`,
+      };
+    }
+
+    try {
+      return {
+        key: setting.key,
+        envName: setting.envName,
+        value: parseNumber(env, setting.envName, setting.options),
+        unit: setting.unit,
+        status: "configured",
+        reason: setting.description,
+      };
+    } catch {
+      return {
+        key: setting.key,
+        envName: setting.envName,
+        value: null,
+        unit: setting.unit,
+        status: "invalid",
+        reason: `${setting.envName} must be a ${setting.options.allowZero ? "non-negative" : "positive"} ${setting.unit} value${setting.options.integer ? " expressed as a whole number" : ""}.`,
+      };
+    }
+  });
+
+  const unitEntries = [
+    {
+      key: "weightUnit",
+      envName: "SHIPPING_WEIGHT_UNIT",
+      expectedValue: "kg",
+      unit: "kg",
+      description: "Internal and stored weights must use kilograms.",
+    },
+    {
+      key: "dimensionUnit",
+      envName: "SHIPPING_DIMENSION_UNIT",
+      expectedValue: "cm",
+      unit: "cm",
+      description: "Internal and stored dimensions must use centimetres.",
+    },
+  ].map((setting) => {
+    const raw = env[setting.envName];
+    const value = typeof raw === "string" ? raw : "";
+    if (!value.trim()) {
+      return {
+        key: setting.key,
+        envName: setting.envName,
+        value: null,
+        unit: setting.unit,
+        status: "missing",
+        reason: `${setting.envName}=${setting.expectedValue} is required. ${setting.description}`,
+      };
+    }
+    if (value !== setting.expectedValue) {
+      return {
+        key: setting.key,
+        envName: setting.envName,
+        value,
+        unit: setting.unit,
+        status: "invalid",
+        reason: `${setting.envName} must be ${setting.expectedValue}. ${setting.description}`,
+      };
+    }
+    return {
+      key: setting.key,
+      envName: setting.envName,
+      value,
+      unit: setting.unit,
+      status: "configured",
+      reason: setting.description,
+    };
+  });
+
+  const checkoutRaw = env.SHIPPING_CHECKOUT_ENABLED;
+  const checkoutActivation =
+    checkoutRaw === undefined || checkoutRaw === ""
+      ? {
+          envName: "SHIPPING_CHECKOUT_ENABLED",
+          value: false,
+          enabled: false,
+          status: "missing",
+          reason:
+            "Checkout remains disabled by the safe default. Set this to true only after carrier rate semantics and operational readiness are confirmed.",
+        }
+      : checkoutRaw === "true" || checkoutRaw === "false"
+        ? {
+            envName: "SHIPPING_CHECKOUT_ENABLED",
+            value: checkoutRaw === "true",
+            enabled: checkoutRaw === "true",
+            status: "configured",
+            reason:
+              checkoutRaw === "true"
+                ? "Shipping checkout is explicitly enabled."
+                : "Shipping checkout is explicitly disabled.",
+          }
+        : {
+            envName: "SHIPPING_CHECKOUT_ENABLED",
+            value: false,
+            enabled: false,
+            status: "invalid",
+            reason:
+              "SHIPPING_CHECKOUT_ENABLED accepts only the exact values true or false. Invalid values fail closed.",
+          };
+
+  const packageSettings = [...unitEntries, ...numericEntries];
+  const blockers = packageSettings.filter(
+    (setting) => setting.status !== "configured"
+  );
+  return {
+    packageSettings,
+    packagePlanning: {
+      status: blockers.length === 0 ? "ready" : "blocked",
+      ready: blockers.length === 0,
+      blockers,
+    },
+    checkoutActivation,
+  };
+};
+
 const getServiceabilityEvidenceTtlMinutes = (env = process.env) => {
   const ttlMinutes =
     env.SHIPPING_SERVICEABILITY_EVIDENCE_TTL_MINUTES === undefined
@@ -208,18 +394,18 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
     environment === "staging"
       ? "DELHIVERY_EXPRESS_STAGING_BASE_URL"
       : "DELHIVERY_EXPRESS_PRODUCTION_BASE_URL";
+  const environmentTokenName =
+    environment === "staging"
+      ? "DELHIVERY_EXPRESS_STAGING_TOKEN"
+      : "DELHIVERY_EXPRESS_PRODUCTION_TOKEN";
   const environmentUrl = String(env[environmentUrlName] || "").trim();
-  const legacyBaseUrl = String(
-    env.DELHIVERY_EXPRESS_API_BASE_URL || ""
-  ).trim();
   const baseUrl =
     environmentUrl ||
-    legacyBaseUrl ||
     (environment === "staging"
-      ? DELHIVERY_EXPRESS_STAGING_BASE_URL
+      ? DELHIVERY_BASE_URLS.staging
       : "");
 
-  let apiToken = String(env.DELHIVERY_EXPRESS_TOKEN || "").trim();
+  let apiToken = String(env[environmentTokenName] || "").trim();
   if (/[\r\n]/.test(apiToken)) {
     apiToken = "";
   }
@@ -228,7 +414,7 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
   }
   if (!apiToken || /^Token\b/i.test(apiToken) || /[\r\n]/.test(apiToken)) {
     throw new ShippingError(
-      "DELHIVERY_EXPRESS_TOKEN must contain a non-empty API token.",
+      `${environmentTokenName} must contain a non-empty API token for the selected environment.`,
       503,
       "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
     );
@@ -272,21 +458,11 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
   };
 
   const parsedBaseUrl = parseBaseUrl(baseUrl);
-  if (environmentUrl && legacyBaseUrl) {
-    const parsedLegacyBaseUrl = parseBaseUrl(legacyBaseUrl);
-    if (parsedLegacyBaseUrl.href !== parsedBaseUrl.href) {
-      throw new ShippingError(
-        "Delhivery Express base URL settings conflict.",
-        503,
-        "DELHIVERY_API_CONTRACT_NOT_CONFIGURED"
-      );
-    }
-  }
 
   const expectedOrigin =
     environment === "staging"
-      ? DELHIVERY_EXPRESS_STAGING_BASE_URL
-      : DELHIVERY_EXPRESS_PRODUCTION_BASE_URL;
+      ? DELHIVERY_BASE_URLS.staging
+      : DELHIVERY_BASE_URLS.production;
   if (parsedBaseUrl.origin !== expectedOrigin) {
     throw new ShippingError(
       "Delhivery Express base URL does not match the configured HTTPS environment.",
@@ -322,6 +498,7 @@ const getDelhiveryRuntimeConfig = (env = process.env) => {
 module.exports = {
   getShippingConfig,
   getPackagePlanningConfig,
+  inspectShippingConfiguration,
   getServiceabilityEvidenceTtlMinutes,
   getDelhiveryRuntimeConfig,
   isShippingCheckoutEnabled,

@@ -4,6 +4,9 @@ const authMiddleware = require("../../middleware/auth_middleware");
 const shippingController = require("./shipping_controller");
 const {
   shippingValidationMiddleware,
+  pinCodeServiceabilityValidationMiddleware,
+  productTransitEstimateValidationMiddleware,
+  cartTransitEstimateValidationMiddleware,
 } = require("./shipping_validation");
 
 const router = express.Router();
@@ -36,13 +39,45 @@ const trackingWebhookLimiter = rateLimit({
   },
 });
 
+const publicServiceabilityLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      code: "SHIPPING_RATE_LIMITED",
+      message: "Too many delivery checks. Try again later.",
+    });
+  },
+});
+
 router.post(
   "/webhooks/:providerId",
   trackingWebhookLimiter,
   shippingController.receiveTrackingWebhook
 );
+router.post(
+  "/pincode-serviceability",
+  publicServiceabilityLimiter,
+  pinCodeServiceabilityValidationMiddleware,
+  shippingController.checkPinCodeServiceability
+);
+router.post(
+  "/pincode-transit-estimate",
+  publicServiceabilityLimiter,
+  productTransitEstimateValidationMiddleware,
+  shippingController.checkPinCodeTransitEstimate
+);
+router.get("/checkout-status", shippingController.getCheckoutStatus);
 
 router.use(authMiddleware, shippingProviderLimiter);
+router.post(
+  "/pincode-transit-estimate/cart",
+  cartTransitEstimateValidationMiddleware,
+  shippingController.checkPinCodeTransitEstimate
+);
 router.post(
   "/serviceability",
   shippingValidationMiddleware,

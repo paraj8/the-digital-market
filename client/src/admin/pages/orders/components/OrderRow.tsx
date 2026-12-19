@@ -1,7 +1,6 @@
 
-import { FiEye } from "react-icons/fi";
-
 import OrderStatusBadge from "./OrderStatusBadge";
+import OrderActionsMenu from "./OrderActionsMenu";
 
 import type {
   AdminOrder,
@@ -11,21 +10,20 @@ import type {
 interface OrderRowProps {
   order: AdminOrder;
 
-  onView: (orderId: string) => void;
-
   onUpdateStatus: (
     orderId: string,
     orderStatus: AdminOrderStatus
-  ) => void;
+  ) => Promise<unknown>;
 
   updating: boolean;
+  onView: (orderId: string) => void;
 }
 
 function OrderRow({
   order,
-  onView,
   onUpdateStatus,
   updating,
+  onView,
 }: OrderRowProps) {
   const date = new Date(
     order.createdAt
@@ -40,12 +38,6 @@ function OrderRow({
       .charAt(0)
       .toUpperCase() +
     order.paymentStatus.slice(1);
-
-  const statusLabel =
-    order.orderStatus
-      .charAt(0)
-      .toUpperCase() +
-    order.orderStatus.slice(1);
 
   return (
     <tr
@@ -116,85 +108,30 @@ function OrderRow({
       {/* Status */}
 
       <td className="px-6 py-4">
-        <div className="flex items-center gap-3">
-
-          <OrderStatusBadge
-            status={statusLabel}
-          />
-
-          <select
-            value={order.orderStatus}
-            disabled={updating}
-            onChange={(e) =>
-              onUpdateStatus(
-                order._id,
-                e.target
-                  .value as AdminOrderStatus
-              )
-            }
-            className="
-              rounded-lg
-              border
-              border-white/10
-              bg-slate-800
-              px-2
-              py-1.5
-              text-xs
-              text-gray-300
-              outline-none
-              transition
-              focus:border-violet-500
-              disabled:cursor-not-allowed
-              disabled:opacity-50
-            "
-            title="Update order status"
-          >
-            <option value={order.orderStatus}>
-              {statusLabel}
-            </option>
-            {order.orderStatus === "pending" &&
-              order.paymentStatus === "paid" &&
-              (!order.reservationRequired ||
-                (order.inventoryStatus === "deducted" &&
-                  order.fulfilmentStatus === "ready")) && (
-                <option value="confirmed">Confirmed</option>
-              )}
-            {order.orderStatus !== "cancelled" && (
-              <option value="cancelled">
-                Cancelled
-              </option>
-            )}
-          </select>
-
-        </div>
+        <OrderStatusBadge status={order.orderStatus} />
       </td>
 
-      {/* Action */}
+      {/* Fulfilment */}
+
+      <td className="px-6 py-4 text-xs capitalize text-gray-400">
+        {(order.fulfilmentStatus ?? "not_started").replace(/_/g, " ")}
+      </td>
+
+      {/* Inventory */}
+
+      <td className="px-6 py-4 text-xs capitalize text-gray-400">
+        {(order.inventoryStatus ?? "not_deducted").replace(/_/g, " ")}
+      </td>
+
+      {/* Actions */}
 
       <td className="px-6 py-4 text-right">
-        <button
-          type="button"
-          onClick={() =>
-            onView(order._id)
-          }
-          className="
-            inline-flex
-            items-center
-            justify-center
-            rounded-lg
-            border
-            border-white/10
-            p-2
-            text-gray-400
-            transition
-            hover:border-violet-500/30
-            hover:bg-violet-500/10
-            hover:text-violet-400
-          "
-          title="View order"
-        >
-          <FiEye size={17} />
-        </button>
+        <OrderActionsMenu
+          order={order}
+          updating={updating}
+          onUpdateStatus={onUpdateStatus}
+          onView={onView}
+        />
       </td>
     </tr>
   );

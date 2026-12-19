@@ -15,6 +15,7 @@ import {
   FiMessageCircle,
   FiLogOut,
   FiX,
+  FiRotateCcw,
 } from "react-icons/fi";
 
 const menu = [
@@ -27,6 +28,11 @@ const menu = [
     title: "Orders",
     icon: FiShoppingBag,
     href: "/admin/orders",
+  },
+  {
+    title: "Returns and RTO",
+    icon: FiRotateCcw,
+    href: "/admin/returns",
   },
   {
     title: "Products",

@@ -10,6 +10,16 @@ const productArrangementController = require(
   "./product_arrangement_controller"
 );
 
+const shippingMeasurementAuditController = require(
+  "../../shipping/shipping_measurement_audit_controller"
+);
+const shippingReadinessController = require(
+  "../../shipping/shipping_readiness_controller"
+);
+const shippingPackagingProfileController = require(
+  "../../shipping/shipping_packaging_profile_controller"
+);
+
 const authMiddleware = require(
   "../../../middleware/auth_middleware"
 );
@@ -29,6 +39,23 @@ router.use(authMiddleware, productAdminMiddleware);
 // =========================================
 
 router.get(
+  "/shipping-packaging-profiles",
+  shippingPackagingProfileController.listProfiles
+);
+router.post(
+  "/shipping-packaging-profiles",
+  shippingPackagingProfileController.createProfile
+);
+router.put(
+  "/shipping-packaging-profiles/:id",
+  shippingPackagingProfileController.updateProfile
+);
+router.post(
+  "/shipping-packaging-profiles/:id/verify",
+  shippingPackagingProfileController.verifyProfile
+);
+
+router.get(
   "/arrangements",
   productArrangementController.getArrangement
 );
@@ -36,6 +63,35 @@ router.get(
 router.put(
   "/arrangements",
   productArrangementController.saveArrangement
+);
+
+router.get(
+  "/shipping-measurements",
+  shippingMeasurementAuditController.listMeasurements
+);
+router.get(
+  "/:id/shipping-measurements/:measurementKey/history",
+  shippingMeasurementAuditController.listHistory
+);
+router.put(
+  "/:id/shipping-measurements/product",
+  shippingMeasurementAuditController.saveProductReview
+);
+router.put(
+  "/:id/shipping-measurements/variant/:variantId",
+  shippingMeasurementAuditController.saveVariantReview
+);
+router.get(
+  "/shipping-readiness",
+  shippingReadinessController.getDiagnostics
+);
+router.post(
+  "/shipping-package-preview",
+  shippingReadinessController.previewPackage
+);
+router.post(
+  "/shipping-consolidation-preview",
+  shippingReadinessController.previewConsolidation
 );
 
 // Get all products

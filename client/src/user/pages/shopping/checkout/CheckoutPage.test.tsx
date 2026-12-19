@@ -29,6 +29,13 @@ const mocks = vi.hoisted(() => ({
     },
   ],
   requiredFlags: [] as boolean[],
+  shippingConfig: {
+    enabled: false,
+    available: true,
+    isError: false,
+    isPending: false,
+    refetch: vi.fn(),
+  },
 }));
 
 vi.mock("react-router-dom", () => ({
@@ -46,7 +53,29 @@ vi.mock("../../../components/checkout/CheckoutAddress", () => ({
   default: () => null,
 }));
 vi.mock("../../../components/checkout/CheckoutDelivery", () => ({
-  default: () => null,
+  default: ({
+    configurationUnavailable,
+    configurationLoading,
+    onRetryConfiguration,
+  }: {
+    configurationUnavailable?: boolean;
+    configurationLoading?: boolean;
+    onRetryConfiguration?: () => void;
+  }) => (
+    <>
+      {configurationLoading && (
+        <p role="status">Loading shipping checkout settings...</p>
+      )}
+      {configurationUnavailable && (
+        <div role="alert">
+          Checkout is paused
+          <button type="button" onClick={onRetryConfiguration}>
+            Retry shipping settings
+          </button>
+        </div>
+      )}
+    </>
+  ),
 }));
 vi.mock("../../../components/checkout/CheckoutPayment", () => ({
   default: () => null,
@@ -57,20 +86,25 @@ vi.mock("../../../components/checkout/CheckoutSummary", () => ({
     loading,
     onPlaceOrder,
     showShipping,
+    shippingLabel,
   }: {
     disabled?: boolean;
     loading?: boolean;
     onPlaceOrder?: () => void;
     showShipping?: boolean;
+    shippingLabel?: string;
   }) => (
-    <button
-      type="button"
-      disabled={disabled || loading}
-      data-show-shipping={String(showShipping)}
-      onClick={onPlaceOrder}
-    >
-      Continue
-    </button>
+    <>
+      <span data-testid="shipping-label">{shippingLabel}</span>
+      <button
+        type="button"
+        disabled={disabled || loading}
+        data-show-shipping={String(showShipping)}
+        onClick={onPlaceOrder}
+      >
+        Continue
+      </button>
+    </>
   ),
 }));
 
@@ -119,6 +153,13 @@ vi.mock("../../../features/checkout/hooks/useShippingQuote", () => ({
     isPending: false,
   }),
 }));
+
+vi.mock(
+  "../../../features/checkout/hooks/useShippingCheckoutStatus",
+  () => ({
+    useShippingCheckoutStatus: () => mocks.shippingConfig,
+  })
+);
 
 vi.mock("../../../features/checkout/hooks/useShippingQuoteExpiry", () => ({
   useShippingQuoteExpiry: () => false,
@@ -173,7 +214,6 @@ let CheckoutPage: ComponentType;
 describe("CheckoutPage serviceability gates", () => {
   beforeEach(async () => {
     vi.resetModules();
-    vi.stubEnv("VITE_SHIPPING_CHECKOUT_ENABLED", "false");
     mocks.navigate.mockReset();
     mocks.requestQuote.mockReset();
     mocks.verifyServiceability.mockReset();
@@ -192,12 +232,18 @@ describe("CheckoutPage serviceability gates", () => {
       },
     ];
     mocks.requiredFlags = [];
+    mocks.shippingConfig = {
+      enabled: false,
+      available: true,
+      isError: false,
+      isPending: false,
+      refetch: vi.fn(),
+    };
     CheckoutPage = (await import("./CheckoutPage")).default;
   });
 
   afterEach(() => {
     cleanup();
-    vi.unstubAllEnvs();
   });
 
   it("allows valid physical verification without creating or requiring a quote", async () => {
@@ -208,6 +254,9 @@ describe("CheckoutPage serviceability gates", () => {
     });
     expect(continueButton.disabled).toBe(false);
     expect(mocks.requestQuote).not.toHaveBeenCalled();
+    expect(screen.getByTestId("shipping-label").textContent).toBe(
+      "No separate shipping charge"
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() => {
@@ -219,6 +268,29 @@ describe("CheckoutPage serviceability gates", () => {
     expect(mocks.requestQuote).not.toHaveBeenCalled();
   });
 
+  it("requests and requires a quote when the backend enables shipping checkout", async () => {
+    mocks.shippingConfig = {
+      enabled: true,
+      available: true,
+      isError: false,
+      isPending: false,
+      refetch: vi.fn(),
+    };
+    mocks.requestQuote.mockReturnValue(new Promise(() => {}));
+    render(<CheckoutPage />);
+
+    await waitFor(() => {
+      expect(mocks.requestQuote).toHaveBeenCalledWith({
+        addressId: "address-1",
+        mode: "cart",
+      });
+    });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Continue" })
+        .disabled
+    ).toBe(true);
+  });
+
   it("blocks physical checkout progression without valid verification", async () => {
     mocks.serviceabilityStatus = "error";
     render(<CheckoutPage />);
@@ -227,6 +299,32 @@ describe("CheckoutPage serviceability gates", () => {
       (await screen.findByRole<HTMLButtonElement>("button", { name: "Continue" })).disabled
     ).toBe(true);
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("fails closed and offers a retry when backend shipping settings are unavailable", async () => {
+    const refetch = vi.fn();
+    mocks.shippingConfig = {
+      enabled: false,
+      available: false,
+      isError: true,
+      isPending: false,
+      refetch,
+    };
+    render(<CheckoutPage />);
+
+    expect(
+      (await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Continue",
+      })).disabled
+    ).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Checkout is paused"
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry shipping settings" })
+    );
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(mocks.requestQuote).not.toHaveBeenCalled();
   });
 
   it("skips courier UI and verification for digital-only carts", async () => {

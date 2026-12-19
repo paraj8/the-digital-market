@@ -1,13 +1,166 @@
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import CheckoutDelivery from "./CheckoutDelivery";
+import type { ShippingQuoteResponse } from "../../features/checkout/types/shipping";
+
+const makeQuote = (
+  overrides: Partial<ShippingQuoteResponse> = {}
+): ShippingQuoteResponse => ({
+  _id: "quote-1",
+  destination: {
+    fullName: "Customer",
+    phone: "9000000000",
+    addressLine1: "1 Market Road",
+    addressLine2: "",
+    landmark: "",
+    city: "Kolkata",
+    state: "West Bengal",
+    country: "India",
+    postalCode: "700012",
+    addressType: "home",
+  },
+  allocationPreview: [],
+  packagePlan: {
+    packingMethod: "test",
+    packingNote: "",
+    packages: [],
+  },
+  providerOptions: [
+    {
+      providerId: "mock-provider",
+      serviceable: true,
+      estimatedCost: 125.25,
+      currency: "INR",
+      estimatedDeliveryDays: 2,
+      historicalPerformance: null,
+      selected: true,
+      score: 1,
+      reason: null,
+    },
+  ],
+  selectedCourier: "mock-provider",
+  selectionReason: "Selected for test.",
+  shippingMethod: "charge",
+  customerShippingCharge: 125.25,
+  pricingPolicy: {
+    policy: "courier_estimate_pass_through",
+    version: 1,
+    markupPaise: 0,
+    carrierTaxTreatment: "unknown",
+  },
+  quotedCourierCost: {
+    amount: 125.25,
+    currency: "INR",
+  },
+  expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  inputFingerprint: "a".repeat(64),
+  quoteOnly: true,
+  reservationCreated: false,
+  ...overrides,
+});
+
+afterEach(cleanup);
 
 describe("CheckoutDelivery", () => {
+  it("shows courier estimate, customer charge, method, and transit time", () => {
+    render(
+      <CheckoutDelivery
+        enabled
+        showServiceability={false}
+        quote={makeQuote()}
+      />
+    );
+
+    expect(screen.getByText("Courier estimate")).toBeTruthy();
+    expect(screen.getByText("Shipping method")).toBeTruthy();
+    expect(screen.getByText("Courier estimate pass-through")).toBeTruthy();
+    expect(screen.getByText("Estimated delivery")).toBeTruthy();
+    expect(screen.getByText("2 business days")).toBeTruthy();
+    expect(screen.getAllByText("₹125.25")).toHaveLength(2);
+  });
+
+  it("distinguishes configured free shipping from an unavailable courier estimate", () => {
+    render(
+      <CheckoutDelivery
+        enabled
+        showServiceability={false}
+        quote={makeQuote({
+          providerOptions: [],
+          selectedCourier: null,
+          shippingMethod: "free",
+          customerShippingCharge: 0,
+          pricingPolicy: {
+            policy: "configured_free",
+            version: 1,
+            markupPaise: 0,
+            carrierTaxTreatment: "unknown",
+          },
+          quotedCourierCost: {
+            amount: null,
+            currency: null,
+          },
+        })}
+      />
+    );
+
+    expect(
+      screen.getByText("Not rated for configured free shipping")
+    ).toBeTruthy();
+    expect(screen.getByText("Not available")).toBeTruthy();
+    expect(
+      screen.getByText("Free (configured for this product)")
+    ).toBeTruthy();
+  });
+
+  it("communicates quote loading and provider errors without showing a free price", () => {
+    render(
+      <CheckoutDelivery
+        enabled
+        showServiceability={false}
+        loading
+        error="Shipping rate is currently unavailable."
+      />
+    );
+
+    expect(
+      screen.getByText("Preparing delivery options...")
+    ).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Shipping rate is currently unavailable."
+    );
+    expect(screen.queryByText("Free")).toBeNull();
+  });
+
+  it("explains legacy checkout shipping without calling it free", () => {
+    render(
+      <CheckoutDelivery
+        enabled={false}
+        showServiceability
+        serviceabilityStatus="verified"
+        serviceabilityMessage="Delivery is available to this address."
+      />
+    );
+
+    expect(
+      screen.getByText(
+        "No separate shipping charge under current checkout pricing."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText("Free")).toBeNull();
+  });
+
   it("communicates not-checked, checking, verified, unavailable, failed, and expired states", () => {
     const { rerender } = render(
       <CheckoutDelivery

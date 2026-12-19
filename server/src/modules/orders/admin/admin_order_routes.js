@@ -14,6 +14,7 @@ const authMiddleware = require(
 const adminMiddleware = require(
   "../../../middleware/admin_middleware"
 );
+const refundController = require("../../razorpay/refund_controller");
 
 const courierOperationLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
@@ -27,6 +28,56 @@ const courierOperationLimiter = rateLimit({
       message: "Too many courier operations. Try again later.",
     }),
 });
+
+const refundOperationLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 6,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) =>
+    res.status(429).json({
+      success: false,
+      code: "REFUND_RATE_LIMITED",
+      message: "Too many refund operations. Try again later.",
+    }),
+});
+
+router.get(
+  "/:id/refunds",
+  authMiddleware,
+  adminMiddleware,
+  refundController.getRefundSummary
+);
+
+router.post(
+  "/:id/refunds",
+  authMiddleware,
+  adminMiddleware,
+  refundOperationLimiter,
+  refundController.submitRefund
+);
+
+router.post(
+  "/:id/refunds/:refundId/reconcile",
+  authMiddleware,
+  adminMiddleware,
+  refundOperationLimiter,
+  refundController.reconcileRefund
+);
+
+router.get(
+  "/courier-capabilities",
+  authMiddleware,
+  adminMiddleware,
+  adminOrderController.getCourierCapabilities
+);
+
+router.get(
+  "/:id/shipment-readiness",
+  authMiddleware,
+  adminMiddleware,
+  adminOrderController.getShipmentReadinessPreview
+);
 
 router.get(
   "/:id/shipments",
@@ -88,6 +139,14 @@ router.post(
   adminMiddleware,
   courierOperationLimiter,
   adminOrderController.retrieveShipmentLabel
+);
+
+router.get(
+  "/:id/shipments/:shipmentId/label/document",
+  authMiddleware,
+  adminMiddleware,
+  courierOperationLimiter,
+  adminOrderController.downloadShipmentLabel
 );
 
 router.post(

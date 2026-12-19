@@ -1,6 +1,8 @@
 import type { ChangeEvent } from "react";
 import type { AdminProduct } from "./types";
+import type { AdminPackingPolicy } from "./types";
 
+import PackingRulesFields from "./PackingRulesFields";
 import BasicInfoFields from "./fields/BasicInfoFields";
 import PricingFields from "./fields/PricingFields";
 import InventoryFields from "./fields/InventoryFields";
@@ -19,6 +21,7 @@ interface ProductFormFieldsProps {
         HTMLSelectElement
     >
   ) => void;
+  onPackingPolicyChange: (policy: AdminPackingPolicy) => void;
 
   categories?: {
     _id: string;
@@ -30,6 +33,7 @@ function ProductFormFields({
   form,
   warehouseModeLocked,
   onChange,
+  onPackingPolicyChange,
   categories = [],
 }: ProductFormFieldsProps) {
   return (
@@ -54,6 +58,10 @@ function ProductFormFields({
       <ShippingFields
         form={form}
         onChange={onChange}
+      />
+      <PackingRulesFields
+        policy={form.packingPolicy}
+        onChange={onPackingPolicyChange}
       />
 
       <ProductSettingsFields

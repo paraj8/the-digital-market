@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 
 import type { Product } from "../../../../../shared/types/product";
-import type { AdminProduct } from "./types";
+import type {
+  AdminPackingPolicy,
+  AdminProduct,
+} from "./types";
 import type { AdminWarehouse } from "../../../../api/adminWarehouseApi";
 
 import ProductImageUpload from "./ProductImageUpload";
@@ -13,6 +16,8 @@ import BasicInfoFields from "./fields/BasicInfoFields";
 import PricingFields from "./fields/PricingFields";
 import InventoryFields from "./fields/InventoryFields";
 import ShippingFields from "./fields/ShippingFields";
+import PackingRulesFields from "./PackingRulesFields";
+import defaultPackingPolicy from "./packingPolicyDefaults";
 import ProductSettingsFields from "./fields/ProductSettingsFields";
 import ComplianceFields from "./fields/ComplianceFields";
 import ProductTagInput, {
@@ -86,7 +91,22 @@ const defaultForm: Partial<AdminProduct> = {
   hasVariants: false,
   variantAttributes: [],
   variants: [],
+  packingPolicy: { ...defaultPackingPolicy },
 };
+
+const toEditorPackingPolicy = (
+  policy?: Product["packingPolicy"] | null
+): AdminPackingPolicy => ({
+  ...defaultPackingPolicy,
+  ...(policy ?? {}),
+  maxStackLoadGrams: Math.round(
+    Number(policy?.maxStackLoadKg || 0) * 1000
+  ),
+  measurementBasisConfirmed:
+    policy?.measurementBasis ===
+    "sellable_unit_excluding_outer_packaging",
+  verifyPackingRules: false,
+});
 
 const getInitialForm = (
   product?: Product | null
@@ -98,6 +118,7 @@ const getInitialForm = (
   return {
     ...defaultForm,
     ...product,
+    packingPolicy: toEditorPackingPolicy(product.packingPolicy),
     weightInGrams:
       product.isDigital
         ? 0
@@ -111,6 +132,9 @@ const getInitialForm = (
       product.variantAttributes ?? [],
     variants: (product.variants ?? []).map((variant) => ({
       ...variant,
+      packingPolicy: variant.packingPolicy
+        ? toEditorPackingPolicy(variant.packingPolicy)
+        : undefined,
       weightInGrams:
         variant.weightUnit === "kg" || variant.weight !== undefined
           ? Math.round((variant.weight || 0) * 1000)
@@ -579,6 +603,7 @@ function ProductForm({
                 hasWarehouseAssignments={(form.warehouseInventory ?? []).length > 0}
                 attributes={form.variantAttributes ?? []}
                 variants={form.variants ?? []}
+                productPackingPolicy={form.packingPolicy}
                 basePrice={form.price ?? 0}
                 baseSalePrice={form.salePrice ?? 0}
                 baseCostPrice={form.costPrice ?? 0}
@@ -622,8 +647,17 @@ function ProductForm({
             <summary className="cursor-pointer text-sm font-semibold text-white">
               Shipping and dimensions
             </summary>
-            <div className="mt-5">
+            <div className="mt-5 space-y-5">
               <ShippingFields form={form} onChange={handleChange} />
+              <PackingRulesFields
+                policy={form.packingPolicy}
+                onChange={(packingPolicy) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    packingPolicy,
+                  }))
+                }
+              />
             </div>
           </details>
 

@@ -100,7 +100,7 @@ export interface CheckoutOrder {
 
   shippingCharge: number;
   customerShippingCharge?: number;
-  shippingMethod?: "none" | "free" | "charge";
+  shippingMethod?: "none" | "free" | "charge" | "included";
   shippingQuote?: string | null;
   paymentAmountPaise?: number | null;
   paymentCurrency?: string | null;

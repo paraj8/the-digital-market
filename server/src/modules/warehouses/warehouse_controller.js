@@ -30,7 +30,10 @@ const getWarehouse = async (req, res) => {
 
 const createWarehouse = async (req, res) => {
   try {
-    const warehouse = await warehouseService.createWarehouse(req.body ?? {});
+    const warehouse = await warehouseService.createWarehouse(
+      req.body ?? {},
+      req.user?._id
+    );
     return res.status(201).json({
       success: true,
       message: "Warehouse created successfully.",
@@ -45,7 +48,8 @@ const updateWarehouse = async (req, res) => {
   try {
     const warehouse = await warehouseService.updateWarehouse(
       req.params.id,
-      req.body ?? {}
+      req.body ?? {},
+      req.user?._id
     );
     return res.status(200).json({
       success: true,

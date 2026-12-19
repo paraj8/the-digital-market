@@ -14,6 +14,9 @@ import ProductStats from "./components/ProductStats";
 import ProductFilters from "./components/ProductFilters";
 import ProductsTable from "./components/ProductsTable";
 import ProductArrangementPanel from "./components/ProductArrangementPanel";
+import ShippingMeasurementsPanel from "./components/ShippingMeasurementsPanel";
+import ShippingReadinessPanel from "./components/ShippingReadinessPanel";
+import ShippingPackagingProfilesPanel from "./components/ShippingPackagingProfilesPanel";
 
 import { useProducts } from "../../../user/features/products/hooks/useProducts";
 import { useCategories } from "../../../user/features/categories/hooks/useCategories";
@@ -35,6 +38,13 @@ function AdminProductsPage() {
   const createRequested = searchParams.get("create") === "true";
   const [isArrangementMode, setIsArrangementMode] =
     useState(false);
+  const [activeSection, setActiveSection] =
+    useState<
+      | "products"
+      | "shipping-readiness"
+      | "shipping-measurements"
+      | "shipping-packaging"
+    >("products");
 
   /* ===================================== */
   /* MODAL STATE */
@@ -409,6 +419,73 @@ const [viewProductId, setViewProductId] =
 
   <div className="space-y-6">
 
+    <div
+      role="tablist"
+      aria-label="Product management sections"
+      className="flex flex-wrap gap-2"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSection === "shipping-readiness"}
+        onClick={() => setActiveSection("shipping-readiness")}
+        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+          activeSection === "shipping-readiness"
+            ? "bg-violet-600 text-white"
+            : "border border-white/10 text-gray-300 hover:bg-white/5"
+        }`}
+      >
+        Shipping Readiness
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSection === "shipping-packaging"}
+        onClick={() => setActiveSection("shipping-packaging")}
+        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+          activeSection === "shipping-packaging"
+            ? "bg-violet-600 text-white"
+            : "border border-white/10 text-gray-300 hover:bg-white/5"
+        }`}
+      >
+        Packaging Profiles
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSection === "products"}
+        onClick={() => setActiveSection("products")}
+        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+          activeSection === "products"
+            ? "bg-violet-600 text-white"
+            : "border border-white/10 text-gray-300 hover:bg-white/5"
+        }`}
+      >
+        Products
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeSection === "shipping-measurements"}
+        onClick={() => setActiveSection("shipping-measurements")}
+        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+          activeSection === "shipping-measurements"
+            ? "bg-violet-600 text-white"
+            : "border border-white/10 text-gray-300 hover:bg-white/5"
+        }`}
+      >
+        Shipping Measurements
+      </button>
+    </div>
+
+    {activeSection === "shipping-readiness" ? (
+      <ShippingReadinessPanel />
+    ) : activeSection === "shipping-measurements" ? (
+      <ShippingMeasurementsPanel />
+    ) : activeSection === "shipping-packaging" ? (
+      <ShippingPackagingProfilesPanel />
+    ) : (
+      <>
     {/* =====================================
         DESKTOP
     ===================================== */}
@@ -589,6 +666,9 @@ const [viewProductId, setViewProductId] =
       )}
 
     </div>
+
+      </>
+    )}
 
     {/* =====================================
         MODALS

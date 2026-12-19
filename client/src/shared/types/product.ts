@@ -9,6 +9,23 @@ export interface ProductVariantAttribute {
   values: string[];
 }
 
+export interface ProductPackingPolicy {
+  consolidationMode: "separate" | "compatible_class";
+  compatibilityClass: string | null;
+  rotationPolicy: "fixed" | "base" | "any_orthogonal";
+  stackingAllowed: boolean;
+  maxStackLoadKg: number | null;
+  measurementBasis?:
+    | "sellable_unit_excluding_outer_packaging"
+    | null;
+  verification?: {
+    status: "verified";
+    fingerprint: string;
+    verifiedAt: string;
+    verifiedBy: string;
+  };
+}
+
 export interface ProductVariant {
   _id?: string;
   attributes: Record<string, string>;
@@ -25,6 +42,8 @@ export interface ProductVariant {
   length?: number | null;
   width?: number | null;
   height?: number | null;
+  packingPolicyOverride?: boolean;
+  packingPolicy?: ProductPackingPolicy;
 }
 
 export interface ProductWarehouseAssignment {
@@ -97,6 +116,7 @@ export interface Product {
   shippingRequired: boolean;
   shippingChargeType?: "free" | "charge";
   shippingClass: "light" | "medium" | "heavy";
+  packingPolicy?: ProductPackingPolicy;
 
   // Product Type
   isDigital: boolean;

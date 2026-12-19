@@ -4,11 +4,38 @@ import type {
 } from "./types/checkout";
 import type {
   ShippingCheckoutRequest,
+  ShippingQuoteResponse,
   ShippingServiceabilityResponse,
 } from "./types/shipping";
 
-export const isShippingCheckoutEnabled =
-  import.meta.env.VITE_SHIPPING_CHECKOUT_ENABLED === "true";
+export const formatShippingAmount = (amount: number) =>
+  `₹${amount.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+export const getShippingChargeLabel = (
+  quote: Pick<
+    ShippingQuoteResponse,
+    "shippingMethod" | "customerShippingCharge"
+  > | null,
+  quoteIsCurrent: boolean,
+  loading = false
+) => {
+  if (loading) {
+    return "Calculating...";
+  }
+  if (!quoteIsCurrent || !quote) {
+    return "Quote required";
+  }
+  if (quote.shippingMethod === "none") {
+    return "Not required";
+  }
+  if (quote.shippingMethod === "free") {
+    return "Free (configured for this product)";
+  }
+  return formatShippingAmount(quote.customerShippingCharge);
+};
 
 export const hasPhysicalItems = (
   items: Pick<CheckoutItem, "shippingRequired">[]

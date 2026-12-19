@@ -197,6 +197,125 @@ const shippingServiceabilityEvidenceSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    productId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+    },
+    quantity: { type: Number, default: 1, min: 1 },
+    actualWeightKg: { type: Number, required: true, min: 0 },
+    volumetricWeightKg: { type: Number, required: true, min: 0 },
+    chargeableWeightKg: { type: Number, required: true, min: 0 },
+    lengthCm: { type: Number, required: true, min: 0 },
+    widthCm: { type: Number, required: true, min: 0 },
+    heightCm: { type: Number, required: true, min: 0 },
+    volumeCm3: { type: Number, required: true, min: 0 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotAllocationSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    quantity: { type: Number, required: true, min: 1 },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+    },
+    warehouse: {
+      warehouseId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Warehouse",
+        required: true,
+      },
+      warehouseName: { type: String, required: true },
+      warehouseCode: { type: String, required: true },
+      city: { type: String, required: true },
+      state: { type: String, required: true },
+      postalCode: { type: String, required: true },
+      country: { type: String, required: true },
+      quantity: { type: Number, required: true, min: 1 },
+    },
+  },
+  { _id: false }
+);
+
+const shippingQuotePricingPolicySnapshotSchema = new mongoose.Schema(
+  {
+    policy: {
+      type: String,
+      enum: [
+        "configured_free",
+        "courier_estimate_pass_through",
+        "not_required",
+      ],
+      required: true,
+    },
+    version: { type: Number, required: true, min: 1 },
+    markupPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    carrierTaxTreatment: {
+      type: String,
+      enum: ["unknown"],
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotSchema = new mongoose.Schema(
+  {
+    quoteId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ShippingQuote",
+      required: true,
+    },
+    inputFingerprint: { type: String, required: true },
+    packagePlanFingerprint: { type: String, default: null },
+    providerId: { type: String, default: null },
+    shippingMethod: {
+      type: String,
+      enum: ["none", "free", "charge"],
+      required: true,
+    },
+    quotedCourierCost: {
+      amount: { type: Number, default: null, min: 0 },
+      currency: { type: String, default: null },
+    },
+    customerShippingCharge: { type: Number, required: true, min: 0 },
+    pricingPolicy: {
+      type: shippingQuotePricingPolicySnapshotSchema,
+      required: true,
+    },
+    packages: {
+      type: [shippingQuoteSnapshotPackageSchema],
+      default: [],
+    },
+    allocations: {
+      type: [shippingQuoteSnapshotAllocationSchema],
+      default: [],
+    },
+  },
+  { _id: false }
+);
+
 const orderSchema =
   new mongoose.Schema(
     {
@@ -242,7 +361,7 @@ const orderSchema =
 
       shippingMethod: {
         type: String,
-        enum: ["none", "free", "charge"],
+        enum: ["none", "free", "charge", "included"],
         default: "none",
         immutable: true,
       },
@@ -250,6 +369,12 @@ const orderSchema =
       shippingQuote: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "ShippingQuote",
+        default: null,
+        immutable: true,
+      },
+
+      shippingQuoteSnapshot: {
+        type: shippingQuoteSnapshotSchema,
         default: null,
         immutable: true,
       },
@@ -263,6 +388,7 @@ const orderSchema =
         type: Number,
         default: 0,
         min: 0,
+        immutable: true,
       },
 
       inventoryReservation: {
@@ -339,6 +465,7 @@ const orderSchema =
       shippingCharge: {
         type: Number,
         default: 0,
+        immutable: true,
       },
 
       tax: {

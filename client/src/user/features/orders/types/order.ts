@@ -108,7 +108,7 @@ export interface Order {
   additionalDiscount?: number;
 
   shippingCharge: number;
-  shippingMethod?: "none" | "free" | "charge";
+  shippingMethod?: "none" | "free" | "charge" | "included";
 
   tax: number;
 

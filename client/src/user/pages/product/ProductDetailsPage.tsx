@@ -26,6 +26,7 @@ import MobileProductInfo from "./components/mobile/MobileProductInfo";
 import MobileProductOffers from "./components/mobile/MobileProductOffers";
 import RelatedProducts from "./components/RelatedProducts";
 import ReviewList from "../../features/reviews/components/ReviewList";
+import DeliveryPinCheck from "../../components/common/DeliveryPinCheck";
 
 function ProductDetailsPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -290,6 +291,24 @@ function ProductDetailsContent({ slug }: { slug: string }) {
     }
   };
 
+  const deliveryPinContext = {
+    mode: "product" as const,
+    productId: data._id,
+    variantId: selectedVariant?._id ?? null,
+    quantity,
+  };
+  const deliveryPinContextKey = JSON.stringify([
+    deliveryPinContext.productId,
+    deliveryPinContext.variantId,
+    deliveryPinContext.quantity,
+    data.warehouseInventory?.map((assignment) => [
+      assignment.warehouseId,
+      assignment.variantId ?? null,
+      assignment.quantity,
+      assignment.reservedQuantity ?? 0,
+    ]),
+  ]);
+
   return (
     <section className="mx-auto max-w-7xl px-4 py-8">
       {isMobile ? (
@@ -315,6 +334,12 @@ function ProductDetailsContent({ slug }: { slug: string }) {
             }
             canPurchase={canPurchase}
           />
+          <div className="mt-6">
+            <DeliveryPinCheck
+              context={deliveryPinContext}
+              contextKey={deliveryPinContextKey}
+            />
+          </div>
           <MobileProductOffers productId={data._id} />
           <MobileProductDetailsCard
             product={data}
@@ -349,6 +374,12 @@ function ProductDetailsContent({ slug }: { slug: string }) {
                 onAttributeChange={handleAttributeChange}
                 canPurchase={canPurchase}
               />
+              <div className="mt-6">
+                <DeliveryPinCheck
+                  context={deliveryPinContext}
+                  contextKey={deliveryPinContextKey}
+                />
+              </div>
               <ProductOffers productId={data._id} />
               <ProductDetailsCard
                 product={data}

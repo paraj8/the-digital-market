@@ -15,6 +15,21 @@ export type AdminPaymentStatus =
   | "failed"
   | "refunded";
 
+export interface AdminActionEligibility {
+  confirmOrder: {
+    available: boolean;
+    reason: string | null;
+  };
+  cancelOrder: {
+    available: boolean;
+    reason: string | null;
+  };
+  refundReview: {
+    eligible: boolean;
+    reason: string;
+  };
+}
+
 export interface AdminOrder {
   _id: string;
 
@@ -81,6 +96,7 @@ export interface AdminOrder {
   discount: number;
   additionalDiscount?: number;
   shippingCharge: number;
+  customerShippingCharge?: number;
   tax: number;
   totalAmount: number;
 
@@ -109,6 +125,7 @@ export interface AdminOrder {
     | "tracking_exception";
   paymentCaptureStatus?: "unknown" | "captured";
   paymentCapturedAt?: string | null;
+  actionEligibility: AdminActionEligibility;
 
   notes: string;
 
@@ -133,6 +150,103 @@ export interface AdminOrderResponse {
   success: boolean;
   message: string;
   data: AdminOrder;
+}
+
+export interface AdminRefundRecord {
+  id: string;
+  amountPaise: number;
+  status: "requested" | "submitting" | "pending" | "processed" | "failed" | "unknown";
+  reason: string;
+  createdAt: string;
+  providerRefundId: string | null;
+  reconciliationHistory: {
+    outcome: string;
+    providerStatus: string | null;
+    recordedAt: string;
+  }[];
+}
+
+export interface AdminRefundSummary {
+  eligible: boolean;
+  blockers: string[];
+  refundExecutionEnabled: boolean;
+  refundExecutionDisabledReason: string | null;
+  paymentStatus: AdminPaymentStatus;
+  orderStatus: AdminOrderStatus;
+  status:
+    | "not_refunded"
+    | "refund_pending"
+    | "partially_refunded"
+    | "fully_refunded"
+    | "refund_failed"
+    | "reconciliation_required";
+  capturedAmountPaise: number | null;
+  processedRefundsPaise: number | null;
+  reservedRefundsPaise: number | null;
+  remainingRefundableBalancePaise: number | null;
+  providerPaymentStatus?: string;
+  providerAmountRefundedPaise?: number;
+  canSubmitRefund?: boolean;
+  refunds: AdminRefundRecord[];
+  originalCustomerShippingCharge: number | null;
+  shipmentExpenses: {
+    verifiedForwardCourierCostPaise: number | null;
+    verifiedForwardCourierCostPackageCount: number;
+    incompleteForwardCostCount: number;
+    rtoCourierCostPaise: number | null;
+    rtoReceiptRecorded: boolean;
+    returnInspectionRecorded: boolean;
+    shipmentCount: number;
+  };
+  returnCases?: {
+    id: string;
+    sourceAwb: string | null;
+    status: string;
+    receiptRecorded: boolean;
+    receiptClosed: boolean;
+    inspectionRecorded: boolean;
+    quantities: {
+      authorized: number;
+      received: number;
+      sellable: number;
+      damaged: number;
+      missing: number;
+      mismatched: number;
+    };
+    rtoExpenses: {
+      amountMinor: number;
+      currency: string;
+      description: string;
+      evidenceReferences: { reference: string; description: string }[];
+      verifiedAt: string;
+    }[];
+  }[];
+}
+
+export interface AdminRefundSummaryResponse {
+  success: boolean;
+  data: AdminRefundSummary;
+}
+
+export interface AdminRefundRequest {
+  forwardDeliveryDeductionPaise: number;
+  rtoDeductionPaise: number;
+  otherDeductionPaise: number;
+  deductionExplanation: string;
+  finalAmountPaise: number;
+  overrideExplanation: string;
+  reason: string;
+  adminNotes: string;
+}
+
+export interface AdminRefundOperationResponse {
+  success: boolean;
+  data: {
+    refund: AdminRefundRecord;
+    reconciled?: boolean;
+    requiresReconciliation?: boolean;
+    message?: string;
+  };
 }
 
 export interface GetAllOrdersParams {
@@ -180,17 +294,24 @@ export interface AdminShipment {
   };
   packages: {
     packageNumber: number;
-    orderItemIndex: number;
-    productId: string;
-    variantId: string | null;
+    orderItemIndex?: number;
+    productId?: string;
+    variantId?: string | null;
     warehouseId: string;
-    quantity: number;
+    quantity?: number;
     actualWeightKg: number;
     volumetricWeightKg: number;
     chargeableWeightKg: number;
     lengthCm: number;
     widthCm: number;
     heightCm: number;
+    contents?: {
+      orderItemIndex: number;
+      productId: string;
+      variantId: string | null;
+      sku: string;
+      quantity: number;
+    }[];
   }[];
   paymentMode: "prepaid";
   quotedCourierCost: { amount: number; currency: string };
@@ -207,11 +328,16 @@ export interface AdminShipment {
   attempts: {
     operation: "book" | "reconcile" | "cancel" | "tracking" | "label";
     status: "started" | "succeeded" | "unknown" | "not_found" | "failed";
+    result?: string | null;
     requestedAt: string;
     finishedAt: string | null;
     errorCode: string | null;
     safeMessage: string | null;
     retryable: boolean;
+    providerDiagnostic?: {
+      httpStatus: number | null;
+      response: unknown;
+    } | null;
   }[];
   selection: {
     mode: "automatic" | "admin_override";
@@ -247,10 +373,11 @@ export interface AdminShipment {
       | "delivered"
       | "exception"
       | "lost"
+      | "return_to_origin"
       | "unknown";
     lastFetchedAt: string | null;
-    lastEventAt?: string | null;
     handedOverAt?: string | null;
+    lastEventAt?: string | null;
     events: {
       status: string;
       occurredAt: string | null;
@@ -269,6 +396,82 @@ export interface AdminShipmentResponse {
 export interface AdminShipmentsResponse {
   success: boolean;
   data: AdminShipment[];
+}
+
+export interface AdminShipmentReadinessGroup {
+  shipmentReference: string;
+  warehouse: {
+    warehouseId: string;
+    name: string;
+    code: string;
+    status: "ready" | "blocked";
+    pickupLocationStatus: "verified" | "unverified" | "missing";
+    pickupLocationName: string | null;
+  };
+  packageCount: number;
+  packages: {
+    packageNumber: number;
+    quantity: number;
+    actualWeightKg: number;
+    volumetricWeightKg: number;
+    chargeableWeightKg: number;
+    lengthCm: number;
+    widthCm: number;
+    heightCm: number;
+    contents: { title: string; sku: string; quantity: number }[];
+  }[];
+  classification: "single_piece" | "potential_multi_piece";
+  paymentReady: boolean;
+  inventoryReady: boolean;
+  addressReady: boolean;
+  packageMeasurementsReady: boolean;
+  payloadReady: boolean;
+  blockers: string[];
+}
+
+export interface AdminPickupReadinessGroup {
+  warehouseId: string;
+  warehouseName: string;
+  warehouseCode: string;
+  pickupLocationName: string | null;
+  pickupLocationStatus: "verified" | "unverified" | "missing";
+  bookedPackageCount: number;
+  candidatePackageCount: number;
+  blockers: string[];
+  schedulingEnabled: false;
+}
+
+export interface AdminShipmentReadinessPreview {
+  orderId: string;
+  paymentReady: boolean;
+  inventoryReady: boolean;
+  addressReady: boolean;
+  warehouseReady: boolean;
+  packageMeasurementsReady: boolean;
+  payloadReady: boolean;
+  blockers: string[];
+  shipmentReference: string | null;
+  packageCount: number;
+  shipmentCount: number;
+  quotedCourierCost: {
+    amount: number | null;
+    currency: string | null;
+  } | null;
+  classification:
+    | "single_piece"
+    | "potential_multi_piece"
+    | "multiple_single_piece_shipments"
+    | "unknown";
+  groups: AdminShipmentReadinessGroup[];
+  pickupGroups: AdminPickupReadinessGroup[];
+  existingShipmentCount: number;
+  bookingEnabled: boolean;
+  bookingBlockers: string[];
+}
+
+export interface AdminShipmentReadinessResponse {
+  success: boolean;
+  data: AdminShipmentReadinessPreview;
 }
 
 export interface AdminTrackingEvent {
@@ -316,6 +519,31 @@ export interface AdminShipmentTrackingHistory {
 export interface ShipmentCourierOverride {
   providerId: string;
   reason: string;
+}
+
+export interface AdminCourierCapabilities {
+  providerId: string;
+  configurationStatus:
+    | "verified_contract_configured"
+    | "manual_testing_enabled"
+    | "contract_not_configured"
+    | "incomplete";
+  manualTestingEnabled: boolean;
+  operationStatuses: Record<
+    string,
+    "live_verified" | "manual_testing" | "incomplete"
+  >;
+  serviceability: boolean;
+  rateEstimation: boolean;
+  expectedTat: boolean;
+  shipmentBooking: boolean;
+  bookingReconciliation: boolean;
+  cancellationReconciliation: boolean;
+  labelGeneration: boolean;
+  shipmentCancellation: boolean;
+  trackingRefresh: boolean;
+  webhooks: boolean;
+  pickupScheduling: boolean;
 }
 
 /*
@@ -395,6 +623,36 @@ export const getOrderById =
     return response.data;
   };
 
+export const getAdminRefundSummary = async (
+  orderId: string
+): Promise<AdminRefundSummaryResponse> => {
+  const response = await API.get<AdminRefundSummaryResponse>(
+    `/admin/orders/${orderId}/refunds`
+  );
+  return response.data;
+};
+
+export const submitAdminRefund = async (
+  orderId: string,
+  refund: AdminRefundRequest
+): Promise<AdminRefundOperationResponse> => {
+  const response = await API.post<AdminRefundOperationResponse>(
+    `/admin/orders/${orderId}/refunds`,
+    refund
+  );
+  return response.data;
+};
+
+export const reconcileAdminRefund = async (
+  orderId: string,
+  refundId: string
+): Promise<AdminRefundOperationResponse> => {
+  const response = await API.post<AdminRefundOperationResponse>(
+    `/admin/orders/${orderId}/refunds/${refundId}/reconcile`
+  );
+  return response.data;
+};
+
 export const getOrderShipments = async (
     orderId: string
 ): Promise<AdminShipmentsResponse> => {
@@ -402,6 +660,26 @@ export const getOrderShipments = async (
       `/admin/orders/${orderId}/shipments`
     );
     return response.data;
+};
+
+export const getShipmentReadinessPreview = async (
+  orderId: string
+): Promise<AdminShipmentReadinessResponse> => {
+  const response = await API.get<AdminShipmentReadinessResponse>(
+    `/admin/orders/${orderId}/shipment-readiness`
+  );
+  return response.data;
+};
+
+export const getCourierCapabilities = async (): Promise<{
+  success: boolean;
+  data: AdminCourierCapabilities[];
+}> => {
+  const response = await API.get<{
+    success: boolean;
+    data: AdminCourierCapabilities[];
+  }>("/admin/orders/courier-capabilities");
+  return response.data;
 };
 
 export const generateOrderShipments = async (
@@ -418,10 +696,12 @@ export const generateOrderShipments = async (
 const shipmentAction = async (
     orderId: string,
     shipmentId: string,
-    action: "retry" | "reconcile" | "tracking/refresh" | "label/refresh" | "cancel"
+    action: "retry" | "reconcile" | "tracking/refresh" | "label/refresh" | "cancel",
+    body?: { pdfSize: "A4" | "4R" }
 ): Promise<AdminShipmentResponse> => {
     const response = await API.post<AdminShipmentResponse>(
-      `/admin/orders/${orderId}/shipments/${shipmentId}/${action}`
+      `/admin/orders/${orderId}/shipments/${shipmentId}/${action}`,
+      body
     );
     return response.data;
 };
@@ -459,8 +739,22 @@ export const retryShipmentTrackingEvent = async (
   return response.data;
 };
 
-export const refreshShipmentLabel = (orderId: string, shipmentId: string) =>
-    shipmentAction(orderId, shipmentId, "label/refresh");
+export const refreshShipmentLabel = (
+  orderId: string,
+  shipmentId: string,
+  pdfSize: "A4" | "4R" = "A4"
+) => shipmentAction(orderId, shipmentId, "label/refresh", { pdfSize });
+
+export const downloadShipmentLabelDocument = async (
+  orderId: string,
+  shipmentId: string
+): Promise<Blob> => {
+  const response = await API.get<Blob>(
+  `/admin/orders/${orderId}/shipments/${shipmentId}/label/document`,
+  { responseType: "blob" }
+  );
+  return response.data;
+};
 
 export const cancelShipment = (orderId: string, shipmentId: string) =>
     shipmentAction(orderId, shipmentId, "cancel");

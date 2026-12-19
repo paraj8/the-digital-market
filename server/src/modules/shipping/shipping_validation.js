@@ -1,4 +1,5 @@
 const { ShippingError } = require("./shipping_errors");
+const { normalizeIndianPinCode } = require("./serviceability_evidence");
 
 const isObjectId = (value) =>
   typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
@@ -73,6 +74,69 @@ const validateShippingRequest = (body) => {
   };
 };
 
+const validatePinCodeServiceabilityRequest = (body) => {
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).some((field) => field !== "pinCode")
+  ) {
+    throw new ShippingError(
+      "A delivery PIN code is required.",
+      400,
+      "SHIPPING_REQUEST_INVALID"
+    );
+  }
+  return { pinCode: normalizeIndianPinCode(body.pinCode) };
+};
+
+const validatePinCodeTransitEstimateRequest = (body, mode) => {
+  const allowedFields =
+    mode === "product"
+      ? ["pinCode", "productId", "variantId", "quantity"]
+      : ["pinCode"];
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    Object.keys(body).some((field) => !allowedFields.includes(field))
+  ) {
+    throw new ShippingError(
+      "Transit-estimate request is invalid.",
+      400,
+      "SHIPPING_REQUEST_INVALID"
+    );
+  }
+  const pinCode = normalizeIndianPinCode(body.pinCode);
+  if (mode === "cart") {
+    return { pinCode, selection: { mode: "cart" } };
+  }
+  if (
+    !isObjectId(body.productId) ||
+    (body.variantId !== undefined &&
+      body.variantId !== null &&
+      !isObjectId(body.variantId)) ||
+    !Number.isInteger(body.quantity) ||
+    body.quantity < 1 ||
+    body.quantity > 1_000_000
+  ) {
+    throw new ShippingError(
+      "Product transit-estimate details are invalid.",
+      400,
+      "SHIPPING_REQUEST_INVALID"
+    );
+  }
+  return {
+    pinCode,
+    selection: {
+      mode: "product",
+      productId: body.productId,
+      variantId: body.variantId || null,
+      quantity: body.quantity,
+    },
+  };
+};
+
 const shippingValidationMiddleware = (req, res, next) => {
   try {
     req.validatedBody = validateShippingRequest(req.body);
@@ -87,7 +151,46 @@ const shippingValidationMiddleware = (req, res, next) => {
   }
 };
 
+const pinCodeServiceabilityValidationMiddleware = (req, res, next) => {
+  try {
+    req.validatedBody = validatePinCodeServiceabilityRequest(req.body);
+    return next();
+  } catch (error) {
+    const known = error instanceof ShippingError;
+    return res.status(known ? error.statusCode : 400).json({
+      success: false,
+      code: known ? error.code : "SHIPPING_REQUEST_INVALID",
+      message: known ? error.message : "Shipping request is invalid.",
+    });
+  }
+};
+
+const createPinCodeTransitEstimateValidationMiddleware = (mode) =>
+  (req, res, next) => {
+    try {
+      req.validatedBody = validatePinCodeTransitEstimateRequest(
+        req.body,
+        mode
+      );
+      return next();
+    } catch (error) {
+      const known = error instanceof ShippingError;
+      return res.status(known ? error.statusCode : 400).json({
+        success: false,
+        code: known ? error.code : "SHIPPING_REQUEST_INVALID",
+        message: known ? error.message : "Transit-estimate request is invalid.",
+      });
+    }
+  };
+
 module.exports = {
   validateShippingRequest,
+  validatePinCodeServiceabilityRequest,
+  validatePinCodeTransitEstimateRequest,
   shippingValidationMiddleware,
+  pinCodeServiceabilityValidationMiddleware,
+  productTransitEstimateValidationMiddleware:
+    createPinCodeTransitEstimateValidationMiddleware("product"),
+  cartTransitEstimateValidationMiddleware:
+    createPinCodeTransitEstimateValidationMiddleware("cart"),
 };

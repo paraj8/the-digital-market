@@ -3,6 +3,12 @@ const Product = require("../products/products_model");
 const Warehouse = require("../warehouses/warehouse_model");
 const Inventory = require("./inventory_model");
 const InventoryAdjustment = require("./inventory_adjustment_model");
+const Order = require("../orders/order_model");
+const WarehouseReturnCase = require("../returns/warehouse_return_case_model");
+const {
+  createReturnInventoryDisabledError,
+  isReturnInventoryRestorationEnabled,
+} = require("../returns/return_inventory_feature_flag");
 
 const MAX_QUANTITY = 1_000_000;
 
@@ -131,13 +137,16 @@ const createAdjustment = async ({
   reason = "",
   order = null,
   adminUser = null,
+  sourceReturnCase = null,
+  sourceReturnLineKey = null,
+  adjustmentModel = InventoryAdjustment,
   session,
 }) => {
   if (previousQuantity === newQuantity) {
-    return;
+    return null;
   }
 
-  await InventoryAdjustment.create(
+  const [adjustment] = await adjustmentModel.create(
     [
       {
         product: product._id,
@@ -155,10 +164,13 @@ const createAdjustment = async ({
         reason,
         order,
         adminUser,
+        sourceReturnCase,
+        sourceReturnLineKey,
       },
     ],
     { session }
   );
+  return adjustment;
 };
 
 const refreshProductStockSummary = async (productId, session) => {
@@ -843,6 +855,255 @@ const restoreWarehouseItem = async ({
   }
 };
 
+const createReturnInventoryRestorer = ({
+  productModel = Product,
+  warehouseModel = Warehouse,
+  inventoryModel = Inventory,
+  adjustmentModel = InventoryAdjustment,
+  orderModel = Order,
+  returnCaseModel = WarehouseReturnCase,
+  refreshProductSummary = refreshProductStockSummary,
+  featureEnabled = isReturnInventoryRestorationEnabled,
+} = {}) => async ({
+  productId,
+  variantId,
+  warehouseId,
+  quantity,
+  returnCaseId,
+  returnLineKey,
+  orderId,
+  adminUser,
+  reason,
+  session,
+}) => {
+  if (!featureEnabled()) {
+    throw createReturnInventoryDisabledError();
+  }
+  if (!session) {
+    throw createInventoryError(
+      "Return inventory restoration requires a MongoDB transaction."
+    );
+  }
+  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+    throw createInventoryError(
+      "Return restoration quantity must be a positive whole number."
+    );
+  }
+  if (
+    typeof returnLineKey !== "string" ||
+    !returnLineKey.trim() ||
+    typeof reason !== "string" ||
+    !reason.trim() ||
+    !adminUser
+  ) {
+    throw createInventoryError(
+      "Return line key, approval reason, and administrator are required."
+    );
+  }
+
+  const parsedOrderId = parseObjectId(orderId, "order ID");
+  const parsedReturnCaseId = parseObjectId(
+    returnCaseId,
+    "return case ID"
+  );
+  const orderQuery = orderModel.findById(parsedOrderId);
+  const order = await orderQuery.session(session);
+  if (
+    !order ||
+    order.orderStatus === "cancelled" ||
+    order.inventoryStatus !== "deducted"
+  ) {
+    throw createInventoryError(
+      "Order cancellation restoration conflicts with this return restoration.",
+      409
+    );
+  }
+  const orderLock = await orderModel.updateOne(
+    {
+      _id: parsedOrderId,
+      orderStatus: { $ne: "cancelled" },
+      inventoryStatus: "deducted",
+    },
+    { $inc: { __v: 1 } },
+    { session, timestamps: false }
+  );
+  if (!orderLock.matchedCount) {
+    throw createInventoryError(
+      "Order inventory state changed before return restoration. Reconcile cancellation first.",
+      409
+    );
+  }
+
+  const returnCaseQuery = returnCaseModel.findById(parsedReturnCaseId);
+  const returnCase = await returnCaseQuery.session(session);
+  if (
+    !returnCase ||
+    String(returnCase.order) !== String(order._id) ||
+    returnCase.status !== "inventory_adjustment_pending" ||
+    !returnCase.receiptClosedAt ||
+    !returnCase.inspections.length ||
+    String(returnCase.receivingWarehouse) !== String(warehouseId)
+  ) {
+    throw createInventoryError(
+      "The return case is not approved for inventory restoration.",
+      409
+    );
+  }
+  const returnLine = returnCase.lines.find((line) => {
+    const key = [
+      line.sourcePackageNumber,
+      line.sourceOrderItemIndex,
+      String(line.product),
+      String(line.variantId ?? ""),
+    ].join(":");
+    return key === returnLineKey;
+  });
+  if (
+    !returnLine ||
+    String(returnLine.product) !== String(productId) ||
+    String(returnLine.variantId ?? "") !== String(variantId ?? "") ||
+    returnLine.sellableQuantity !== quantity ||
+    returnLine.inventoryAdjustment ||
+    returnCase.lines.some(
+      (line) =>
+        line.receivedQuantity > line.authorizedReturnQuantity ||
+        line.missingQuantity !==
+          line.authorizedReturnQuantity - line.receivedQuantity ||
+        line.receivedQuantity !==
+        line.sellableQuantity +
+          line.damagedQuantity +
+          line.mismatchedQuantity
+    )
+  ) {
+    throw createInventoryError(
+      "Inspected sellable return quantity does not match the approved return line.",
+      409
+    );
+  }
+
+  const existingAdjustmentQuery = adjustmentModel.findOne({
+    sourceReturnCase: parsedReturnCaseId,
+    sourceReturnLineKey: returnLineKey,
+  });
+  const existingAdjustment = await existingAdjustmentQuery.session(session);
+  if (existingAdjustment) {
+    if (
+      String(existingAdjustment.sourceReturnCase) !==
+        String(parsedReturnCaseId) ||
+      existingAdjustment.sourceReturnLineKey !== returnLineKey ||
+      String(existingAdjustment.product) !== String(productId) ||
+      String(existingAdjustment.variantId ?? "") !== String(variantId ?? "") ||
+      String(existingAdjustment.warehouse) !== String(warehouseId) ||
+      existingAdjustment.adjustmentType !== "warehouse_return_restoration" ||
+      existingAdjustment.newQuantity - existingAdjustment.previousQuantity !==
+        quantity
+    ) {
+      throw createInventoryError(
+        "An existing inventory ledger entry conflicts with this return line. Manual reconciliation is required.",
+        409
+      );
+    }
+    return existingAdjustment;
+  }
+
+  const productQuery = productModel.findById(
+    parseObjectId(productId, "product ID")
+  );
+  const product = await productQuery.session(session);
+  if (
+    !product ||
+    product.isActive !== true ||
+    product.inventoryMode !== "warehouse" ||
+    !product.trackInventory ||
+    product.allowBackorder
+  ) {
+    throw createInventoryError(
+      "Only active, warehouse-managed tracked products can receive returned sellable stock.",
+      409
+    );
+  }
+  const variant = getVariantForAssignment(product, variantId);
+  if (variant && variant.isActive === false) {
+    throw createInventoryError(
+      "Inactive product variants cannot receive returned sellable stock.",
+      409
+    );
+  }
+  const warehouseQuery = warehouseModel.findById(
+    parseObjectId(warehouseId, "receiving warehouse ID")
+  );
+  const warehouse = await warehouseQuery.session(session);
+  if (!warehouse || warehouse.isActive !== true) {
+    throw createInventoryError(
+      "The receiving warehouse must be active.",
+      409
+    );
+  }
+
+  const identity = {
+    product: product._id,
+    variantId: variant?._id ?? null,
+    warehouse: warehouse._id,
+  };
+  const inventoryQuery = inventoryModel.findOne(identity);
+  let inventory = await inventoryQuery.session(session);
+  const previousQuantity = inventory?.quantity ?? 0;
+  const newQuantity = validateQuantity(
+    previousQuantity + quantity,
+    "Restored quantity"
+  );
+  if (inventory) {
+    inventory = await inventoryModel.findOneAndUpdate(
+      {
+        _id: inventory._id,
+        quantity: { $lte: MAX_QUANTITY - quantity },
+      },
+      {
+        $inc: { quantity },
+        $set: { isActive: true, updatedBy: adminUser },
+      },
+      { new: true, runValidators: true, session }
+    );
+    if (!inventory) {
+      throw createInventoryError(
+        "Inventory changed before return restoration completed. Retry after reconciliation.",
+        409
+      );
+    }
+  } else {
+    [inventory] = await inventoryModel.create(
+      [
+        {
+          ...identity,
+          quantity,
+          isActive: true,
+          updatedBy: adminUser,
+        },
+      ],
+      { session }
+    );
+  }
+  const adjustment = await createAdjustment({
+    product,
+    variant,
+    warehouse,
+    previousQuantity,
+    newQuantity,
+    adjustmentType: "warehouse_return_restoration",
+    reason: reason.trim(),
+    order: order._id,
+    adminUser,
+    sourceReturnCase: parsedReturnCaseId,
+    sourceReturnLineKey: returnLineKey,
+    adjustmentModel,
+    session,
+  });
+  await refreshProductSummary(product._id, session);
+  return adjustment;
+};
+
+const restoreReturnInventory = createReturnInventoryRestorer();
+
 const refreshWarehouseProductSummaries = async (
   warehouseId,
   session
@@ -1233,6 +1494,8 @@ module.exports = {
   snapshotWarehouseAllocation,
   deductWarehouseItem,
   restoreWarehouseItem,
+  createReturnInventoryRestorer,
+  restoreReturnInventory,
   refreshProductStockSummary,
   refreshWarehouseProductSummaries,
   listInventory,

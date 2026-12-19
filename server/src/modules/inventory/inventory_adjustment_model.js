@@ -59,6 +59,7 @@ const inventoryAdjustmentSchema = new mongoose.Schema(
         "manual_adjustment",
         "order_deduction",
         "order_restoration",
+        "warehouse_return_restoration",
       ],
     },
     reason: {
@@ -76,14 +77,35 @@ const inventoryAdjustmentSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    sourceReturnCase: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "WarehouseReturnCase",
+      default: null,
+    },
+    sourceReturnLineKey: {
+      type: String,
+      default: null,
+      maxlength: 160,
+    },
   },
-  { timestamps: true }
+  { timestamps: true, autoIndex: false, autoCreate: false }
 );
 
 inventoryAdjustmentSchema.index({ product: 1, createdAt: -1 });
 inventoryAdjustmentSchema.index({ warehouse: 1, createdAt: -1 });
 inventoryAdjustmentSchema.index({ order: 1, adjustmentType: 1 });
 inventoryAdjustmentSchema.index({ createdAt: -1, _id: -1 });
+inventoryAdjustmentSchema.index(
+  { sourceReturnCase: 1, sourceReturnLineKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      sourceReturnCase: { $type: "objectId" },
+      sourceReturnLineKey: { $type: "string" },
+    },
+    name: "unique_inventory_adjustment_per_return_line",
+  }
+);
 
 module.exports = mongoose.model(
   "InventoryAdjustment",

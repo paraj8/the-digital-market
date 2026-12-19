@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildShippingCheckoutRequest,
+  formatShippingAmount,
   getServiceabilityStateForResponse,
+  getShippingChargeLabel,
   getShippingCheckoutKey,
   getServiceabilityErrorMessage,
   hasPhysicalItems,
@@ -58,6 +60,32 @@ const serviceableResponse = (
 });
 
 describe("checkout shipping inputs", () => {
+  it("formats pass-through, configured-free, and unavailable shipping quotes distinctly", () => {
+    expect(
+      getShippingChargeLabel(
+        {
+          shippingMethod: "charge",
+          customerShippingCharge: 125.25,
+        },
+        true
+      )
+    ).toBe("₹125.25");
+    expect(formatShippingAmount(0)).toBe("₹0.00");
+    expect(
+      getShippingChargeLabel(
+        {
+          shippingMethod: "free",
+          customerShippingCharge: 0,
+        },
+        true
+      )
+    ).toBe("Free (configured for this product)");
+    expect(getShippingChargeLabel(null, false)).toBe("Quote required");
+    expect(getShippingChargeLabel(null, false, true)).toBe(
+      "Calculating..."
+    );
+  });
+
   it("binds saved address and PIN changes into the verification key", () => {
     const request = { addressId: address._id, mode: "cart" as const };
     const baseline = getShippingCheckoutKey(request, [item], address);

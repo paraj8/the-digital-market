@@ -8,6 +8,13 @@ const {
 } = require("../src/modules/shipping/shipment_service");
 const { ShippingError } = require("../src/modules/shipping/shipping_errors");
 const Shipment = require("../src/modules/shipping/shipment_model");
+const {
+  makeProviderShipmentReference,
+  prepareShipmentPayload,
+} = require("../src/modules/shipping/shipment_payload");
+const {
+  toDelhiveryShipmentWeightGrams,
+} = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
 const Order = require("../src/modules/orders/order_model");
 const orderService = require("../src/modules/orders/order_service");
 const adminOrderService = require("../src/modules/orders/admin/admin_order_service");
@@ -64,6 +71,7 @@ const makeFixture = (warehouseCount = 1) => {
     status: "used",
     boundOrder: orderId,
     destination,
+    quotedCourierCost: { amount: 65.98, currency: "INR" },
     allocations: allocations.map((allocation) => ({
       orderItemIndex: allocation.orderItemIndex,
       productId: allocation.productId,
@@ -145,6 +153,28 @@ const makeFixture = (warehouseCount = 1) => {
   const repository = {
     async getOrder() {
       return order;
+    },
+    async getWarehouse(warehouseId) {
+      const snapshot = warehouseEntries.find(
+        (warehouse) => warehouse.warehouseId === String(warehouseId)
+      );
+      return snapshot
+        ? {
+            _id: snapshot.warehouseId,
+            name: snapshot.warehouseName,
+            code: snapshot.warehouseCode,
+            city: snapshot.city,
+            state: snapshot.state,
+            postalCode: snapshot.postalCode,
+            country: snapshot.country,
+            isActive: true,
+            delhiveryPickupLocationName: "Registered Pickup A",
+            delhiveryPickupLocationVerifiedAt: new Date(
+              "2026-01-01T00:00:00.000Z"
+            ),
+            delhiveryPickupLocationVerifiedBy: objectId("a"),
+          }
+        : null;
     },
     async getQuote() {
       return quote;
@@ -260,6 +290,7 @@ const makeProvider = (options = {}) => {
     cancelCalls: 0,
     nextReconciliation: { status: "unknown" },
     nextCancellationReconciliation: { status: "unknown" },
+    cancellationResult: true,
     throwOnCreate: false,
     throwOnCancel: false,
     acceptThenTimeout: false,
@@ -332,7 +363,7 @@ const makeProvider = (options = {}) => {
           "SHIPPING_PROVIDER_TIMEOUT"
         );
       }
-      return { cancelled: true };
+      return { cancelled: state.cancellationResult };
     },
     async retrieveLabel() {
       return {
@@ -427,6 +458,28 @@ test("shipment eligibility requires captured payment and a consumed matching res
   );
 });
 
+test("shipment readiness and booking accept a captured order with non-zero shipping charges", async () => {
+  const fixture = makeFixture();
+  fixture.order.customerShippingCharge = 65.98;
+  fixture.order.shippingCharge = 65.98;
+  fixture.quote.customerShippingCharge = 65.98;
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+
+  const readiness = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  assert.equal(readiness.paymentReady, true);
+  assert.equal(readiness.payloadReady, true);
+
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(shipment.bookingState, "booked");
+  assert.equal(state.createCalls, 1);
+});
+
 test("shipment progress stays partial until every required shipment reaches handover and delivery", () => {
   const shipments = [
     { bookingState: "booked", tracking: { status: "in_transit" } },
@@ -470,8 +523,246 @@ test("shipment generation is idempotent and preserves separate warehouse shipmen
     fixture.shipments.every((shipment) => shipment.bookingState === "booked"),
     true
   );
+  assert.equal(
+    fixture.shipments.every(
+      (shipment) =>
+        shipment.idempotencyKey.length === 64 &&
+        shipment.providerOrderReference ===
+          makeProviderShipmentReference(
+            shipment.providerId,
+            shipment.idempotencyKey
+          )
+    ),
+    true
+  );
+  assert.equal(
+    new Set(fixture.shipments.map((shipment) => shipment.providerOrderReference))
+      .size,
+    2
+  );
   assert.equal(fixture.order.orderStatus, "processing");
   assert.equal(fixture.order.fulfilmentStatus, "booked");
+});
+
+test("provider shipment references are stable, provider-scoped, unique, and bounded", () => {
+  const firstKey = "a".repeat(64);
+  const secondKey = "b".repeat(64);
+  const first = makeProviderShipmentReference("delhivery", firstKey);
+  assert.equal(first, makeProviderShipmentReference("delhivery", firstKey));
+  assert.notEqual(first, makeProviderShipmentReference("delhivery", secondKey));
+  assert.notEqual(first, makeProviderShipmentReference("carrier_b", firstKey));
+  assert.match(first, /^[A-Za-z0-9_-]+$/);
+  assert.ok(first.length <= 50);
+  assert.equal(first.length, 47);
+  assert.throws(() => makeProviderShipmentReference("delhivery", "short"));
+});
+
+test("shipment payload preparation keeps kg/cm internally and maps validated snapshot contents", () => {
+  const fixture = makeFixture();
+  const warehouse = {
+    _id: fixture.quote.allocations[0].warehouse.warehouseId,
+    name: "Warehouse 1",
+    code: "WH-1",
+    city: "Origin City",
+    state: "Origin State",
+    postalCode: "200000",
+    country: "India",
+    isActive: true,
+    delhiveryPickupLocationName: "  Main Pickup  ",
+    delhiveryPickupLocationVerifiedAt: new Date(),
+    delhiveryPickupLocationVerifiedBy: objectId("a"),
+  };
+  const prepared = prepareShipmentPayload({
+    providerId: "delhivery",
+    shipmentReference: makeProviderShipmentReference(
+      "delhivery",
+      "c".repeat(64)
+    ),
+    order: fixture.order,
+    destination: fixture.quote.destination,
+    group: {
+      warehouseId: warehouse._id,
+      warehouse: fixture.quote.allocations[0].warehouse,
+      packages: fixture.quote.packagePlan.packages,
+    },
+    warehouse,
+    reservation: fixture.reservation,
+  });
+  assert.equal(prepared.payloadReady, true);
+  assert.equal(prepared.payload.paymentMode, "Prepaid");
+  assert.equal(prepared.payload.dispatchWarehouse.pickupLocationName, "  Main Pickup  ");
+  assert.equal(prepared.payload.packages[0].grossWeightKg, 1);
+  assert.deepEqual(prepared.payload.packages[0].dimensionsCm, {
+    length: 10,
+    width: 10,
+    height: 10,
+  });
+  assert.equal(prepared.payload.packages[0].quantity, 1);
+  assert.equal(toDelhiveryShipmentWeightGrams(0.25), 250);
+  assert.throws(() => toDelhiveryShipmentWeightGrams(0));
+});
+
+test("shipment readiness preview reports blockers without mutating orders or creating shipments", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = createShipmentService({
+    providers: [provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+  });
+  const before = {
+    orderStatus: fixture.order.orderStatus,
+    fulfilmentStatus: fixture.order.fulfilmentStatus,
+    shipmentCount: fixture.shipments.length,
+    reservationStatus: fixture.reservation.status,
+  };
+  const ready = await service.getShipmentReadinessPreview(fixture.order._id);
+  assert.equal(ready.paymentReady, true);
+  assert.equal(ready.inventoryReady, true);
+  assert.equal(ready.addressReady, true);
+  assert.equal(ready.warehouseReady, true);
+  assert.equal(ready.packageMeasurementsReady, true);
+  assert.equal(ready.payloadReady, true);
+  assert.equal(ready.bookingEnabled, false);
+  assert.equal(ready.groups[0].classification, "single_piece");
+  assert.equal(ready.groups[0].warehouse.pickupLocationName, "Registered Pickup A");
+  assert.deepEqual(ready.quotedCourierCost, {
+    amount: 65.98,
+    currency: "INR",
+  });
+  assert.deepEqual(
+    {
+      quantity: ready.groups[0].packages[0].quantity,
+      actualWeightKg: ready.groups[0].packages[0].actualWeightKg,
+      chargeableWeightKg: ready.groups[0].packages[0].chargeableWeightKg,
+      dimensions: [
+        ready.groups[0].packages[0].lengthCm,
+        ready.groups[0].packages[0].widthCm,
+        ready.groups[0].packages[0].heightCm,
+      ],
+    },
+    {
+      quantity: 1,
+      actualWeightKg: 1,
+      chargeableWeightKg: 1,
+      dimensions: [10, 10, 10],
+    }
+  );
+  assert.ok(ready.shipmentReference.length <= 50);
+  assert.equal(state.createCalls, 0);
+  const serializedPreview = JSON.stringify(ready);
+  assert.equal(serializedPreview.includes(fixture.quote.destination.fullName), false);
+  assert.equal(serializedPreview.includes(fixture.quote.destination.phone), false);
+
+  fixture.repository.getWarehouse = async () => ({
+    _id: fixture.quote.allocations[0].warehouse.warehouseId,
+    name: "Warehouse 1",
+    code: "WH-1",
+    city: "Origin City",
+    state: "Origin State",
+    postalCode: "200000",
+    country: "India",
+    isActive: true,
+    delhiveryPickupLocationName: null,
+  });
+  fixture.quote.destination.postalCode = "invalid";
+  const blocked = await service.getShipmentReadinessPreview(fixture.order._id);
+  assert.equal(blocked.addressReady, false);
+  assert.equal(blocked.warehouseReady, false);
+  assert.equal(blocked.groups[0].warehouse.pickupLocationStatus, "missing");
+  assert.ok(blocked.blockers.length > 0);
+  assert.deepEqual(
+    {
+      orderStatus: fixture.order.orderStatus,
+      fulfilmentStatus: fixture.order.fulfilmentStatus,
+      shipmentCount: fixture.shipments.length,
+      reservationStatus: fixture.reservation.status,
+    },
+    before
+  );
+  assert.equal(state.createCalls, 0);
+});
+
+test("label retrieval rejects a booked shipment without an AWB before provider access", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  let labelCalls = 0;
+  const originalRetrieveLabel = provider.retrieveLabel;
+  provider.retrieveLabel = async (...args) => {
+    labelCalls += 1;
+    return originalRetrieveLabel(...args);
+  };
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  shipment.awb = null;
+  const attemptsBefore = shipment.attempts.length;
+
+  await assert.rejects(
+    service.retrieveLabel(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_AWB_MISSING" }
+  );
+  assert.equal(labelCalls, 0);
+  assert.equal(shipment.attempts.length, attemptsBefore);
+  assert.equal(state.createCalls, 1);
+});
+
+test("saved labels are downloaded through the provider boundary without exposing the stored URL", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  provider.id = "delhivery";
+  let downloadedUrl;
+  provider.downloadLabelDocument = async ({ url }) => {
+    downloadedUrl = url;
+    return {
+      data: Buffer.from("%PDF-1.7\nmock document"),
+      contentType: "application/pdf",
+    };
+  };
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  await service.retrieveLabel(fixture.order._id, shipment._id, {
+    pdfSize: "A4",
+  });
+
+  const document = await service.downloadLabelDocument(
+    fixture.order._id,
+    shipment._id
+  );
+
+  assert.equal(downloadedUrl, shipment.label.url);
+  assert.equal(document.contentType, "application/pdf");
+  assert.equal(document.fileName, `shipping-label-${shipment.awb}.pdf`);
+  assert.equal(document.data.subarray(0, 5).toString("ascii"), "%PDF-");
+});
+
+test("shipment readiness classifies a multi-package warehouse group without activation", async () => {
+  const fixture = makeFixture();
+  const warehouseAllocation = fixture.quote.allocations[0];
+  warehouseAllocation.quantity = 2;
+  warehouseAllocation.warehouse.quantity = 2;
+  fixture.reservation.allocations[0].quantity = 2;
+  fixture.order.items[0].quantity = 2;
+  fixture.quote.packagePlan.packages.push({
+    ...fixture.quote.packagePlan.packages[0],
+    packageNumber: 2,
+  });
+  const service = createShipmentService({
+    providers: [makeProvider().provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+  });
+  const preview = await service.getShipmentReadinessPreview(fixture.order._id);
+  assert.equal(preview.packageCount, 2);
+  assert.equal(preview.classification, "potential_multi_piece");
+  assert.equal(preview.groups[0].packageCount, 2);
+  assert.equal(preview.groups[0].classification, "potential_multi_piece");
+  assert.equal(preview.bookingEnabled, false);
 });
 
 test("unknown booking must reconcile to confirmed absence before retry", async () => {
@@ -641,7 +932,7 @@ test("supported courier cancellation is recorded without reopening order cancell
   assert.equal(fixture.order.fulfilmentStatus, "shipment_cancelled");
 });
 
-test("delivered shipments cannot be cancelled and cancellation preserves tracking state", async () => {
+test("delivered shipments cannot be cancelled", async () => {
   const deliveredFixture = makeFixture();
   const deliveredProvider = makeProvider();
   const deliveredService = makeService(
@@ -661,21 +952,55 @@ test("delivered shipments cannot be cancelled and cancellation preserves trackin
     { code: "SHIPMENT_ALREADY_DELIVERED" }
   );
   assert.equal(deliveredProvider.state.cancelCalls, 0);
+});
 
-  const transitFixture = makeFixture();
-  const transitProvider = makeProvider();
-  const transitService = makeService(transitFixture, transitProvider.provider);
-  const [transitShipment] = await transitService.generateShipments(
-    transitFixture.order._id,
+test("courier handover and terminal tracking states require return review, not cancellation", async () => {
+  for (const status of [
+    "picked_up",
+    "in_transit",
+    "out_for_delivery",
+    "delivery_attempted",
+    "exception",
+    "lost",
+  ]) {
+    const fixture = makeFixture();
+    const { provider, state } = makeProvider();
+    const service = makeService(fixture, provider);
+    const [shipment] = await service.generateShipments(
+      fixture.order._id,
+      objectId("a")
+    );
+    shipment.tracking.status = status;
+    await assert.rejects(
+      service.cancelShipment(fixture.order._id, shipment._id),
+      { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
+    );
+    assert.equal(shipment.bookingState, "booked");
+    assert.equal(shipment.tracking.status, status);
+    assert.equal(state.cancelCalls, 0);
+  }
+});
+
+test("one handed-over package does not mutate sibling shipments or order payment and inventory", async () => {
+  const fixture = makeFixture(2);
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const shipments = await service.generateShipments(
+    fixture.order._id,
     objectId("a")
   );
-  transitShipment.tracking.status = "in_transit";
-  const cancelled = await transitService.cancelShipment(
-    transitFixture.order._id,
-    transitShipment._id
+  assert.equal(shipments.length, 2);
+  shipments[0].tracking.status = "in_transit";
+
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipments[0]._id),
+    { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
   );
-  assert.equal(cancelled.bookingState, "cancelled");
-  assert.equal(cancelled.tracking.status, "in_transit");
+  assert.equal(shipments[0].bookingState, "booked");
+  assert.equal(shipments[1].bookingState, "booked");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+  assert.equal(state.cancelCalls, 0);
 });
 
 test("failed shipments cannot be cancelled", async () => {
@@ -725,6 +1050,66 @@ test("ambiguous cancellation is reconciled without repeating the cancellation re
   assert.equal(state.cancelCalls, 2);
 });
 
+test("explicit cancellation rejection is recorded separately from an unknown outcome", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  state.cancellationResult = false;
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+
+  await assert.rejects(
+    service.cancelShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_CANCELLATION_REJECTED" }
+  );
+  assert.equal(shipment.bookingState, "booked");
+  assert.equal(shipment.attempts.at(-1).status, "failed");
+  assert.equal(shipment.attempts.at(-1).result, "cancellation_rejected");
+  assert.equal(shipment.attempts.at(-1).retryable, false);
+  assert.equal(fixture.order.orderStatus, "processing");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+  assert.equal(state.cancelCalls, 1);
+});
+
+test("cancellation confirmation racing with courier handover remains unknown for manual review", async () => {
+  const fixture = makeFixture();
+  const { provider } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  let resolveCancellation;
+  let markCancellationStarted;
+  const cancellationStarted = new Promise((resolve) => {
+    markCancellationStarted = resolve;
+  });
+  provider.cancelShipment = () =>
+    new Promise((resolve) => {
+      resolveCancellation = resolve;
+      markCancellationStarted();
+    });
+
+  const cancellation = service.cancelShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  await cancellationStarted;
+  shipment.tracking.status = "in_transit";
+  resolveCancellation({ cancelled: true });
+  await cancellation;
+
+  assert.equal(shipment.bookingState, "cancellation_unknown");
+  assert.equal(shipment.attempts.at(-1).status, "unknown");
+  assert.equal(shipment.attempts.at(-1).result, "cancellation_conflict");
+  assert.equal(shipment.attempts.at(-1).errorCode, "SHIPMENT_RTO_REQUIRES_REVIEW");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
 test("cancellation reconciliation records confirmed cancellation and remains unknown when ambiguous", async () => {
   for (const result of [
     { status: "cancelled", expectedState: "cancelled", expectedResult: "cancellation_confirmed" },
@@ -748,6 +1133,46 @@ test("cancellation reconciliation records confirmed cancellation and remains unk
     assert.equal(reconciled.attempts.at(-1).result, result.expectedResult);
     assert.equal(state.cancelCalls, 1);
   }
+});
+
+test("booked shipments can be manually reconciled for external cancellation without refund or inventory changes", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  state.nextCancellationReconciliation = { status: "cancelled" };
+
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    shipment._id
+  );
+
+  assert.equal(state.reconcileCalls, 1);
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
+test("cancellation reconciliation does not interpret progressed shipments as canceled or active", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  shipment.bookingState = "cancellation_unknown";
+  shipment.tracking.status = "in_transit";
+
+  await assert.rejects(
+    service.reconcileShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_RTO_REQUIRES_REVIEW" }
+  );
+  assert.equal(state.reconcileCalls, 0);
+  assert.equal(shipment.bookingState, "cancellation_unknown");
 });
 
 test("cancellation waits for an active tracking refresh and preserves its delivery update", async () => {
@@ -914,6 +1339,7 @@ test("shipment schema validates snapshots and has per-order idempotency indexes"
     },
   });
   await shipment.validate();
+  assert.equal(shipment.providerOrderReference, null);
 });
 
 test("admin status changes cannot directly set fulfilment states", async () => {
@@ -1005,4 +1431,47 @@ test("shipment admin authorization remains admin-only", () => {
     statusCode: 403,
     nextCalled: false,
   });
+});
+
+test("courier capability diagnostics expose supported flags without provider settings", () => {
+  const service = createShipmentService({
+    providers: [
+      {
+        id: "delhivery",
+        getCapabilities: () => ({
+          serviceability: true,
+          rateEstimation: true,
+          shipmentCreation: false,
+          shipmentReconciliation: false,
+          cancellationReconciliation: false,
+          cancellation: false,
+          labelRetrieval: false,
+          tracking: false,
+          trackingWebhookVerification: false,
+          configurationStatus: "verified_contract_configured",
+          apiToken: "must-not-be-returned",
+        }),
+      },
+    ],
+  });
+
+  assert.deepEqual(service.getProviderCapabilities(), [
+    {
+      providerId: "delhivery",
+      configurationStatus: "verified_contract_configured",
+      manualTestingEnabled: false,
+      operationStatuses: {},
+      serviceability: true,
+      rateEstimation: true,
+      expectedTat: false,
+      shipmentBooking: false,
+      bookingReconciliation: false,
+      cancellationReconciliation: false,
+      labelGeneration: false,
+      shipmentCancellation: false,
+      trackingRefresh: false,
+      webhooks: false,
+      pickupScheduling: false,
+    },
+  ]);
 });
