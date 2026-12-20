@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { Eye, EyeOff } from "lucide-react";
 
 import { loginUser } from "../../features/auth/api/authApi";
+import { safeCustomerReturnTo, saveSession } from "../../../auth/authStorage";
 
 function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -30,17 +32,11 @@ function LoginPage() {
         password,
       });
 
-      localStorage.setItem(
-        "token",
-        response.data.token
+      saveSession("customer", response.data.token, response.data.user);
+      const returnTo = safeCustomerReturnTo(
+        (location.state as { from?: unknown } | null)?.from
       );
-
-      localStorage.setItem(
-        "user",
-        JSON.stringify(response.data.user)
-      );
-
-      navigate("/");
+      navigate(returnTo ?? "/");
     } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
         setServerError(

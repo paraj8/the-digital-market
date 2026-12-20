@@ -1,5 +1,7 @@
 
 import { useNavigate } from "react-router-dom";
+import { useAuthSession } from "../../../../auth/authSessionContext";
+import { clearSession } from "../../../../auth/authStorage";
 import {
   FiUser,
   FiMail,
@@ -28,19 +30,46 @@ interface User {
 
 function ProfilePage() {
   const navigate = useNavigate();
-
-  const storedUser =
-    localStorage.getItem("user");
-
-  const user: User | null = storedUser
-    ? JSON.parse(storedUser)
+  const { customerUser } = useAuthSession();
+  const user: User | null = customerUser
+    ? {
+        fullName: String(customerUser.fullName ?? ""),
+        email: String(customerUser.email ?? ""),
+        phone: typeof customerUser.phone === "string" ? customerUser.phone : undefined,
+        role: typeof customerUser.role === "string" ? customerUser.role : undefined,
+        profileImage:
+          typeof customerUser.profileImage === "string"
+            ? customerUser.profileImage
+            : undefined,
+        isVerified:
+          typeof customerUser.isVerified === "boolean"
+            ? customerUser.isVerified
+            : undefined,
+        isBlocked:
+          typeof customerUser.isBlocked === "boolean"
+            ? customerUser.isBlocked
+            : undefined,
+        authProvider:
+          typeof customerUser.authProvider === "string"
+            ? customerUser.authProvider
+            : undefined,
+        wishlistCount:
+          typeof customerUser.wishlistCount === "number"
+            ? customerUser.wishlistCount
+            : undefined,
+        orderCount:
+          typeof customerUser.orderCount === "number"
+            ? customerUser.orderCount
+            : undefined,
+        createdAt:
+          typeof customerUser.createdAt === "string"
+            ? customerUser.createdAt
+            : undefined,
+      }
     : null;
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
-    navigate("/login");
+    clearSession("customer", "logout");
   };
 
   if (!user) {

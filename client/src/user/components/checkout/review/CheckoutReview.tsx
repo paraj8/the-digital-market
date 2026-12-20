@@ -5,6 +5,7 @@ import {
   FiMapPin,
   FiLoader,
 } from "react-icons/fi";
+import { Link } from "react-router-dom";
 
 import type {
   CheckoutAddress,
@@ -446,6 +447,37 @@ function CheckoutReview({
           confirmLabel
         )}
       </button>
+      <p className="mt-3 text-center text-xs leading-5 text-slate-400">
+        Before payment, please review our{" "}
+        <Link
+          className="text-violet-300 underline underline-offset-2 hover:text-violet-200"
+          to="/terms"
+        >
+          Terms &amp; Conditions
+        </Link>
+        ,{" "}
+        <Link
+          className="text-violet-300 underline underline-offset-2 hover:text-violet-200"
+          to="/privacy-policy"
+        >
+          Privacy Policy
+        </Link>
+        ,{" "}
+        <Link
+          className="text-violet-300 underline underline-offset-2 hover:text-violet-200"
+          to="/shipping-policy"
+        >
+          Shipping Policy
+        </Link>
+        , and{" "}
+        <Link
+          className="text-violet-300 underline underline-offset-2 hover:text-violet-200"
+          to="/refund-policy"
+        >
+          Refund &amp; Cancellation Policy
+        </Link>
+        .
+      </p>
     </div>
   );
 }

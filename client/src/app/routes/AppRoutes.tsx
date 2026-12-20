@@ -8,6 +8,7 @@ import { CustomerThemeProvider } from "../../user/features/theme/CustomerThemePr
 // =====================================
 
 import AdminProtectedRoute from "../../admin/components/auth/AdminProtectedRoute";
+import CustomerProtectedRoute from "../../user/components/auth/CustomerProtectedRoute";
 import AdminLayout from "../../admin/components/layout/AdminLayout";
 
 import AdminLoginPage from "../../admin/pages/AdminLoginPage";
@@ -57,6 +58,8 @@ import AiAssistantPage from "../../user/pages/communication/ai/AiAssistantPage";
 import AddressesPage from "../../user/pages/account/addresses/AddressesPage";
 import SettingsPage from "../../user/pages/account/settings/SettingsPage";
 import OrderDetailsPage from "../../user/pages/shopping/orders/OrderDetailsPage";
+import PolicyPage from "../../user/pages/policies/PolicyPage";
+import ContactPage from "../../user/pages/policies/ContactPage";
 
 // =====================================
 // APP ROUTES
@@ -198,6 +201,30 @@ function AppRoutes() {
 
         {/* Customer storefront */}
         <Route element={<MainLayout />}>
+          <Route
+            path="/privacy-policy"
+            element={<PolicyPage slug="privacy-policy" />}
+          />
+          <Route
+            path="/terms"
+            element={<PolicyPage slug="terms" />}
+          />
+          <Route
+            path="/shipping-policy"
+            element={<PolicyPage slug="shipping-policy" />}
+          />
+          <Route
+            path="/return-policy"
+            element={<PolicyPage slug="return-policy" />}
+          />
+          <Route
+            path="/refund-policy"
+            element={<PolicyPage slug="refund-policy" />}
+          />
+          <Route
+            path="/contact"
+            element={<ContactPage />}
+          />
 
           {/* Home */}
           <Route
@@ -229,76 +256,77 @@ function AppRoutes() {
             element={<ProductDetailsPage />}
           />
 
-          {/* Profile */}
-          <Route
-            path="/profile"
-            element={<ProfilePage />}
-          />
+          <Route element={<CustomerProtectedRoute />}>
+            {/* Profile */}
+            <Route
+              path="/profile"
+              element={<ProfilePage />}
+            />
 
-          {/* Orders */}
-          <Route
-            path="/orders"
-            element={<OrdersPage />}
-          />
+            {/* Orders */}
+            <Route
+              path="/orders"
+              element={<OrdersPage />}
+            />
+            <Route
+              path="/orders/:id"
+              element={<OrderDetailsPage />}
+            />
 
-          <Route
-            path="/orders/:id"
-            element={<OrderDetailsPage />}
-          />
+            {/* Wishlist */}
+            <Route
+              path="/wishlist"
+              element={<WishlistPage />}
+            />
 
-          {/* Wishlist */}
-          <Route
-            path="/wishlist"
-            element={<WishlistPage />}
-          />
+            {/* Cart */}
+            <Route
+              path="/cart"
+              element={<CartPage />}
+            />
 
-          {/* Cart */}
-          <Route
-            path="/cart"
-            element={<CartPage />}
-          />
+            {/* Messages */}
+            <Route
+              path="/messages"
+              element={<MessagesPage />}
+            />
 
-          {/* Messages */}
-          <Route
-            path="/messages"
-            element={<MessagesPage />}
-          />
+            {/* AI Assistant */}
+            <Route
+              path="/ai"
+              element={<AiAssistantPage />}
+            />
 
-          {/* AI Assistant */}
-          <Route
-            path="/ai"
-            element={<AiAssistantPage />}
-          />
+            {/* Addresses */}
+            <Route
+              path="/addresses"
+              element={<AddressesPage />}
+            />
 
-          {/* Addresses */}
-          <Route
-            path="/addresses"
-            element={<AddressesPage />}
-          />
+            {/* Settings */}
+            <Route
+              path="/settings"
+              element={<SettingsPage />}
+            />
 
-          {/* Settings */}
-          <Route
-            path="/settings"
-            element={<SettingsPage />}
-          />
+            {/* Checkout */}
+            <Route
+              path="/checkout"
+              element={<CheckoutPage />}
+            />
 
-          {/* Checkout */}
-          <Route
-            path="/checkout"
-            element={<CheckoutPage />}
-          />
+            {/* Checkout Review */}
+            <Route
+              path="/checkout/review"
+              element={<CheckoutReviewPage />}
+            />
 
-          {/* Checkout Review */}
-          <Route
-            path="/checkout/review"
-            element={<CheckoutReviewPage />}
-          />
-
-          {/* Payment Status */}
-          <Route
-            path="/checkout/payment-status"
-            element={<CheckoutPaymentStatusPage />}
-          />
+            {/* Payment Status */}
+            <Route
+              path="/checkout/payment-status"
+              element={<CheckoutPaymentStatusPage />}
+            />
+          </Route>
         </Route>
       </Route>
 

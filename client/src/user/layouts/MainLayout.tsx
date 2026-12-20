@@ -3,6 +3,7 @@ import { useState } from "react";
 import Navbar from "../components/layout/navbar/Navbar";
 import Sidebar from "../components/layout/sidebar/Sidebar";
 import Footer from "../components/layout/Footer";
+import CustomerScrollRestoration from "./CustomerScrollRestoration";
 
 import { Outlet } from "react-router-dom";
 
@@ -11,6 +12,7 @@ function MainLayout() {
 
   return (
     <div className="min-h-screen bg-[#0B0F19] text-white flex flex-col">
+      <CustomerScrollRestoration />
       <Navbar
         onMenuClick={() =>
           setOpen(true)

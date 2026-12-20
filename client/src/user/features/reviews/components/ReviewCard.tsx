@@ -8,6 +8,7 @@ import type { Review } from "../types/review";
 
 import RatingStars from "./RatingStars";
 import ReviewComments from "./ReviewComments";
+import { getSessionToken } from "../../../../auth/authStorage";
 
 interface ReviewCardProps {
   review: Review;
@@ -17,7 +18,7 @@ interface ReviewCardProps {
 function ReviewCard({ review, productId }: ReviewCardProps) {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const likeMutation = useLikeReview(productId);
-  const isAuthenticated = Boolean(localStorage.getItem("token"));
+  const isAuthenticated = Boolean(getSessionToken("customer"));
   const userName =
     typeof review.user === "object" ? review.user.fullName : "Customer";
   const liked = review.likedByCurrentUser === true;

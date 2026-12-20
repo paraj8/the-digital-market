@@ -29,8 +29,10 @@ function Navbar({ onMenuClick }: Props) {
           md:h-16
           max-w-[1600px]
           items-center
-          gap-3
-          px-2
+          gap-0
+          min-[300px]:gap-3
+          px-0
+          min-[300px]:px-2
           md:gap-4
           md:px-4
           lg:px-6
@@ -40,7 +42,7 @@ function Navbar({ onMenuClick }: Props) {
 
         <button
           className="
-            flex h-10 w-10
+            flex h-8 w-8 min-[300px]:h-10 min-[300px]:w-10
             items-center
             justify-center
             rounded-xl
@@ -64,7 +66,7 @@ function Navbar({ onMenuClick }: Props) {
           aria-pressed={theme === "light"}
           aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
           title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-          className="customer-theme-toggle inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500"
+          className="customer-theme-toggle inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500 min-[300px]:h-10 min-[300px]:w-10"
         >
           {theme === "dark" ? <FiSun size={19} /> : <FiMoon size={19} />}
         </button>

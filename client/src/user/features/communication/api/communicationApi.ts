@@ -1,4 +1,5 @@
 import axiosInstance from "../../../../api/axios";
+import { adminApi } from "../../../../api/axios";
 
 export interface CommunicationUser {
   _id: string;
@@ -58,12 +59,12 @@ export const createCustomerConversation = () =>
 
 export const getAdminConversations = () =>
   requestData<CommunicationConversation[]>(
-    axiosInstance.get<ApiResponse<CommunicationConversation[]>>(adminRoot)
+    adminApi.get<ApiResponse<CommunicationConversation[]>>(adminRoot)
   );
 
 export const getConversationMessages = (conversationId: string, isAdmin = false) =>
   requestData<CommunicationMessage[]>(
-    axiosInstance.get<ApiResponse<CommunicationMessage[]>>(
+    (isAdmin ? adminApi : axiosInstance).get<ApiResponse<CommunicationMessage[]>>(
       `${isAdmin ? adminRoot : customerRoot}/${conversationId}/messages`
     )
   );
@@ -78,7 +79,7 @@ export const sendConversationMessage = ({
   isAdmin?: boolean;
 }) =>
   requestData<CommunicationMessage>(
-    axiosInstance.post<ApiResponse<CommunicationMessage>>(
+    (isAdmin ? adminApi : axiosInstance).post<ApiResponse<CommunicationMessage>>(
       `${isAdmin ? adminRoot : customerRoot}/${conversationId}/messages`,
       { content }
     )
@@ -86,7 +87,7 @@ export const sendConversationMessage = ({
 
 export const markConversationRead = (conversationId: string, isAdmin = false) =>
   requestData<{ modifiedCount: number; messageIds: string[] }>(
-    axiosInstance.patch<ApiResponse<{ modifiedCount: number; messageIds: string[] }>>(
+    (isAdmin ? adminApi : axiosInstance).patch<ApiResponse<{ modifiedCount: number; messageIds: string[] }>>(
       `${isAdmin ? adminRoot : customerRoot}/${conversationId}/read`
     )
   );

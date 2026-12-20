@@ -49,7 +49,7 @@ export const useConversationUpdates = (isAdmin = false) => {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    const socket = getCommunicationSocket();
+    const socket = getCommunicationSocket(isAdmin);
     if (!socket) return;
     const onUpdate = () => {
       queryClient.invalidateQueries({

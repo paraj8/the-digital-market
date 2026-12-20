@@ -21,7 +21,17 @@ const accountOtpLimiter = rateLimit({
 
 router.use(authMiddleware);
 
-router.get("/me", usersController.getCurrentUser);
+router.get("/me", (req, res, next) => {
+  if (req.user.role !== "customer") {
+    return res.status(403).json({
+      success: false,
+      code: "AUTH_CONTEXT_MISMATCH",
+      message: "This account cannot use a customer session",
+    });
+  }
+
+  return next();
+}, usersController.getCurrentUser);
 router.patch("/me", usersValidation.validateProfileUpdate, usersController.updateProfile);
 router.patch(
   "/me/password",

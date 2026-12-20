@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { isAxiosError } from "axios";
+import { getSessionUser } from "../../../auth/authStorage";
 
 import {
   useAdminCustomerStatistics,
@@ -24,15 +25,8 @@ import OrderViewModal from "../orders/components/OrderViewModal";
 const PAGE_LIMITS = [10, 20, 50, 100];
 
 function readCurrentAdminId() {
-  try {
-    const user = JSON.parse(localStorage.getItem("user") ?? "null") as {
-      id?: string;
-      _id?: string;
-    } | null;
-    return user?.id ?? user?._id ?? null;
-  } catch {
-    return null;
-  }
+  const user = getSessionUser("admin");
+  return user?.id ?? user?._id ?? null;
 }
 
 function getErrorMessage(error: unknown) {

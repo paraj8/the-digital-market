@@ -52,9 +52,10 @@ const login = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    res.status(error.statusCode || 400).json({
+    res.status(error.statusCode || 500).json({
       success: false,
-      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+      message: error.statusCode ? error.message : "Login failed",
     });
   }
 };
@@ -78,9 +79,10 @@ const adminLogin = async (
       data: result,
     });
   } catch (error) {
-    res.status(400).json({
+    res.status(error.statusCode || 500).json({
       success: false,
-      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+      message: error.statusCode ? error.message : "Admin login failed",
     });
   }
 };

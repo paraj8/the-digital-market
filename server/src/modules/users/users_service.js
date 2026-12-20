@@ -37,6 +37,7 @@ const toSafeUser = (user) => ({
   id: user._id.toString(),
   fullName: user.fullName,
   email: user.email,
+  role: user.role,
   phone: user.phone || "",
   emailVerified: Boolean(user.isVerified),
   phoneVerified: Boolean(user.phoneVerified),
@@ -78,6 +79,7 @@ const changePassword = async (
   }
 
   user.password = await bcrypt.hash(newPassword, 10);
+  user.authVersion = (user.authVersion ?? 0) + 1;
   await user.save();
 
   return { message: "Password updated successfully" };
@@ -332,6 +334,7 @@ const deleteAccount = async (
   user.isVerified = false;
   user.isBlocked = true;
   user.deletedAt = new Date();
+  user.authVersion = (user.authVersion ?? 0) + 1;
   await user.save();
 
   return {

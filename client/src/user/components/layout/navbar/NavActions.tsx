@@ -13,19 +13,21 @@ import ProfileDropdown from "./ProfileDropdown";
 
 import { useCart } from "../../../features/cart/hooks/useCart";
 import { useWishlist } from "../../../features/wishlist/hooks/useWishlist";
+import { useAuthSession } from "../../../../auth/authSessionContext";
 
 function NavActions() {
   const navigate = useNavigate();
+  const { customerToken, customerUser, customerValidating } = useAuthSession();
 
   const [open, setOpen] = useState(false);
 
-  const token = localStorage.getItem("token");
-
-  const user = JSON.parse(
-    localStorage.getItem("user") || "null"
-  );
-
-  const isLoggedIn = Boolean(token && user);
+  const user = customerUser && !customerValidating
+    ? {
+        fullName: String(customerUser.fullName ?? ""),
+        email: String(customerUser.email ?? ""),
+      }
+    : null;
+  const isLoggedIn = Boolean(customerToken && user);
 
   const { data: cart } = useCart();
   const { wishlist } = useWishlist();
@@ -127,7 +129,7 @@ function NavActions() {
       {/* User */}
 
       <div className="relative">
-        {isLoggedIn ? (
+        {user ? (
           <>
             <button
               onClick={() => setOpen(!open)}

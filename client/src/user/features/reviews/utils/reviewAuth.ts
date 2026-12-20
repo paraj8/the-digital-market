@@ -1,13 +1,6 @@
-export const getStoredUserId = (): string | null => {
-  try {
-    const storedUser = localStorage.getItem("user");
-    if (!storedUser) {
-      return null;
-    }
+import { getSessionUser } from "../../../../auth/authStorage";
 
-    const user = JSON.parse(storedUser) as { id?: string; _id?: string };
-    return user._id ?? user.id ?? null;
-  } catch {
-    return null;
-  }
+export const getStoredUserId = (): string | null => {
+  const user = getSessionUser("customer");
+  return user?._id ?? user?.id ?? null;
 };

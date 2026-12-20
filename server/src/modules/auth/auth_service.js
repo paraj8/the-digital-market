@@ -5,6 +5,13 @@ const Otp = require("./otp_model");
 const sendEmail = require("../../services/email_service");
 const generateOTP = require("../../utils/generateOTP");
 
+const createAuthError = (message, statusCode, code) => {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.code = code;
+  return error;
+};
+
 // Register User
 const registerUser = async ({ fullName, email, password }) => {
   const existingUser = await User.findOne({ email });
@@ -95,7 +102,7 @@ const loginUser = async ({
   });
 
   if (!user) {
-    throw new Error("Invalid credentials");
+    throw createAuthError("Invalid credentials", 401, "INVALID_CREDENTIALS");
   }
 
   const isMatch =
@@ -105,18 +112,30 @@ const loginUser = async ({
     );
 
   if (!isMatch) {
-    throw new Error("Invalid credentials");
+    throw createAuthError("Invalid credentials", 401, "INVALID_CREDENTIALS");
+  }
+
+  if (user.deletedAt) {
+    throw createAuthError("This account is no longer available", 401, "ACCOUNT_DELETED");
   }
 
   if (user.isBlocked) {
-    const error = new Error("Your account has been blocked");
-    error.statusCode = 403;
-    throw error;
+    throw createAuthError("Your account has been blocked", 403, "ACCOUNT_BLOCKED");
   }
 
   if (!user.isVerified) {
-    throw new Error(
-      "Please verify your account first"
+    throw createAuthError(
+      "Please verify your account first",
+      403,
+      "ACCOUNT_UNVERIFIED"
+    );
+  }
+
+  if (user.role !== "customer") {
+    throw createAuthError(
+      "Use the administrator sign-in page for this account",
+      403,
+      "AUTH_CONTEXT_MISMATCH"
     );
   }
 
@@ -124,6 +143,7 @@ const loginUser = async ({
     {
       id: user._id,
       role: user.role,
+      authVersion: user.authVersion ?? 0,
     },
     process.env.JWT_SECRET,
     {
@@ -152,7 +172,7 @@ const loginAdmin = async ({
   });
 
   if (!user) {
-    throw new Error("Invalid credentials");
+    throw createAuthError("Invalid credentials", 401, "INVALID_CREDENTIALS");
   }
 
   const isMatch =
@@ -162,18 +182,26 @@ const loginAdmin = async ({
     );
 
   if (!isMatch) {
-    throw new Error("Invalid credentials");
+    throw createAuthError("Invalid credentials", 401, "INVALID_CREDENTIALS");
+  }
+
+  if (user.deletedAt) {
+    throw createAuthError("This account is no longer available", 401, "ACCOUNT_DELETED");
   }
 
   if (!user.isVerified) {
-    throw new Error(
-      "Please verify your account first"
+    throw createAuthError(
+      "Please verify your account first",
+      403,
+      "ACCOUNT_UNVERIFIED"
     );
   }
 
   if (user.isBlocked) {
-    throw new Error(
-      "Your account has been blocked"
+    throw createAuthError(
+      "Your account has been blocked",
+      403,
+      "ACCOUNT_BLOCKED"
     );
   }
 
@@ -182,8 +210,10 @@ const loginAdmin = async ({
     user.role !== "admin" &&
     user.role !== "staff"
   ) {
-    throw new Error(
-      "You are not authorized to access the admin panel"
+    throw createAuthError(
+      "You are not authorized to access the admin panel",
+      403,
+      "FORBIDDEN"
     );
   }
 
@@ -196,6 +226,7 @@ const loginAdmin = async ({
       id: user._id,
       role: user.role,
       panel: "admin",
+      authVersion: user.authVersion ?? 0,
     },
     process.env.JWT_SECRET,
     {
@@ -294,6 +325,7 @@ const resetPassword = async ({
   );
 
   user.password = hashedPassword;
+  user.authVersion = (user.authVersion ?? 0) + 1;
 
   await user.save();
 

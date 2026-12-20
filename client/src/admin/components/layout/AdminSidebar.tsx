@@ -1,4 +1,5 @@
 import { useNavigate, useLocation } from "react-router-dom";
+import { clearSession } from "../../../auth/authStorage";
 import {
   FiGrid,
   FiShoppingBag,
@@ -104,12 +105,7 @@ function AdminSidebar({
   const location = useLocation();
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
-    navigate("/admin/login", {
-      replace: true,
-    });
+    clearSession("admin", "logout");
   };
 
   const handleNavigation = (href: string) => {

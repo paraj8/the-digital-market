@@ -458,6 +458,43 @@ test("shipment eligibility requires captured payment and a consumed matching res
   );
 });
 
+test("shipment eligibility normalizes mixed ObjectId and string snapshot references", () => {
+  const fixture = makeFixture();
+  const objectIdReference = (value) => new mongoose.Types.ObjectId(value);
+  const warehouseId = fixture.quote.allocations[0].warehouse.warehouseId;
+
+  fixture.order.inventoryReservation = objectIdReference(
+    fixture.reservation._id
+  );
+  fixture.order.shippingQuote = objectIdReference(fixture.quote._id);
+  fixture.order.items[0].product = {
+    _id: objectIdReference(fixture.order.items[0].product),
+  };
+  fixture.reservation.order = objectIdReference(fixture.order._id);
+  fixture.reservation.allocations[0].product = {
+    _id: objectIdReference(fixture.reservation.allocations[0].product),
+  };
+  fixture.reservation.allocations[0].warehouse = {
+    _id: objectIdReference(warehouseId),
+  };
+  fixture.quote.boundOrder = objectIdReference(fixture.order._id);
+  fixture.quote.allocations[0].productId = objectIdReference(
+    fixture.quote.allocations[0].productId
+  );
+  fixture.quote.allocations[0].warehouse.warehouseId =
+    objectIdReference(warehouseId);
+  fixture.quote.packagePlan.packages[0].warehouseId =
+    objectIdReference(warehouseId);
+
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote: fixture.quote,
+      reservation: fixture.reservation,
+    })
+  );
+});
+
 test("shipment readiness and booking accept a captured order with non-zero shipping charges", async () => {
   const fixture = makeFixture();
   fixture.order.customerShippingCharge = 65.98;
@@ -471,6 +508,9 @@ test("shipment readiness and booking accept a captured order with non-zero shipp
   );
   assert.equal(readiness.paymentReady, true);
   assert.equal(readiness.payloadReady, true);
+  assert.deepEqual(readiness.diagnostics, []);
+  assert.equal(readiness.inventoryReady, true);
+  assert.equal(readiness.snapshotsReady, true);
 
   const [shipment] = await service.generateShipments(
     fixture.order._id,
@@ -681,6 +721,63 @@ test("shipment readiness preview reports blockers without mutating orders or cre
     before
   );
   assert.equal(state.createCalls, 0);
+});
+
+test("shipment readiness exposes sanitized reason codes for invalid reservations", async () => {
+  const fixture = makeFixture();
+  fixture.reservation.status = "active";
+  fixture.reservation.consumedAt = null;
+  const service = createShipmentService({
+    providers: [makeProvider().provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+  });
+
+  const preview = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  assert.equal(preview.inventoryReady, false);
+  assert.deepEqual(
+    preview.diagnostics.find(
+      (diagnostic) => diagnostic.code === "RESERVATION_NOT_CONSUMED"
+    ),
+    {
+      code: "RESERVATION_NOT_CONSUMED",
+      message: "The saved inventory reservation has not been consumed.",
+      expected: "consumed",
+      actual: "active",
+    }
+  );
+  assert.equal(
+    JSON.stringify(preview.diagnostics).includes(destination.fullName),
+    false
+  );
+});
+
+test("shipment readiness reports allocation count mismatches with expected and actual quantities", async () => {
+  const fixture = makeFixture();
+  fixture.reservation.allocations[0].quantity = 2;
+  const service = createShipmentService({
+    providers: [makeProvider().provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+  });
+
+  const preview = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  const diagnostic = preview.diagnostics.find(
+    (entry) => entry.code === "WAREHOUSE_ALLOCATION_MISMATCH"
+  );
+  assert.deepEqual(diagnostic, {
+    code: "WAREHOUSE_ALLOCATION_MISMATCH",
+    message:
+      "Consumed reservation allocations do not match quoted allocations.",
+    expected: "1 allocation group(s), 1 unit(s)",
+    actual: "1 allocation group(s), 2 unit(s)",
+  });
+  assert.equal(preview.inventoryReady, true);
+  assert.equal(preview.snapshotsReady, false);
 });
 
 test("label retrieval rejects a booked shipment without an AWB before provider access", async () => {

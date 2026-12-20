@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 
 import { adminLogin } from "../api/adminAuthApi";
+import { safeAdminReturnTo, saveSession } from "../../auth/authStorage";
 
 export function useAdminLogin() {
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [loading, setLoading] =
     useState(false);
@@ -30,26 +32,25 @@ export function useAdminLogin() {
       const { token, user } =
         response.data;
 
-      localStorage.setItem(
-        "token",
-        token
-      );
-
-      localStorage.setItem(
-        "user",
-        JSON.stringify(user)
-      );
-
-      navigate("/admin");
-        } catch (err) {
-    if (axios.isAxiosError(err)) {
+      saveSession("admin", token, user);
+      const returnTo =
+        user.role === "admin"
+          ? safeAdminReturnTo(
+              (location.state as { from?: unknown } | null)?.from
+            )
+          : null;
+      navigate(returnTo ?? "/admin");
+    } catch (err) {
+      if (axios.isAxiosError(err)) {
         setError(
-        err.response?.data?.message ??
-        "Login failed"
+          err.response?.data?.message ??
+            "Login failed"
         );
-    } else {
+      } else {
         setError("Something went wrong");
-    }
+      }
+    } finally {
+      setLoading(false);
     }
   };
 

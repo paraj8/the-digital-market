@@ -1,4 +1,4 @@
-import api from "../../api/axios";
+import { adminApi as api } from "../../api/axios";
 
 export type PackagingProfileType = "carton" | "courier_bag" | "other";
 export type PackingRotationPolicy =

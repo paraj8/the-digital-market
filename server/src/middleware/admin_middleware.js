@@ -9,6 +9,7 @@ const adminMiddleware = (
   ) {
     return res.status(403).json({
       success: false,
+      code: "FORBIDDEN",
       message:
         "Access denied. Admin only.",
     });
