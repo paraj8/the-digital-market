@@ -1,5 +1,9 @@
 require("dotenv").config();
 
+if (!process.env.JWT_SECRET?.trim()) {
+  throw new Error("JWT_SECRET must be configured before the server can start");
+}
+
 const app = require("./app");
 const connectDB = require("./config/db");
 const routes = require("./routes");

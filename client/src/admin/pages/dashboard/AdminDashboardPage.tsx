@@ -6,6 +6,7 @@ import {
   FiUsers,
 } from "react-icons/fi";
 import { useAdminDashboard } from "../../hooks/useAdminDashboard";
+import { getSessionUser } from "../../../auth/authStorage";
 import DashboardInventorySection from "./components/DashboardInventorySection";
 import DashboardPanel from "./components/DashboardPanel";
 import DashboardStatusSummary from "./components/DashboardStatusSummary";
@@ -44,10 +45,7 @@ function DashboardLoading() {
 function AdminDashboardPage() {
   const dashboardQuery = useAdminDashboard();
   const dashboard = dashboardQuery.data;
-  const storedUser = localStorage.getItem("user");
-  const adminUser = storedUser
-    ? (JSON.parse(storedUser) as { role?: string })
-    : null;
+  const adminUser = getSessionUser("admin");
   const isAdmin = adminUser?.role === "admin";
 
   if (dashboardQuery.isLoading) {

@@ -10,6 +10,7 @@ import {
 } from "react-icons/fi";
 
 import { useNavigate } from "react-router-dom";
+import { clearSession } from "../../../../auth/authStorage";
 
 type Props = {
   user: {
@@ -33,10 +34,7 @@ function ProfileDropdown({
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
-    navigate("/login");
+    clearSession("customer", "logout");
     onClose();
   };
 

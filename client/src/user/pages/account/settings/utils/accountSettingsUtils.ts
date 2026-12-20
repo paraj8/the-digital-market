@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { AccountUser } from "../../../../features/account/api/accountApi";
+import { getSessionUser, saveSessionUser } from "../../../../../auth/authStorage";
 
 export function getAccountSettingsErrorMessage(error: unknown, fallback: string) {
   if (axios.isAxiosError<{ message?: string }>(error)) {
@@ -26,22 +27,12 @@ export function isValidIndianPhoneNumber(phone: string) {
 }
 
 export function persistAccountUser(user: AccountUser) {
-  try {
-    const storedUser = localStorage.getItem("user");
-    const previousUser: Record<string, unknown> = storedUser
-      ? JSON.parse(storedUser) as Record<string, unknown>
-      : {};
-    localStorage.setItem(
-      "user",
-      JSON.stringify({
-        ...previousUser,
-        email: user.email,
-        phone: user.phone,
-        isVerified: user.emailVerified,
-        phoneVerified: user.phoneVerified,
-      })
-    );
-  } catch {
-    // The authenticated account query remains the source of truth.
-  }
+  const previousUser = getSessionUser("customer") ?? {};
+  saveSessionUser("customer", {
+    ...previousUser,
+    email: user.email,
+    phone: user.phone,
+    isVerified: user.emailVerified,
+    phoneVerified: user.phoneVerified,
+  });
 }

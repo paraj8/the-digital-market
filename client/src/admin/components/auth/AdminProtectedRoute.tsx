@@ -1,54 +1,40 @@
-import { Navigate, Outlet } from "react-router-dom";
-
-interface AdminUser {
-  role: "admin" | "staff" | string;
-}
+import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { useAuthSession } from "../../../auth/authSessionContext";
+import { safeAdminReturnTo } from "../../../auth/authStorage";
 
 function AdminProtectedRoute() {
-  const token = localStorage.getItem("token");
-  const userData = localStorage.getItem("user");
+  const { adminToken, adminUser, adminValidating } = useAuthSession();
+  const location = useLocation();
 
-  // Not logged in
-  if (!token || !userData) {
+  if (adminToken && adminValidating) {
+    return (
+      <div
+        aria-label="Checking administrator session"
+        className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-300"
+        role="status"
+      >
+        Checking administrator session...
+      </div>
+    );
+  }
+
+  if (!adminToken || !adminUser) {
+    const from = safeAdminReturnTo(
+      `${location.pathname}${location.search}${location.hash}`
+    );
     return (
       <Navigate
+        replace
+        state={from ? { from } : undefined}
         to="/admin/login"
-        replace
       />
     );
   }
 
-  let user: AdminUser;
-
-  try {
-    user = JSON.parse(userData) as AdminUser;
-  } catch {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
-    return (
-      <Navigate
-        to="/admin/login"
-        replace
-      />
-    );
+  if (adminUser.role !== "admin" && adminUser.role !== "staff") {
+    return <Navigate replace to="/" />;
   }
 
-  // Check admin/staff access
-  const isAdmin =
-    user.role === "admin" ||
-    user.role === "staff";
-
-  if (!isAdmin) {
-    return (
-      <Navigate
-        to="/"
-        replace
-      />
-    );
-  }
-
-  // Authorized user
   return <Outlet />;
 }
 

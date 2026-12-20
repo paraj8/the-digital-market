@@ -1,4 +1,4 @@
-import api from "../../api/axios";
+import { adminApi as api } from "../../api/axios";
 
 export interface AdminLoginRequest {
   email: string;

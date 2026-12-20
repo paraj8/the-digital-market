@@ -1,7 +1,12 @@
 import AppRoutes from "./routes/AppRoutes";
+import { AuthSessionProvider } from "../auth/AuthSessionProvider";
 
 function App() {
-  return <AppRoutes />;
+  return (
+    <AuthSessionProvider>
+      <AppRoutes />
+    </AuthSessionProvider>
+  );
 }
 
 export default App;

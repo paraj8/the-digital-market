@@ -1,10 +1,10 @@
 import api from "../../../../api/axios";
+import { getSessionToken } from "../../../../auth/authStorage";
 
 import type { CartResponse } from "../types/cart";
 
 const getAuthHeader = () => {
-  const token =
-    localStorage.getItem("token");
+  const token = getSessionToken("customer");
 
   return {
     Authorization: `Bearer ${token}`,

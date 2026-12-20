@@ -7,6 +7,7 @@ import { useReviewComments } from "../hooks/useReviewComments";
 import type { ReviewComment } from "../types/review";
 import { getStoredUserId } from "../utils/reviewAuth";
 import ReviewCommentItem from "./ReviewCommentItem";
+import { getSessionToken } from "../../../../auth/authStorage";
 
 interface ReviewCommentsProps {
   reviewId: string;
@@ -21,7 +22,7 @@ function ReviewComments({ reviewId, productId }: ReviewCommentsProps) {
   const [showHidden, setShowHidden] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const userId = getStoredUserId();
-  const isAuthenticated = Boolean(localStorage.getItem("token"));
+  const isAuthenticated = Boolean(getSessionToken("customer"));
   const commentsQuery = useReviewComments(reviewId, true, page);
   const actions = useReviewCommentActions(reviewId, productId);
   const response = commentsQuery.data;

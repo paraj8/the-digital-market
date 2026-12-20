@@ -4,6 +4,7 @@ import { FaHeart } from "react-icons/fa";
 import { toast } from "react-hot-toast";
 
 import { useWishlist } from "../../../features/wishlist/hooks/useWishlist";
+import { getSessionToken } from "../../../../auth/authStorage";
 
 interface ProductCardWishlistProps {
   productId: string;
@@ -23,8 +24,7 @@ function ProductCardWishlist({
     e.preventDefault();
     e.stopPropagation();
 
-    const token =
-      localStorage.getItem("token");
+    const token = getSessionToken("customer");
 
     if (!token) {
       toast("Please login first");

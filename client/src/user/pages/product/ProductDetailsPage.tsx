@@ -8,6 +8,7 @@ import { useProduct } from "../../features/products/hooks/useProduct";
 import { useAddToWishlist } from "../../features/wishlist/hooks/useAddToWishlist";
 import { useRemoveFromWishlist } from "../../features/wishlist/hooks/useRemoveFromWishlist";
 import { useWishlist } from "../../features/wishlist/hooks/useWishlist";
+import { getSessionToken } from "../../../auth/authStorage";
 import type { WishlistItem } from "../../features/wishlist/types/wishlist";
 import type { ProductVariant } from "../../../shared/types/product";
 
@@ -197,7 +198,7 @@ function ProductDetailsContent({ slug }: { slug: string }) {
   }, []);
 
   const handleBuyNow = () => {
-    const token = localStorage.getItem("token");
+    const token = getSessionToken("customer");
 
     if (!token) {
       toast("Please login to continue", { icon: "🔐" });
@@ -229,7 +230,7 @@ function ProductDetailsContent({ slug }: { slug: string }) {
 
   const handleAddToCart = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionToken("customer");
 
       if (!token) {
         toast("Please login to add items to cart", { icon: "🔐" });
@@ -277,7 +278,7 @@ function ProductDetailsContent({ slug }: { slug: string }) {
   );
 
   const handleWishlist = () => {
-    const token = localStorage.getItem("token");
+    const token = getSessionToken("customer");
 
     if (!token) {
       toast("Please login first", { icon: "🔒" });

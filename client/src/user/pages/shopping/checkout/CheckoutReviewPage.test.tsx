@@ -196,8 +196,9 @@ describe("CheckoutReviewPage with legacy shipping pricing", () => {
       },
     });
     mocks.openRazorpayCheckout.mockResolvedValue(undefined);
+    localStorage.setItem("tdm.customer.token", "checkout-customer-token");
     localStorage.setItem(
-      "user",
+      "tdm.customer.user",
       JSON.stringify({
         _id: "customer-1",
         email: "customer@example.test",

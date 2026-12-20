@@ -1,5 +1,5 @@
 
-import API from "../../api/axios";
+import { adminApi as API } from "../../api/axios";
 
 export type AdminOrderStatus =
   | "pending"

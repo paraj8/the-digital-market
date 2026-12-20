@@ -1,4 +1,4 @@
-import api from "../../api/axios";
+import { adminApi as api } from "../../api/axios";
 import type { Product } from "../../shared/types/product";
 import type { Category } from "../../shared/types/category";
 

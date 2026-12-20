@@ -13,6 +13,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
+import { getSessionUser } from "../../../../auth/authStorage";
 
 import CheckoutHeader from "../../../components/checkout/CheckoutHeader";
 import CheckoutDelivery from "../../../components/checkout/CheckoutDelivery";
@@ -347,31 +348,10 @@ function CheckoutReviewPage() {
       --------------------------------
       */
 
-      const storedUser =
-        localStorage.getItem("user");
-
-      if (!storedUser) {
+      const user = getSessionUser("customer");
+      if (!user) {
         throw new Error(
           "User information not found. Please login again."
-        );
-      }
-
-      let user: {
-        _id?: string;
-        id?: string;
-        fullName?: string;
-        name?: string;
-        email?: string;
-        phone?: string;
-      };
-
-      try {
-        user = JSON.parse(
-          storedUser
-        );
-      } catch {
-        throw new Error(
-          "Invalid user information. Please login again."
         );
       }
 

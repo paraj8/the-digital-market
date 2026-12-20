@@ -434,7 +434,10 @@ const setCustomerBlocked = async (
       role: "customer",
       deletedAt: null,
     },
-    { $set: { isBlocked } },
+    {
+      $set: { isBlocked },
+      $inc: { authVersion: 1 },
+    },
     { new: true, runValidators: true }
   )
     .select(CUSTOMER_FIELDS)

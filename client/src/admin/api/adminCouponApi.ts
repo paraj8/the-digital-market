@@ -1,4 +1,4 @@
-import API from "../../api/axios";
+import { adminApi as API } from "../../api/axios";
 import type { Coupon } from "../../shared/types/coupon";
 
 export interface AdminCouponsResponse {
