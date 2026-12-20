@@ -35,10 +35,6 @@ function MobileProductDetailsCard({
         </dd>
         <dt className="text-slate-400">Returnable</dt>
         <dd className="text-right">{product.returnable ? "Yes" : "No"}</dd>
-        <dt className="text-slate-400">COD</dt>
-        <dd className="text-right">
-          {product.codAvailable ? "Available" : "Unavailable"}
-        </dd>
       </dl>
     </div>
   );

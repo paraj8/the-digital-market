@@ -57,6 +57,8 @@ import AiAssistantPage from "../../user/pages/communication/ai/AiAssistantPage";
 import AddressesPage from "../../user/pages/account/addresses/AddressesPage";
 import SettingsPage from "../../user/pages/account/settings/SettingsPage";
 import OrderDetailsPage from "../../user/pages/shopping/orders/OrderDetailsPage";
+import PolicyPage from "../../user/pages/policies/PolicyPage";
+import ContactPage from "../../user/pages/policies/ContactPage";
 
 // =====================================
 // APP ROUTES
@@ -198,6 +200,30 @@ function AppRoutes() {
 
         {/* Customer storefront */}
         <Route element={<MainLayout />}>
+          <Route
+            path="/privacy-policy"
+            element={<PolicyPage slug="privacy-policy" />}
+          />
+          <Route
+            path="/terms"
+            element={<PolicyPage slug="terms" />}
+          />
+          <Route
+            path="/shipping-policy"
+            element={<PolicyPage slug="shipping-policy" />}
+          />
+          <Route
+            path="/return-policy"
+            element={<PolicyPage slug="return-policy" />}
+          />
+          <Route
+            path="/refund-policy"
+            element={<PolicyPage slug="refund-policy" />}
+          />
+          <Route
+            path="/contact"
+            element={<ContactPage />}
+          />
 
           {/* Home */}
           <Route

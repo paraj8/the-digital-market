@@ -1,5 +1,6 @@
 
 import { FiMail, FiArrowRight } from "react-icons/fi";
+import { supportEmailLink } from "../../../../config/businessInfo";
 
 function MobileNewsletter() {
   return (
@@ -88,92 +89,44 @@ function MobileNewsletter() {
               text-gray-400
             "
           >
-            Get updates about new products, special
-            offers, and the latest deals.
+            Interested in product news or offers? Contact us to ask about
+            marketing updates. Messages are sent only with your consent.
           </p>
 
-          {/* Form */}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-            }}
+          <a
+            href={supportEmailLink("Marketing preferences")}
             className="
               mt-3
-              w-full
-              max-w-sm
-              space-y-2
+              inline-flex
+              min-h-10
+              max-w-full
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              bg-gradient-to-r
+              from-violet-600
+              to-blue-600
+              px-4
+              text-xs
+              font-semibold
+              text-white
+              shadow-lg
+              shadow-violet-900/20
+              focus-visible:outline
+              focus-visible:outline-2
+              focus-visible:outline-offset-2
+              focus-visible:outline-violet-500
             "
           >
-            <div className="relative">
-              <FiMail
-                size={15}
-                className="
-                  pointer-events-none
-                  absolute
-                  left-3.5
-                  top-1/2
-                  -translate-y-1/2
-                  text-gray-500
-                "
-              />
+            <span className="min-w-0 break-words text-center">
+              Email support about marketing preferences
+            </span>
+            <FiArrowRight aria-hidden="true" size={15} />
+          </a>
 
-              <input
-                type="email"
-                placeholder="Enter your email"
-                aria-label="Email address"
-                required
-                className="
-                  h-10
-                  w-full
-                  rounded-xl
-                  border
-                  border-white/10
-                  bg-white/5
-                  pl-10
-                  pr-4
-                  text-xs
-                  text-white
-                  outline-none
-                  placeholder:text-gray-500
-                  transition
-                  focus:border-violet-500/50
-                  focus:bg-white/[0.07]
-                  focus:ring-2
-                  focus:ring-violet-500/10
-                "
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="
-                flex
-                h-10
-                w-full
-                items-center
-                justify-center
-                gap-2
-                rounded-xl
-                bg-gradient-to-r
-                from-violet-600
-                to-blue-600
-                text-xs
-                font-semibold
-                text-white
-                shadow-lg
-                shadow-violet-900/20
-                transition
-                active:scale-[0.98]
-              "
-            >
-              Subscribe
-              <FiArrowRight size={15} />
-            </button>
-          </form>
-
-          {/* Disclaimer */}
-          <p className="mt-2 text-[10px] text-gray-600">
-            No spam. Unsubscribe anytime.
+          <p className="mt-2 text-[10px] text-gray-400">
+            You can withdraw marketing consent by contacting support.
           </p>
         </div>
       </div>

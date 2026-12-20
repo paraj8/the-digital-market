@@ -115,13 +115,14 @@ function ShipmentReadinessPreview({
   const checks = [
     ["Payment", preview.paymentReady],
     ["Inventory", preview.inventoryReady],
+    ["Order snapshots", preview.snapshotsReady],
     ["Delivery address", preview.addressReady],
     ["Warehouse / pickup location", preview.warehouseReady],
     ["Package measurements", preview.packageMeasurementsReady],
   ] as const;
   return (
     <div className="space-y-3">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         {checks.map(([label, ready]) => (
           <div
             key={label}
@@ -173,6 +174,36 @@ function ShipmentReadinessPreview({
             <li key={blocker}>{blocker}</li>
           ))}
         </ul>
+      )}
+      {preview.diagnostics.length > 0 && (
+        <section
+          aria-label="Shipment technical diagnostics"
+          className="rounded-lg border border-white/5 bg-slate-950/40 p-3"
+        >
+          <p className="text-xs font-medium text-gray-300">
+            Technical diagnostics
+          </p>
+          <ul className="mt-2 space-y-2">
+            {preview.diagnostics.map((diagnostic, index) => (
+              <li
+                key={`${diagnostic.code}-${index}`}
+                className="text-xs text-gray-400"
+              >
+                <span className="font-mono text-amber-200">
+                  {diagnostic.code}
+                </span>
+                <span className="ml-2">{diagnostic.message}</span>
+                {(diagnostic.expected !== undefined ||
+                  diagnostic.actual !== undefined) && (
+                  <span className="ml-2">
+                    Expected: {String(diagnostic.expected ?? "—")} · Actual:{" "}
+                    {String(diagnostic.actual ?? "—")}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
         <p className="text-xs font-medium text-amber-200">

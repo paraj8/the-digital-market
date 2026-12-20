@@ -441,15 +441,24 @@ export interface AdminPickupReadinessGroup {
   schedulingEnabled: false;
 }
 
+export interface AdminShipmentReadinessDiagnostic {
+  code: string;
+  message: string;
+  expected?: string | boolean | null;
+  actual?: string | boolean | null;
+}
+
 export interface AdminShipmentReadinessPreview {
   orderId: string;
   paymentReady: boolean;
   inventoryReady: boolean;
+  snapshotsReady: boolean;
   addressReady: boolean;
   warehouseReady: boolean;
   packageMeasurementsReady: boolean;
   payloadReady: boolean;
   blockers: string[];
+  diagnostics: AdminShipmentReadinessDiagnostic[];
   shipmentReference: string | null;
   packageCount: number;
   shipmentCount: number;

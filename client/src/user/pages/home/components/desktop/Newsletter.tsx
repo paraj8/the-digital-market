@@ -1,4 +1,5 @@
 import { FiMail, FiArrowRight } from "react-icons/fi";
+import { supportEmailLink } from "../../../../config/businessInfo";
 
 function Newsletter() {
   return (
@@ -101,97 +102,46 @@ function Newsletter() {
               sm:text-base
             "
           >
-            Get updates about new products, special offers,
-            and the latest deals from The Digital Market.
+            Interested in product news or offers? Contact us to ask about
+            marketing updates. Messages are sent only with your consent.
           </p>
 
-          {/* Newsletter form */}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-            }}
+          <a
+            href={supportEmailLink("Marketing preferences")}
             className="
-              mx-auto
               mt-7
-              flex
-              max-w-xl
-              flex-col
-              gap-3
-              sm:flex-row
+              inline-flex
+              min-h-12
+              max-w-full
+              items-center
+              justify-center
+              gap-2
+              rounded-xl
+              bg-gradient-to-r
+              from-violet-600
+              to-blue-600
+              px-6
+              text-sm
+              font-semibold
+              text-white
+              shadow-lg
+              shadow-violet-900/20
+              transition
+              hover:opacity-90
+              focus-visible:outline
+              focus-visible:outline-2
+              focus-visible:outline-offset-2
+              focus-visible:outline-violet-500
             "
           >
-            <div className="relative flex-1">
-              <FiMail
-                size={17}
-                className="
-                  pointer-events-none
-                  absolute
-                  left-4
-                  top-1/2
-                  -translate-y-1/2
-                  text-gray-500
-                "
-              />
+            <span className="min-w-0 break-words">
+              Email support about marketing preferences
+            </span>
+            <FiArrowRight aria-hidden="true" size={16} />
+          </a>
 
-              <input
-                type="email"
-                placeholder="Enter your email address"
-                aria-label="Email address"
-                required
-                className="
-                  h-12
-                  w-full
-                  rounded-xl
-                  border
-                  border-white/10
-                  bg-white/5
-                  pl-11
-                  pr-4
-                  text-sm
-                  text-white
-                  outline-none
-                  placeholder:text-gray-500
-                  transition
-                  focus:border-violet-500/50
-                  focus:bg-white/[0.07]
-                  focus:ring-2
-                  focus:ring-violet-500/10
-                "
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="
-                inline-flex
-                h-12
-                items-center
-                justify-center
-                gap-2
-                rounded-xl
-                bg-gradient-to-r
-                from-violet-600
-                to-blue-600
-                px-6
-                text-sm
-                font-semibold
-                text-white
-                shadow-lg
-                shadow-violet-900/20
-                transition
-                duration-200
-                hover:-translate-y-0.5
-                hover:opacity-90
-                active:translate-y-0
-              "
-            >
-              Subscribe
-              <FiArrowRight size={16} />
-            </button>
-          </form>
-
-          <p className="mt-4 text-xs text-gray-600">
-            No spam. Unsubscribe anytime.
+          <p className="mt-4 text-xs text-gray-400">
+            You can withdraw marketing consent by contacting support.
           </p>
         </div>
       </div>

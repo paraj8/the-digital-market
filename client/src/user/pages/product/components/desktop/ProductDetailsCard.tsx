@@ -43,10 +43,6 @@ function ProductDetailsCard({
           <span className="text-slate-400">Returnable</span>
           <span>{product.returnable ? "Yes" : "No"}</span>
         </div>
-        <div className="flex justify-between">
-          <span className="text-slate-400">COD</span>
-          <span>{product.codAvailable ? "Available" : "Unavailable"}</span>
-        </div>
       </div>
     </div>
   );

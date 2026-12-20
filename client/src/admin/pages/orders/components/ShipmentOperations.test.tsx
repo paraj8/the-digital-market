@@ -52,11 +52,13 @@ const readinessPreview: AdminShipmentReadinessPreview = {
   orderId: "order-1",
   paymentReady: true,
   inventoryReady: true,
+  snapshotsReady: true,
   addressReady: true,
   warehouseReady: true,
   packageMeasurementsReady: true,
   payloadReady: true,
   blockers: [],
+  diagnostics: [],
   shipmentReference: "dlv_test",
   packageCount: 1,
   shipmentCount: 1,
@@ -171,6 +173,32 @@ const renderOperations = () => {
 };
 
 describe("ShipmentOperations", () => {
+  it("shows sanitized shipment readiness reason codes to administrators", async () => {
+    vi.mocked(getOrderShipments).mockResolvedValue({ data: [] } as never);
+    vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+      data: {
+        ...readinessPreview,
+        inventoryReady: false,
+        snapshotsReady: false,
+        diagnostics: [
+          {
+            code: "RESERVATION_NOT_CONSUMED",
+            message: "The saved inventory reservation has not been consumed.",
+            expected: "consumed",
+            actual: "active",
+          },
+        ],
+      },
+    } as never);
+    vi.mocked(getCourierCapabilities).mockResolvedValue({
+      data: [courierCapabilities],
+    } as never);
+
+    renderOperations();
+    expect(await screen.findByText("RESERVATION_NOT_CONSUMED")).toBeTruthy();
+    expect(screen.getByText(/Expected: consumed · Actual: active/)).toBeTruthy();
+  });
+
   it("shows the live booking summary and waits for explicit administrator confirmation", async () => {
     vi.mocked(getOrderShipments).mockResolvedValue({ data: [] } as never);
     vi.mocked(getShipmentReadinessPreview).mockResolvedValue({

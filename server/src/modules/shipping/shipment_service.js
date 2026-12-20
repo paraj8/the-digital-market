@@ -42,10 +42,20 @@ const ID_FIELDS = [
 const createShipmentError = (
   message,
   statusCode = 409,
-  code = "SHIPMENT_INVALID"
-) => new ShippingError(message, statusCode, code);
+  code = "SHIPMENT_INVALID",
+  diagnosticValues = null
+) => {
+  const error = new ShippingError(message, statusCode, code);
+  if (diagnosticValues) {
+    error.diagnosticValues = diagnosticValues;
+  }
+  return error;
+};
 
-const idString = (value) => (value == null ? null : String(value));
+const idString = (value) => {
+  const reference = value?._id ?? value;
+  return reference == null ? null : String(reference);
+};
 
 const sameReference = (left, right) =>
   idString(left?._id ?? left) === idString(right?._id ?? right);
@@ -146,19 +156,137 @@ const allocationKey = ({
 
 const aggregateAllocations = (allocations, getKey) => {
   const totals = new Map();
-  for (const allocation of allocations || []) {
+  for (const [index, allocation] of (allocations || []).entries()) {
     const key = getKey(allocation);
     const quantity = Number(allocation.quantity);
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw createShipmentError(
         "Saved warehouse allocation details are invalid.",
         409,
-        "SHIPMENT_ALLOCATION_INVALID"
+        "SHIPMENT_ALLOCATION_INVALID",
+        {
+          expected: "positive whole-number quantity",
+          actual: `allocation ${index}: ${String(allocation.quantity ?? "missing")}`,
+        }
       );
     }
     totals.set(key, (totals.get(key) || 0) + quantity);
   }
   return totals;
+};
+
+const getReservationReadinessDiagnostics = (order, reservation) => {
+  const diagnostics = [];
+  const add = (code, message, expected, actual) => {
+    diagnostics.push({ code, message, expected, actual });
+  };
+  if (!reservation) {
+    add(
+      "RESERVATION_NOT_FOUND",
+      "No inventory reservation was found for this order.",
+      "one matching reservation",
+      "missing"
+    );
+    return diagnostics;
+  }
+  if (order.reservationRequired !== true) {
+    add(
+      "RESERVATION_NOT_REQUIRED",
+      "The saved order does not record a required inventory reservation.",
+      true,
+      order.reservationRequired ?? null
+    );
+  }
+  if (order.inventoryStatus !== "deducted") {
+    add(
+      "INVENTORY_SNAPSHOT_MISMATCH",
+      "The order inventory status does not show a completed deduction.",
+      "deducted",
+      order.inventoryStatus ?? null
+    );
+  }
+  if (!order.inventoryReservation) {
+    add(
+      "RESERVATION_REFERENCE_MISSING",
+      "The order does not reference its inventory reservation.",
+      "reservation ID",
+      "missing"
+    );
+  } else if (idString(order.inventoryReservation) !== idString(reservation._id)) {
+    add(
+      "RESERVATION_REFERENCE_MISMATCH",
+      "The order reservation reference does not match the saved reservation.",
+      "matching reservation ID",
+      "different reservation ID"
+    );
+  }
+  if (idString(reservation.order) !== idString(order._id)) {
+    add(
+      "RESERVATION_ORDER_MISMATCH",
+      "The saved reservation belongs to a different order.",
+      "matching order ID",
+      "different order ID"
+    );
+  }
+  if (reservation.status !== "consumed") {
+    add(
+      "RESERVATION_NOT_CONSUMED",
+      "The saved inventory reservation has not been consumed.",
+      "consumed",
+      reservation.status ?? null
+    );
+  }
+  if (!reservation.consumedAt) {
+    add(
+      "RESERVATION_CONSUMPTION_TIMESTAMP_MISSING",
+      "The consumed reservation has no recorded consumption time.",
+      "consumed timestamp",
+      "missing"
+    );
+  }
+  return diagnostics;
+};
+
+const getSnapshotReadinessDiagnostic = (error) => {
+  const diagnosticByErrorCode = {
+    SHIPMENT_QUOTE_INVALID: [
+      "QUOTE_SNAPSHOT_MISMATCH",
+      "The saved quote is not bound to this order.",
+    ],
+    SHIPMENT_DESTINATION_MISMATCH: [
+      "DESTINATION_SNAPSHOT_MISMATCH",
+      "The saved order destination does not match the shipping quote.",
+    ],
+    SHIPMENT_ALLOCATION_MISMATCH: [
+      "WAREHOUSE_ALLOCATION_MISMATCH",
+      "Consumed reservation allocations do not match quoted allocations.",
+    ],
+    SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH: [
+      "WAREHOUSE_SNAPSHOT_MISMATCH",
+      "The saved reservation warehouse snapshot does not match the quote.",
+    ],
+    SHIPMENT_PACKAGE_ALLOCATION_MISMATCH: [
+      "PACKAGE_CONTENTS_MISMATCH",
+      "Saved package contents do not match allocated order quantities.",
+    ],
+    SHIPMENT_PACKAGE_MEASUREMENTS_INVALID: [
+      "PACKAGE_MEASUREMENTS_INVALID",
+      "Saved package weights or dimensions are invalid.",
+    ],
+    SHIPMENT_ALLOCATION_INVALID: [
+      "ALLOCATION_INVALID",
+      "A saved allocation has an invalid quantity.",
+    ],
+    SHIPMENT_QUOTE_ASSUMPTIONS_CHANGED: [
+      "QUOTE_SNAPSHOT_MISMATCH",
+      "The saved shipment snapshot does not match the shipping quote.",
+    ],
+  };
+  const [code, message] = diagnosticByErrorCode[error?.code] || [
+    "ORDER_SNAPSHOT_MISMATCH",
+    "Saved order, reservation, quote, or package snapshots do not reconcile.",
+  ];
+  return { code, message, ...(error?.diagnosticValues || {}) };
 };
 
 const getShipmentReadinessPreview = async (
@@ -203,6 +331,7 @@ const getShipmentReadinessPreview = async (
       reservation?.status === "consumed" &&
       reservation?.consumedAt
   );
+  const diagnostics = getReservationReadinessDiagnostics(order, reservation);
   const destination = quote?.destination;
   const addressReady = Boolean(
     destination &&
@@ -239,18 +368,24 @@ const getShipmentReadinessPreview = async (
           quote
         );
       }
-    } catch {
+    } catch (error) {
       snapshotReady = false;
       groups = [];
+      diagnostics.push(getSnapshotReadinessDiagnostic(error));
     }
   } else {
     snapshotReady = false;
+    diagnostics.push({
+      code: "PACKAGE_PLAN_MISSING",
+      message: "A saved shipping quote with at least one package is required.",
+    });
   }
   if (paymentReady && inventoryReady && orderLifecycleReady) {
     try {
       assertShipmentEligibility({ order, quote, reservation });
-    } catch {
+    } catch (error) {
       snapshotReady = false;
+      diagnostics.push(getSnapshotReadinessDiagnostic(error));
     }
   }
 
@@ -286,10 +421,10 @@ const getShipmentReadinessPreview = async (
         prepared.payload = null;
       }
       if (!inventoryReady || !snapshotReady || !orderLifecycleReady) {
-        prepared.inventoryReady = false;
         prepared.payloadReady = false;
         prepared.payload = null;
         if (!inventoryReady) {
+          prepared.inventoryReady = false;
           prepared.blockers.push(
             "A matching consumed inventory reservation is required."
           );
@@ -440,7 +575,9 @@ const getShipmentReadinessPreview = async (
   return {
     orderId: String(order._id),
     paymentReady,
-    inventoryReady: inventoryReady && snapshotReady,
+    inventoryReady,
+    snapshotsReady: snapshotReady,
+    diagnostics,
     addressReady,
     warehouseReady,
     packageMeasurementsReady,
@@ -588,7 +725,18 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
     throw createShipmentError(
       "The consumed reservation does not match the quoted warehouse allocations.",
       409,
-      "SHIPMENT_ALLOCATION_MISMATCH"
+      "SHIPMENT_ALLOCATION_MISMATCH",
+      {
+        expected: `${quoteTotals.size} allocation group(s), ${
+          [...quoteTotals.values()].reduce((sum, quantity) => sum + quantity, 0)
+        } unit(s)`,
+        actual: `${reservationTotals.size} allocation group(s), ${
+          [...reservationTotals.values()].reduce(
+            (sum, quantity) => sum + quantity,
+            0
+          )
+        } unit(s)`,
+      }
     );
   }
   const reservationByKey = new Map(
@@ -614,19 +762,39 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       warehouseId: reserved?.warehouse,
       ...reserved?.warehouseSnapshot,
     });
-    if (
-      Number(allocation.warehouse?.quantity) !== allocation.quantity ||
-      !item ||
-      item.inventoryMode !== "warehouse" ||
-      idString(item.product) !== idString(allocation.productId) ||
-      idString(item.variantId) !== idString(allocation.variantId) ||
-      !reserved ||
+    const mismatchFields = [];
+    if (Number(allocation.warehouse?.quantity) !== allocation.quantity) {
+      mismatchFields.push("quoted warehouse quantity");
+    }
+    if (!item) {
+      mismatchFields.push("order item");
+    } else {
+      if (item.inventoryMode !== "warehouse") {
+        mismatchFields.push("order inventory mode");
+      }
+      if (idString(item.product) !== idString(allocation.productId)) {
+        mismatchFields.push("product reference");
+      }
+      if (idString(item.variantId) !== idString(allocation.variantId)) {
+        mismatchFields.push("variant reference");
+      }
+    }
+    if (!reserved) {
+      mismatchFields.push("reservation allocation");
+    } else if (
       JSON.stringify(quoteWarehouse) !== JSON.stringify(reservedWarehouse)
     ) {
+      mismatchFields.push("warehouse snapshot");
+    }
+    if (mismatchFields.length > 0) {
       throw createShipmentError(
         "The reservation warehouse snapshot does not match the saved quote.",
         409,
-        "SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH"
+        "SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH",
+        {
+          expected: "all order, reservation, and quote references match",
+          actual: `mismatch: ${mismatchFields.join(", ")}`,
+        }
       );
     }
   }
@@ -651,7 +819,11 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
     throw createShipmentError(
       "The saved package plan does not match the warehouse allocation.",
       409,
-      "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH"
+      "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH",
+      {
+        expected: "package quantities do not exceed quoted allocations",
+        actual: "one or more package allocation quantities exceed their quote",
+      }
     );
   }
   for (const [index, item] of (order.items || []).entries()) {
@@ -671,26 +843,37 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       throw createShipmentError(
         "The saved warehouse allocations and package plan do not match the order items.",
         409,
-        "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH"
+        "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH",
+        {
+          expected: `order item ${index} allocation=${
+            item.inventoryMode === "warehouse" ? item.quantity : 0
+          }, package=${expectedPackageQuantity}`,
+          actual: `order item ${index} allocation=${allocatedQuantity}, package=${packagedQuantity}`,
+        }
       );
     }
   }
   for (const packageItem of packages) {
-    if (
-      ![
-        packageItem.actualWeightKg,
-        packageItem.volumetricWeightKg,
-        packageItem.chargeableWeightKg,
-        packageItem.lengthCm,
-        packageItem.widthCm,
-        packageItem.heightCm,
-        packageItem.volumeCm3,
-      ].every((value) => Number.isFinite(value) && value > 0)
-    ) {
+    const invalidMeasurements = [
+      ["actualWeightKg", packageItem.actualWeightKg],
+      ["volumetricWeightKg", packageItem.volumetricWeightKg],
+      ["chargeableWeightKg", packageItem.chargeableWeightKg],
+      ["lengthCm", packageItem.lengthCm],
+      ["widthCm", packageItem.widthCm],
+      ["heightCm", packageItem.heightCm],
+      ["volumeCm3", packageItem.volumeCm3],
+    ].filter(([, value]) => !Number.isFinite(value) || value <= 0);
+    if (invalidMeasurements.length > 0) {
       throw createShipmentError(
         "A package has invalid weight or dimensions.",
         409,
-        "SHIPMENT_PACKAGE_MEASUREMENTS_INVALID"
+        "SHIPMENT_PACKAGE_MEASUREMENTS_INVALID",
+        {
+          expected: "all package weights and dimensions are positive numbers",
+          actual: `invalid fields: ${invalidMeasurements
+            .map(([field]) => field)
+            .join(", ")}`,
+        }
       );
     }
   }
@@ -775,24 +958,41 @@ const assertShipmentMatchesQuote = (shipment, quote) => {
   const savedPackages = (shipment.packages || [])
     .map(packageSignature)
     .sort((left, right) => left.packageNumber - right.packageNumber);
-  if (
-    !sameReference(shipment.quote, quote._id) ||
-    JSON.stringify(quotePackages) !== JSON.stringify(savedPackages) ||
-    !quoteAllocation ||
+  const mismatchFields = [];
+  if (!sameReference(shipment.quote, quote._id)) {
+    mismatchFields.push("quote reference");
+  }
+  if (JSON.stringify(quotePackages) !== JSON.stringify(savedPackages)) {
+    mismatchFields.push("package snapshot");
+  }
+  if (!quoteAllocation) {
+    mismatchFields.push("warehouse allocation");
+  } else if (
     JSON.stringify(comparableWarehouse(shipment.warehouse)) !==
-      JSON.stringify(
-        comparableWarehouse({
-          warehouseId,
-          ...quoteAllocation.warehouse,
-        })
-      ) ||
-    JSON.stringify(comparableDestination(shipment.destination)) !==
-      JSON.stringify(comparableDestination(quote.destination))
+    JSON.stringify(
+      comparableWarehouse({
+        warehouseId,
+        ...quoteAllocation.warehouse,
+      })
+    )
   ) {
+    mismatchFields.push("warehouse snapshot");
+  }
+  if (
+    JSON.stringify(comparableDestination(shipment.destination)) !==
+    JSON.stringify(comparableDestination(quote.destination))
+  ) {
+    mismatchFields.push("destination snapshot");
+  }
+  if (mismatchFields.length > 0) {
     throw createShipmentError(
       "The shipment snapshot no longer matches the saved quote.",
       409,
-      "SHIPMENT_QUOTE_ASSUMPTIONS_CHANGED"
+      "SHIPMENT_QUOTE_ASSUMPTIONS_CHANGED",
+      {
+        expected: "quote, package, warehouse, and destination snapshots match",
+        actual: `mismatch: ${mismatchFields.join(", ")}`,
+      }
     );
   }
 };
