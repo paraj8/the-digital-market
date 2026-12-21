@@ -14,12 +14,20 @@ import ProfileDropdown from "./ProfileDropdown";
 import { useCart } from "../../../features/cart/hooks/useCart";
 import { useWishlist } from "../../../features/wishlist/hooks/useWishlist";
 import { useAuthSession } from "../../../../auth/authSessionContext";
+import useDismissibleDropdown from "../../../../shared/hooks/useDismissibleDropdown";
 
 function NavActions() {
   const navigate = useNavigate();
   const { customerToken, customerUser, customerValidating } = useAuthSession();
 
   const [open, setOpen] = useState(false);
+  const { triggerRef, dropdownRef } = useDismissibleDropdown<
+    HTMLButtonElement,
+    HTMLDivElement
+  >(
+    open,
+    () => setOpen(false)
+  );
 
   const user = customerUser && !customerValidating
     ? {
@@ -132,7 +140,11 @@ function NavActions() {
         {user ? (
           <>
             <button
-              onClick={() => setOpen(!open)}
+              ref={triggerRef}
+              type="button"
+              aria-expanded={open}
+              aria-haspopup="true"
+              onClick={() => setOpen((current) => !current)}
               className="
                 flex
                 h-10
@@ -157,6 +169,7 @@ function NavActions() {
               <ProfileDropdown
                 user={user}
                 onClose={() => setOpen(false)}
+                dropdownRef={dropdownRef}
               />
             )}
           </>

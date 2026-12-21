@@ -139,8 +139,8 @@ export interface Product {
   salesCount: number;
 
   // Ratings
-  ratingsAverage: number;
-  ratingsCount: number;
+  ratingsAverage?: number | null;
+  ratingsCount?: number | null;
 
   // SEO
   seoTitle: string;

@@ -1,11 +1,11 @@
 import {
-  useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
+import { useId } from "react";
 
 import { FiChevronDown } from "react-icons/fi";
+import useDismissibleDropdown from "../../../shared/hooks/useDismissibleDropdown";
 
 interface FilterDropdownProps<T> {
   title: string;
@@ -37,41 +37,20 @@ function FilterDropdown<T>({
 }: FilterDropdownProps<T>) {
   const [open, setOpen] =
     useState(false);
+  const dropdownId = useId();
+  const { triggerRef, dropdownRef } = useDismissibleDropdown<
+    HTMLButtonElement,
+    HTMLDivElement
+  >(
+    open,
+    () => setOpen(false)
+  );
 
   const [search, setSearch] =
     useState("");
 
   const [tempSelected, setTempSelected] =
     useState<string[]>(selected);
-
-  const dropdownRef =
-    useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleOutside = (
-      e: MouseEvent
-    ) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(
-          e.target as Node
-        )
-      ) {
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener(
-      "mousedown",
-      handleOutside
-    );
-
-    return () =>
-      document.removeEventListener(
-        "mousedown",
-        handleOutside
-      );
-  }, []);
 
   const filteredItems =
     useMemo(() => {
@@ -117,12 +96,16 @@ function FilterDropdown<T>({
 
 return (
   <div
-    ref={dropdownRef}
     className="relative"
   >
     {/* Trigger */}
 
 <button
+  ref={triggerRef}
+  type="button"
+  aria-expanded={open}
+  aria-controls={dropdownId}
+  aria-haspopup="true"
   onClick={() => {
     if (!open) {
       setTempSelected(selected);
@@ -168,6 +151,8 @@ return (
 
     {open && (
       <div
+        ref={dropdownRef}
+        id={dropdownId}
         className="
           absolute
           left-0

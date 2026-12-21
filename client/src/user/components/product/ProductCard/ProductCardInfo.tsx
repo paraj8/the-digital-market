@@ -1,6 +1,5 @@
-import { FiStar } from "react-icons/fi";
-
 import type { Product } from "../../../../shared/types/product";
+import ProductRating from "../ProductRating";
 
 interface ProductCardInfoProps {
   product: Product;
@@ -48,19 +47,18 @@ function ProductCardInfo({
         </p>
       )}
 
-      <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-        <span className="inline-flex items-center gap-1 text-amber-400">
-          <FiStar size={13} className="fill-current" />
-          {product.ratingsCount > 0
-            ? `${product.ratingsAverage.toFixed(1)} (${product.ratingsCount})`
-            : "No ratings"}
-        </span>
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 text-xs">
+        <ProductRating
+          ratingsAverage={product.ratingsAverage}
+          ratingsCount={product.ratingsCount}
+          size="compact"
+        />
         <span
-          className={
+          className={`pt-0.5 text-right ${
             isAvailable
               ? "text-emerald-400"
               : "text-red-400"
-          }
+          }`}
         >
           {isBackorder
             ? "Backorder"

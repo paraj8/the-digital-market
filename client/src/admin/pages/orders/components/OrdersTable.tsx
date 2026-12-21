@@ -1,4 +1,5 @@
 
+import { useState } from "react";
 import OrderRow from "./OrderRow";
 import OrderStatusBadge from "./OrderStatusBadge";
 import OrderActionsMenu from "./OrderActionsMenu";
@@ -27,6 +28,14 @@ function OrdersTable({
   onUpdateStatus,
   updating,
 }: OrdersTableProps) {
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  const updateMenuState = (id: string, open: boolean) => {
+    setOpenMenuId((current) =>
+      open ? id : current === id ? null : current
+    );
+  };
+
   return (
     <>
       <div className="space-y-3 md:hidden">
@@ -94,6 +103,10 @@ function OrdersTable({
                   updating={updating}
                   onUpdateStatus={onUpdateStatus}
                   onView={onView}
+                  open={openMenuId === `mobile:${order._id}`}
+                  onOpenChange={(open) =>
+                    updateMenuState(`mobile:${order._id}`, open)
+                  }
                 />
               </div>
             </article>
@@ -182,6 +195,10 @@ function OrdersTable({
                   }
                   updating={updating}
                   onView={onView}
+                  open={openMenuId === `desktop:${order._id}`}
+                  onOpenChange={(open) =>
+                    updateMenuState(`desktop:${order._id}`, open)
+                  }
                 />
               ))
             ) : (
