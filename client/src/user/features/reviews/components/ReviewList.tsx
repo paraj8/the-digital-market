@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useProductReviews } from "../hooks/useProductReviews";
 import RatingStars from "./RatingStars";
 import ReviewCard from "./ReviewCard";
+import ProductRating from "../../../components/product/ProductRating";
 
 interface ReviewListProps {
   productId: string;
@@ -72,7 +73,12 @@ function ReviewList({ productId }: ReviewListProps) {
               <span className="text-3xl font-bold text-white">
                 {averageRating.toFixed(1)}
               </span>
-              <RatingStars rating={Math.round(averageRating)} size="md" />
+              <ProductRating
+                ratingsAverage={averageRating}
+                ratingsCount={totalReviews}
+                size="large"
+                showLabel={false}
+              />
             </div>
             <p className="mt-1 text-sm text-slate-400">
               Based on {totalReviews} review{totalReviews === 1 ? "" : "s"}

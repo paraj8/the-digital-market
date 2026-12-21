@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Range, getTrackBackground } from "react-range";
 import { FiChevronDown } from "react-icons/fi";
+import useDismissibleDropdown from "../../../../../shared/hooks/useDismissibleDropdown";
 
 
 export interface PriceValue {
@@ -26,40 +27,18 @@ function PriceFilter({
   onApply,
 }: PriceFilterProps) {
   const [open, setOpen] = useState(false);
-
-  const dropdownRef =
-    useRef<HTMLDivElement>(null);
+  const { triggerRef, dropdownRef } = useDismissibleDropdown<
+    HTMLButtonElement,
+    HTMLDivElement
+  >(
+    open,
+    () => setOpen(false)
+  );
 
   const [values, setValues] = useState([
     value.minPrice ?? min,
     value.maxPrice ?? max,
   ]);
-
-    useEffect(() => {
-    const handleOutside = (
-      event: MouseEvent
-    ) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(
-          event.target as Node
-        )
-      ) {
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener(
-      "mousedown",
-      handleOutside
-    );
-
-    return () =>
-      document.removeEventListener(
-        "mousedown",
-        handleOutside
-      );
-  }, []);
 
   const handleOpen = () => {
     if (!open) {
@@ -96,11 +75,12 @@ function PriceFilter({
   `₹${price.toLocaleString("en-IN")}`;
 
     return (
-    <div
-      ref={dropdownRef}
-      className="relative"
-    >
+    <div className="relative">
       <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="true"
         onClick={handleOpen}
         className="
           flex
@@ -142,6 +122,7 @@ function PriceFilter({
 {/*============ Dropdown ===============*/}
             {open && (
         <div
+          ref={dropdownRef}
           className="
             absolute
             left-0

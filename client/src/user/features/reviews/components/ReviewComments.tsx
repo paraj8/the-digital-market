@@ -8,6 +8,7 @@ import type { ReviewComment } from "../types/review";
 import { getStoredUserId } from "../utils/reviewAuth";
 import ReviewCommentItem from "./ReviewCommentItem";
 import { getSessionToken } from "../../../../auth/authStorage";
+import useDismissibleDropdown from "../../../../shared/hooks/useDismissibleDropdown";
 
 interface ReviewCommentsProps {
   reviewId: string;
@@ -18,6 +19,13 @@ function ReviewComments({ reviewId, productId }: ReviewCommentsProps) {
   const [page, setPage] = useState(1);
   const [content, setContent] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const { triggerRef, dropdownRef } = useDismissibleDropdown<
+    HTMLButtonElement,
+    HTMLDivElement
+  >(
+    menuOpen,
+    () => setMenuOpen(false)
+  );
   const [manageMode, setManageMode] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -161,6 +169,7 @@ function ReviewComments({ reviewId, productId }: ReviewCommentsProps) {
         {isReviewOwner ? (
           <div className="relative">
             <button
+              ref={triggerRef}
               type="button"
               aria-label="Manage comments"
               aria-expanded={menuOpen}
@@ -170,7 +179,7 @@ function ReviewComments({ reviewId, productId }: ReviewCommentsProps) {
               <FiMoreVertical aria-hidden="true" />
             </button>
             {menuOpen ? (
-              <div className="absolute right-0 top-full z-20 mt-2 w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-white/10 bg-[#0B1220] p-2 shadow-2xl">
+              <div ref={dropdownRef} className="absolute right-0 top-full z-20 mt-2 w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-white/10 bg-[#0B1220] p-2 shadow-2xl">
                 <p className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
                   Manage comments
                 </p>

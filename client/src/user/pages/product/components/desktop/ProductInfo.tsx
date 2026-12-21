@@ -6,6 +6,7 @@ import ProductVariantPrice from "../shared/ProductVariantPrice";
 import ProductVariantSelector from "../shared/ProductVariantSelector";
 import ProductQuantitySelector from "../shared/ProductQuantitySelector";
 import ProductStock from "../shared/ProductStock";
+import ProductRating from "../../../../components/product/ProductRating";
 
 interface ProductInfoProps {
   product: Product;
@@ -47,6 +48,11 @@ function ProductInfo({
       <h1 className="mt-2 text-3xl font-bold">
         {product.title}
       </h1>
+      <ProductRating
+        className="mt-3"
+        ratingsAverage={product.ratingsAverage}
+        ratingsCount={product.ratingsCount}
+      />
 
       {product.hasVariants && (
         <ProductVariantSelector

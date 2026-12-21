@@ -17,6 +17,8 @@ interface OrderRowProps {
 
   updating: boolean;
   onView: (orderId: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 function OrderRow({
@@ -24,6 +26,8 @@ function OrderRow({
   onUpdateStatus,
   updating,
   onView,
+  open,
+  onOpenChange,
 }: OrderRowProps) {
   const date = new Date(
     order.createdAt
@@ -131,6 +135,8 @@ function OrderRow({
           updating={updating}
           onUpdateStatus={onUpdateStatus}
           onView={onView}
+          open={open}
+          onOpenChange={onOpenChange}
         />
       </td>
     </tr>

@@ -13,6 +13,7 @@ import type { WishlistItem } from "../../../features/wishlist/types/wishlist";
 import {
   useRemoveFromWishlist,
 } from "../../../features/wishlist/hooks/useRemoveFromWishlist";
+import ProductRating from "../../../components/product/ProductRating";
 
 function WishlistPage() {
   const { data, isLoading } = useWishlist();
@@ -111,6 +112,13 @@ function WishlistPage() {
               <p className="mt-1 text-slate-400">
                 {item.product.brand}
               </p>
+
+              <ProductRating
+                className="mt-2"
+                size="compact"
+                ratingsAverage={item.product.ratingsAverage}
+                ratingsCount={item.product.ratingsCount}
+              />
 
               {/* Price */}
               <div className="mt-3 flex items-center gap-3">

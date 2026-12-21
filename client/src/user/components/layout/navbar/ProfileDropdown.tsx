@@ -11,6 +11,7 @@ import {
 
 import { useNavigate } from "react-router-dom";
 import { clearSession } from "../../../../auth/authStorage";
+import type { RefObject } from "react";
 
 type Props = {
   user: {
@@ -18,11 +19,13 @@ type Props = {
     email: string;
   };
   onClose: () => void;
+  dropdownRef: RefObject<HTMLDivElement | null>;
 };
 
 function ProfileDropdown({
   user,
   onClose,
+  dropdownRef,
 }: Props) {
   const navigate = useNavigate();
 
@@ -40,6 +43,7 @@ function ProfileDropdown({
 
   return (
     <div
+      ref={dropdownRef}
       className="
         absolute
         right-0

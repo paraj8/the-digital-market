@@ -1,4 +1,5 @@
 import { useState } from "react";
+import useDismissibleDropdown from "../../../../shared/hooks/useDismissibleDropdown";
 
 import type {
   AdminOrder,
@@ -13,6 +14,8 @@ interface OrderActionsMenuProps {
     orderStatus: AdminOrderStatus
   ) => Promise<unknown>;
   onView: (orderId: string) => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const getErrorMessage = (error: unknown) => {
@@ -40,15 +43,30 @@ function OrderActionsMenu({
   updating,
   onUpdateStatus,
   onView,
+  open,
+  onOpenChange,
 }: OrderActionsMenuProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const menuOpen = open ?? internalOpen;
   const [confirmCancellation, setConfirmCancellation] = useState(false);
   const [actionError, setActionError] = useState("");
+  const setMenuOpen = (nextOpen: boolean) => {
+    if (open === undefined) {
+      setInternalOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
+  const { triggerRef, dropdownRef } = useDismissibleDropdown<
+    HTMLButtonElement,
+    HTMLDivElement
+  >(menuOpen, () => setMenuOpen(false));
 
   const updateStatus = async (status: AdminOrderStatus) => {
     setActionError("");
     try {
       await onUpdateStatus(order._id, status);
       setConfirmCancellation(false);
+      setMenuOpen(false);
     } catch (error) {
       setActionError(getErrorMessage(error));
     }
@@ -56,14 +74,22 @@ function OrderActionsMenu({
 
   return (
     <>
-      <details className="relative">
-        <summary
+      <div className="relative">
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-expanded={menuOpen}
+          aria-haspopup="true"
+          onClick={() => setMenuOpen(!menuOpen)}
           className="list-none cursor-pointer rounded-lg border border-white/10 px-3 py-2 text-center text-xs text-gray-200 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-violet-500"
           aria-label={`Actions for order ${order._id.slice(-8)}`}
         >
           Actions
-        </summary>
-        <div className="absolute right-0 z-20 mt-2 w-64 space-y-2 rounded-xl border border-white/10 bg-slate-950 p-3 text-left shadow-xl">
+        </button>
+        {menuOpen && <div
+          ref={dropdownRef}
+          className="absolute right-0 z-20 mt-2 w-64 space-y-2 rounded-xl border border-white/10 bg-slate-950 p-3 text-left shadow-xl"
+        >
           {order.orderStatus === "pending" && (
             <div className="space-y-1">
               <button
@@ -92,6 +118,7 @@ function OrderActionsMenu({
                 }
                 onClick={() => {
                   setActionError("");
+                  setMenuOpen(false);
                   setConfirmCancellation(true);
                 }}
                 className="w-full rounded-lg px-3 py-2 text-left text-sm text-red-300 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50"
@@ -124,7 +151,10 @@ function OrderActionsMenu({
           )}
           <button
             type="button"
-            onClick={() => onView(order._id)}
+            onClick={() => {
+              onView(order._id);
+              setMenuOpen(false);
+            }}
             className="w-full rounded-lg px-3 py-2 text-left text-sm text-violet-200 hover:bg-violet-500/10"
           >
             View order details
@@ -134,8 +164,8 @@ function OrderActionsMenu({
               {actionError}
             </p>
           )}
-        </div>
-      </details>
+        </div>}
+      </div>
 
       {confirmCancellation && (
         <div
