@@ -187,6 +187,38 @@ const packageSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const packageRateEstimateSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      required: true,
+    },
+    providerId: { type: String, required: true },
+    estimatedCostPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    customerShippingChargePaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    currency: { type: String, required: true, match: /^[A-Z]{3}$/ },
+    estimatedDeliveryDays: { type: Number, default: null, min: 0 },
+  },
+  { _id: false }
+);
+
 const providerOptionSchema = new mongoose.Schema(
   {
     providerId: { type: String, required: true },
@@ -260,6 +292,11 @@ const shippingQuoteSchema = new mongoose.Schema(
         default: [],
         immutable: true,
       },
+    },
+    packageRateEstimates: {
+      type: [packageRateEstimateSchema],
+      default: [],
+      immutable: true,
     },
     providerOptions: {
       type: [providerOptionSchema],

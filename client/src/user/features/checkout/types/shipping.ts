@@ -26,6 +26,17 @@ export interface ShippingPackage {
   warehouseCode: string;
   quantity: number;
   shippingChargeType?: "free" | "charge";
+  contents?: {
+    orderItemIndex: number;
+    productId: string;
+    variantId: string | null;
+    sku: string;
+    quantity: number;
+    unitWeightKg: number;
+    unitLengthCm: number;
+    unitWidthCm: number;
+    unitHeightCm: number;
+  }[];
   actualWeightKg: number;
   volumetricWeightKg: number;
   chargeableWeightKg: number;
@@ -166,6 +177,7 @@ export interface ShippingQuoteResponse {
     packingNote: string;
     packages: ShippingPackage[];
   };
+  packageCount?: number;
   providerOptions: ShippingProviderOption[];
   selectedCourier: string | null;
   selectionReason: string;

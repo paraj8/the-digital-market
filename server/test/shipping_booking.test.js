@@ -838,7 +838,7 @@ test("saved labels are downloaded through the provider boundary without exposing
   assert.equal(document.data.subarray(0, 5).toString("ascii"), "%PDF-");
 });
 
-test("shipment readiness classifies a multi-package warehouse group without activation", async () => {
+test("shipment readiness splits same-warehouse parcels into independent bookings", async () => {
   const fixture = makeFixture();
   const warehouseAllocation = fixture.quote.allocations[0];
   warehouseAllocation.quantity = 2;
@@ -856,9 +856,14 @@ test("shipment readiness classifies a multi-package warehouse group without acti
   });
   const preview = await service.getShipmentReadinessPreview(fixture.order._id);
   assert.equal(preview.packageCount, 2);
-  assert.equal(preview.classification, "potential_multi_piece");
-  assert.equal(preview.groups[0].packageCount, 2);
-  assert.equal(preview.groups[0].classification, "potential_multi_piece");
+  assert.equal(preview.classification, "multiple_single_piece_shipments");
+  assert.equal(preview.groups.length, 2);
+  assert.ok(preview.groups.every((group) => group.packageCount === 1));
+  assert.ok(
+    preview.bookingBlockers.every(
+      (blocker) => !blocker.includes("one package per warehouse shipment")
+    )
+  );
   assert.equal(preview.bookingEnabled, false);
 });
 

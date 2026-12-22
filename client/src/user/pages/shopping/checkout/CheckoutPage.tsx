@@ -125,6 +125,22 @@ function CheckoutPage() {
         : "Not required"
       : "Unavailable";
 
+  const retryShippingQuote = async () => {
+    if (!shippingRequest || !currentShippingInputKey) return;
+    setShippingQuoteError(null);
+    try {
+      const nextQuote = await requestShippingQuote(shippingRequest);
+      setShippingQuote(nextQuote);
+      setShippingQuoteInputKey(currentShippingInputKey);
+      setShippingQuoteError(null);
+    } catch (error: unknown) {
+      setShippingQuoteError({
+        inputKey: currentShippingInputKey,
+        message: getShippingErrorMessage(error),
+      });
+    }
+  };
+
   useEffect(() => {
     if (
       !isShippingCheckoutEnabled ||
@@ -292,10 +308,12 @@ function CheckoutPage() {
               showServiceability={requiresShipping}
               quote={currentQuoteIsValid ? shippingQuote : null}
               loading={isContinuing}
+              quoteLoading={requestingShippingQuote}
               error={currentShippingQuoteError}
               serviceabilityStatus={serviceabilityState.status}
               serviceabilityMessage={serviceabilityState.message}
               onRetryServiceability={verifyServiceability}
+              onRetryQuote={retryShippingQuote}
               configurationLoading={
                 requiresShipping &&
                 !shippingCheckoutStatus.available &&
@@ -351,6 +369,13 @@ function CheckoutPage() {
             }
             showShipping={
               requiresShipping || isShippingCheckoutEnabled
+            }
+            payableAmountLabel={
+              isShippingCheckoutEnabled && !currentQuoteIsValid
+                ? requestingShippingQuote
+                  ? "Calculating shipping..."
+                  : "Shipping quote required"
+                : undefined
             }
             disabled={
               !selectedAddressId ||

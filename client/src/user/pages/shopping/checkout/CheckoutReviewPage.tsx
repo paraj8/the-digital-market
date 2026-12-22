@@ -121,6 +121,19 @@ function CheckoutReviewPage() {
     shippingQuote !== null &&
     shippingQuoteInputKey === currentShippingInputKey &&
     !quoteExpired;
+
+  const retryShippingQuote = async () => {
+    if (!shippingRequest || !currentShippingInputKey) return;
+    setShippingQuoteError(null);
+    try {
+      const refreshedQuote = await requestShippingQuote(shippingRequest);
+      setShippingQuote(refreshedQuote);
+      setShippingQuoteInputKey(currentShippingInputKey);
+    } catch (error: unknown) {
+      setShippingQuoteError(getShippingErrorMessage(error));
+    }
+  };
+
   useEffect(() => {
     if (
       !isShippingCheckoutEnabled ||
@@ -677,6 +690,7 @@ function CheckoutReviewPage() {
               (isShippingCheckoutEnabled &&
                 requestingShippingQuote)
             }
+            quoteLoading={requestingShippingQuote}
             error={
               shippingQuoteError ||
               (isShippingCheckoutEnabled &&
@@ -688,6 +702,7 @@ function CheckoutReviewPage() {
             serviceabilityStatus={serviceabilityState.status}
             serviceabilityMessage={serviceabilityState.message}
             onRetryServiceability={verifyServiceability}
+            onRetryQuote={retryShippingQuote}
             configurationLoading={
               requiresShipping &&
               !shippingCheckoutStatus.available &&
@@ -740,6 +755,16 @@ function CheckoutReviewPage() {
           }
           paymentMethod={paymentMethod}
           shippingLabel={shippingLabel}
+          payableAmountLabel={
+            isShippingCheckoutEnabled && !currentQuoteIsValid
+              ? requestingShippingQuote
+                ? "Calculating shipping..."
+                : "Shipping quote required"
+              : undefined
+          }
+          disabled={
+            isShippingCheckoutEnabled && !currentQuoteIsValid
+          }
           confirmLabel={
             isShippingCheckoutEnabled && !currentQuoteIsValid
               ? "Refresh shipping quote"

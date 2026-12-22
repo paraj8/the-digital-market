@@ -913,7 +913,7 @@ test("package planning validates measurements and calculates gross and volumetri
   );
 });
 
-test("package planning keeps each allocation as one package and enforces the cap", () => {
+test("package planning splits allocations at verified carrier limits and enforces the cap", () => {
   const plan = buildPackagePlan(
     [allocation(warehouseA, 2), allocation(warehouseB, 1)],
     config
@@ -949,13 +949,17 @@ test("package planning keeps each allocation as one package and enforces the cap
       }),
     { code: "SHIPPING_PACKAGE_LIMIT_EXCEEDED" }
   );
-  assert.throws(
-    () =>
-      buildPackagePlan([allocation(warehouseA, 2)], {
-        ...config,
-        maxPackageWeightKg: 4.1,
-      }),
-    { code: "SHIPPING_PACKAGE_LIMIT_EXCEEDED" }
+  const weightSplit = buildPackagePlan(
+    [allocation(warehouseA, 2)],
+    {
+      ...config,
+      maxPackageWeightKg: 4.1,
+    }
+  );
+  assert.equal(weightSplit.packages.length, 2);
+  assert.deepEqual(
+    weightSplit.packages.map((packageItem) => packageItem.quantity),
+    [1, 1]
   );
 });
 
@@ -1489,7 +1493,7 @@ test("chargeable shipping quote passes through an injected estimate and snapshot
   });
   assert.deepEqual(quote.pricingPolicy, {
     policy: "courier_estimate_pass_through",
-    version: 1,
+    version: 2,
     markupPaise: 0,
     carrierTaxTreatment: "unknown",
   });
@@ -1514,6 +1518,8 @@ test("chargeable shipping quote passes through an injected estimate and snapshot
   assert.equal(snapshot.customerShippingCharge, 125.25);
   assert.equal(snapshot.quotedCourierCost.amount, 125.25);
   assert.equal(snapshot.packages[0].variantId, variantId);
+  assert.equal(snapshot.packageRateEstimates.length, 1);
+  assert.equal(snapshot.packageRateEstimates[0].estimatedCostPaise, 12525);
   const order = new Order({
     user: "ffffffffffffffffffffffff",
     shippingAddress: "dddddddddddddddddddddddd",
@@ -1616,11 +1622,17 @@ test("captured Delhivery rate flows through package planning, quote pricing and 
     DELHIVERY_RATE_CONTRACT_VERIFIED: "true",
     DELHIVERY_RATE_CURRENCY: "INR",
   };
+  const requestedWeights = [];
   const adapter = createDelhiveryAdapter({
     env,
     httpClient: async (options) => {
-      assert.equal(options.params.cgm, 250);
-      return { data: delhiveryRateFixtures[0].response };
+      requestedWeights.push(options.params.cgm);
+      const fixture = delhiveryRateFixtures.find(
+        (candidate) =>
+          candidate.chargeableWeightGrams === options.params.cgm
+      );
+      assert.ok(fixture);
+      return { data: fixture.response };
     },
   });
   const provider = {
@@ -1660,11 +1672,19 @@ test("captured Delhivery rate flows through package planning, quote pricing and 
     1
   );
   assert.equal(quote.packagePlan.packages[0].chargeableWeightKg, 0.25);
+  assert.deepEqual(requestedWeights.sort((a, b) => a - b), [250, 2000]);
   assert.equal(quote.customerShippingCharge, 65.98);
   assert.deepEqual(quote.quotedCourierCost, {
-    amount: 65.98,
+    amount: 271.44,
     currency: "INR",
   });
+  assert.equal(savedQuote.packageRateEstimates.length, 2);
+  assert.deepEqual(
+    savedQuote.packageRateEstimates.map(
+      (estimate) => estimate.customerShippingChargePaise
+    ),
+    [6598, 0]
+  );
 
   const totals = calculateOrderTotal({
     subtotal: 100,
@@ -1681,7 +1701,7 @@ test("captured Delhivery rate flows through package planning, quote pricing and 
   assert.equal(savedQuote.customerShippingCharge, 65.98);
 });
 
-test("chargeable quotes reject invalid and unavailable rates and support quantity within one package", async () => {
+test("chargeable quotes reject invalid rates and independently price each package", async () => {
   const createQuote = async ({
     provider,
     quantity = 1,
@@ -1752,15 +1772,79 @@ test("chargeable quotes reject invalid and unavailable rates and support quantit
   assert.equal(quantityQuote.packagePlan.packages.length, 1);
   assert.equal(quantityQuote.packagePlan.packages[0].quantity, 2);
 
+  let packageRateCalls = 0;
+  const multiplePackageQuote = await createQuote({
+    provider: {
+      ...makeProvider({ id: "multiple-chargeable-packages" }),
+      rateEstimate: async () => {
+        packageRateCalls += 1;
+        return { estimatedCost: 10.01, currency: "INR" };
+      },
+    },
+    quantity: 2,
+    splitWarehouses: true,
+  });
+  assert.equal(multiplePackageQuote.packagePlan.packages.length, 2);
+  assert.equal(packageRateCalls, 2);
+  assert.equal(multiplePackageQuote.customerShippingCharge, 20.02);
+});
+
+test("a failed package rate blocks the full quote and free-only carts remain unrated", async () => {
+  const context = makeContext();
+  context.items[0].product.shippingChargeType = "charge";
+  context.items[0].quantity = 2;
+  const provider = {
+    ...makeProvider({ id: "package-rate-failure" }),
+    rateEstimate: async (request) => {
+      if (request.origin.postalCode === warehouseB.postalCode) {
+        throw new Error("package rate unavailable");
+      }
+      return { estimatedCost: 12.34, currency: "INR" };
+    },
+  };
+  context.inventoryRows[0].quantity = 1;
+  context.inventoryRows[0].reservedQuantity = 0;
+  context.inventoryRows.push({
+    ...context.inventoryRows[0],
+    warehouse: warehouseB._id,
+    quantity: 1,
+  });
+  context.warehouses.push(warehouseB);
   await assert.rejects(
     () =>
-      createQuote({
-        provider: makeProvider({ id: "multiple-chargeable-packages" }),
-        quantity: 2,
-        splitWarehouses: true,
+      createShippingService({
+        providers: [provider],
+        contextLoader: async () => context,
+        configLoader: () => config,
+        checkoutEnabled: () => true,
+        quoteStore: { create: async (document) => document },
+      }).createQuote("ffffffffffffffffffffffff", {
+        addressId: "dddddddddddddddddddddddd",
+        mode: "cart",
       }),
-    { code: "SHIPPING_RATE_PACKAGE_COUNT_UNSUPPORTED" }
+    { code: "SHIPPING_PROVIDER_UNAVAILABLE" }
   );
+
+  const freeContext = makeContext();
+  const freeProvider = {
+    ...makeProvider({ id: "not-called-for-free-cart" }),
+    rateEstimate: async () => {
+      throw new Error("free-only carts must not request a rate");
+    },
+  };
+  freeContext.items[0].product.shippingChargeType = "free";
+  const freeQuote = await createShippingService({
+    providers: [freeProvider],
+    contextLoader: async () => freeContext,
+    configLoader: () => config,
+    checkoutEnabled: () => true,
+    quoteStore: { create: async (document) => document },
+  }).createQuote("ffffffffffffffffffffffff", {
+    addressId: "dddddddddddddddddddddddd",
+    mode: "cart",
+  });
+  assert.equal(freeQuote.shippingMethod, "free");
+  assert.equal(freeQuote.customerShippingCharge, 0);
 });
 
 test("zero courier rates remain distinct from unavailable estimates", async () => {

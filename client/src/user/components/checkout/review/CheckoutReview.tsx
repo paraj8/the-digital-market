@@ -26,11 +26,13 @@ interface CheckoutReviewProps {
   paymentMethod: PaymentMethod;
   deliveryEstimate?: string | null;
   shippingLabel?: string;
+  payableAmountLabel?: string;
   confirmLabel?: string;
   showShipping?: boolean;
   onConfirm: () => void | Promise<void>;
   confirming?: boolean;
   verificationPending?: boolean;
+  disabled?: boolean;
 }
 
 const formatPrice = (amount: number) =>
@@ -51,15 +53,18 @@ function CheckoutReview({
   paymentMethod,
   deliveryEstimate = null,
   shippingLabel,
+  payableAmountLabel,
   confirmLabel = "Confirm & Pay",
   showShipping = true,
   onConfirm,
   confirming = false,
   verificationPending = false,
+  disabled = false,
 }: CheckoutReviewProps) {
   const isDisabled =
     !address ||
     items.length === 0 ||
+    disabled ||
     confirming ||
     verificationPending;
 
@@ -388,12 +393,13 @@ function CheckoutReview({
               </span>
 
               <span className="text-xl font-bold">
-                {formatPrice(
-                  Math.max(
-                    0,
-                    summary.total - additionalDiscount - couponDiscount
-                  )
-                )}
+                {payableAmountLabel ??
+                  formatPrice(
+                    Math.max(
+                      0,
+                      summary.total - additionalDiscount - couponDiscount
+                    )
+                  )}
               </span>
             </div>
           </div>

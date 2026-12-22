@@ -125,6 +125,7 @@ const buildOrderShippingQuoteSnapshot = (quote, pricing) => ({
   pricingPolicy: pricing.pricingPolicy,
   packages: (quote.packagePlan?.packages ?? []).map((packageItem) => ({
     packageNumber: packageItem.packageNumber,
+    orderItemIndex: packageItem.orderItemIndex ?? null,
     productId: packageItem.productId ?? null,
     variantId: packageItem.variantId ?? null,
     warehouseId: packageItem.warehouseId,
@@ -137,7 +138,41 @@ const buildOrderShippingQuoteSnapshot = (quote, pricing) => ({
     widthCm: packageItem.widthCm,
     heightCm: packageItem.heightCm,
     volumeCm3: packageItem.volumeCm3,
+    ...(Array.isArray(packageItem.contents)
+      ? {
+          contents: packageItem.contents.map((content) => ({
+            orderItemIndex: content.orderItemIndex,
+            productId: content.productId,
+            variantId: content.variantId ?? null,
+            sku: content.sku || "",
+            quantity: content.quantity,
+            unitWeightKg: content.unitWeightKg,
+            unitLengthCm: content.unitLengthCm,
+            unitWidthCm: content.unitWidthCm,
+            unitHeightCm: content.unitHeightCm,
+          })),
+        }
+      : {}),
+    ...(packageItem.packagingProfileSnapshot
+      ? {
+          packagingProfileSnapshot:
+            packageItem.packagingProfileSnapshot,
+        }
+      : {}),
   })),
+  packageRateEstimates: (quote.packageRateEstimates ?? []).map(
+    (estimate) => ({
+      packageNumber: estimate.packageNumber,
+      warehouseId: estimate.warehouseId,
+      shippingChargeType: estimate.shippingChargeType,
+      providerId: estimate.providerId,
+      estimatedCostPaise: estimate.estimatedCostPaise,
+      customerShippingChargePaise:
+        estimate.customerShippingChargePaise,
+      currency: estimate.currency,
+      estimatedDeliveryDays: estimate.estimatedDeliveryDays ?? null,
+    })
+  ),
   allocations: (quote.allocations ?? []).map((allocation) => ({
     orderItemIndex: allocation.orderItemIndex,
     productId: allocation.productId,

@@ -74,7 +74,7 @@ const makeQuote = (
 afterEach(cleanup);
 
 describe("CheckoutDelivery", () => {
-  it("shows courier estimate, customer charge, method, and transit time", () => {
+  it("shows customer shipping charge, method, and transit time", () => {
     render(
       <CheckoutDelivery
         enabled
@@ -83,15 +83,14 @@ describe("CheckoutDelivery", () => {
       />
     );
 
-    expect(screen.getByText("Courier estimate")).toBeTruthy();
     expect(screen.getByText("Shipping method")).toBeTruthy();
-    expect(screen.getByText("Courier estimate pass-through")).toBeTruthy();
+    expect(screen.getByText("Courier-rate pass-through")).toBeTruthy();
     expect(screen.getByText("Estimated delivery")).toBeTruthy();
     expect(screen.getByText("2 business days")).toBeTruthy();
-    expect(screen.getAllByText("₹125.25")).toHaveLength(2);
+    expect(screen.getByText("₹125.25")).toBeTruthy();
   });
 
-  it("distinguishes configured free shipping from an unavailable courier estimate", () => {
+  it("distinguishes configured free shipping without showing a courier cost", () => {
     render(
       <CheckoutDelivery
         enabled
@@ -118,28 +117,32 @@ describe("CheckoutDelivery", () => {
     expect(
       screen.getByText("Not rated for configured free shipping")
     ).toBeTruthy();
-    expect(screen.getByText("Not available")).toBeTruthy();
+    expect(screen.queryByText("Courier estimate")).toBeNull();
     expect(
       screen.getByText("Free (configured for this product)")
     ).toBeTruthy();
   });
 
-  it("communicates quote loading and provider errors without showing a free price", () => {
+  it("communicates quote loading, provider errors, and a retry action", () => {
+    const retryQuote = vi.fn();
     render(
       <CheckoutDelivery
         enabled
         showServiceability={false}
         loading
         error="Shipping rate is currently unavailable."
+        onRetryQuote={retryQuote}
       />
     );
 
     expect(
-      screen.getByText("Preparing delivery options...")
+      screen.getByText("Calculating delivery options...")
     ).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain(
       "Shipping rate is currently unavailable."
     );
+    screen.getByRole("button", { name: "Retry shipping quote" }).click();
+    expect(retryQuote).toHaveBeenCalledOnce();
     expect(screen.queryByText("Free")).toBeNull();
   });
 

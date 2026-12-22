@@ -402,16 +402,22 @@ and `wt_sop_type`. The mapper validates these observed fields and maps
 `total_amount` as the candidate courier estimate. The samples do not include
 currency or define whether `total_amount` is the final payable carrier amount.
 
-Chargeable prepaid quotes support exactly one chargeable package per rate
-request. One product/variant/warehouse allocation with multiple identical
-units is calculated as one package; separate chargeable allocations that
-produce multiple packages are rejected until Delhivery's multi-package billing
-contract is verified. Free-shipping allocations are preserved and do not
-inflate the customer charge. Test providers are injected only in isolated
-tests; production uses the configured provider adapter. Rate estimation
-requires confirmed currency, amount/tax meaning, charged-weight/divisor
-semantics, and carrier rounding. The business owner has confirmed the INR,
-tax-inclusive pass-through contract for the configured local server; its
+Chargeable prepaid quotes estimate each physical package independently using
+one verified single-piece Delhivery rate request per package. The requests use
+the package's actual warehouse origin, destination, and calculated chargeable
+weight. The implementation does not use an unverified multi-piece request or
+assume that combining weights produces an equivalent carrier price. Package
+requests are bounded and limited to five concurrent provider calls. Estimates
+are aggregated in integer paise; customer shipping charges pass through only
+chargeable package rates. Free-shipping package expense remains absorbed by
+the business in mixed carts. Verified packaging profiles may consolidate
+compatible products only within the same warehouse and shipping policy;
+otherwise the conservative individual-package planner remains the fallback.
+Each parcel is prepared as an independent shipment for explicit administrator
+booking. Test providers are injected only in isolated tests; production uses
+the configured provider adapter. Rate estimation requires confirmed currency,
+amount/tax meaning, charged-weight/divisor semantics, and carrier rounding.
+The business owner has confirmed the INR, tax-inclusive pass-through contract for the configured local server; its
 `DELHIVERY_RATE_CURRENCY=INR` and
 `DELHIVERY_RATE_CONTRACT_VERIFIED=true` settings enable the captured-fixture
 validated rate mapper. This changes no production hosting environment and no

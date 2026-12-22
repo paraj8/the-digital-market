@@ -816,24 +816,32 @@ const createShippingReadinessService = ({
       config
     );
     const firstPackage = packagePlan.packages[0];
-    let cgm = null;
-    let cgmReason;
-    if (packagePlan.packages.length !== 1) {
-      cgmReason =
-        "The current Delhivery rate-request contract accepts a single package only; no aggregate cgm is defined for this multi-package preview.";
-    } else {
+    const packageCgmEstimates = packagePlan.packages.map((packageItem) => {
       try {
-        cgm = toDelhiveryChargeableGrams(
-          firstPackage.chargeableWeightKg
-        );
-        cgmReason =
-          "This is a single-package cgm conversion using conservative whole-gram ceiling at the Delhivery API boundary; no courier request or price calculation was made.";
+        return {
+          packageNumber: packageItem.packageNumber,
+          value: toDelhiveryChargeableGrams(
+            packageItem.chargeableWeightKg
+          ),
+          status: "calculated",
+          reason:
+            "This physical package is converted independently using conservative whole-gram ceiling; no multi-piece request, courier request, or price calculation was made.",
+        };
       } catch (error) {
         if (error?.code !== "DELHIVERY_RATE_WEIGHT_INVALID") throw error;
-        cgmReason =
-          "A positive safe-integer gram value could not be calculated from the package weight.";
+        return {
+          packageNumber: packageItem.packageNumber,
+          value: null,
+          status: "unavailable",
+          reason:
+            "A positive safe-integer gram value could not be calculated from the package weight.",
+        };
       }
-    }
+    });
+    const singlePackageCgm =
+      packageCgmEstimates.length === 1
+        ? packageCgmEstimates[0]
+        : null;
 
     return {
       ready: true,
@@ -841,6 +849,16 @@ const createShippingReadinessService = ({
       packagePreview: {
         packingMethod: packagePlan.packingMethod,
         packageCount: packagePlan.packages.length,
+        packages: packagePlan.packages.map((packageItem) => ({
+          packageNumber: packageItem.packageNumber,
+          quantity: packageItem.quantity,
+          actualWeightKg: packageItem.actualWeightKg,
+          volumetricWeightKg: packageItem.volumetricWeightKg,
+          chargeableWeightKg: packageItem.chargeableWeightKg,
+          lengthCm: packageItem.lengthCm,
+          widthCm: packageItem.widthCm,
+          heightCm: packageItem.heightCm,
+        })),
         baseWeightKg: weightKg,
         packagingWeightOverheadKg:
           config.packagingWeightOverheadKg,
@@ -863,10 +881,17 @@ const createShippingReadinessService = ({
         packingNote: packagePlan.packingNote,
       },
       delhiveryCgm: {
-        status: cgm === null ? "unavailable" : "calculated",
-        value: cgm,
+        status: packageCgmEstimates.every(
+          (estimate) => estimate.status === "calculated"
+        )
+          ? "calculated"
+          : "unavailable",
+        value: singlePackageCgm?.value ?? null,
         unit: "g",
-        reason: cgmReason,
+        reason:
+          singlePackageCgm?.reason ||
+          "Each physical package has its own independent rate request; no combined multi-piece weight is calculated.",
+        packageEstimates: packageCgmEstimates,
         rateEstimationEnabled:
           getProviderRuntimeStatus(env).status === "configured" &&
           providerFactory({ env }).getCapabilities().rateEstimation === true,

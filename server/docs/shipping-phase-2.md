@@ -224,9 +224,14 @@ the confirmed request mode/status and uses this mapper through the existing
 quote service. Production `rateEstimation` remains gated: after the
 currency/amount/tax semantics are confirmed, explicitly configure
 `DELHIVERY_RATE_CURRENCY=INR` and
-`DELHIVERY_RATE_CONTRACT_VERIFIED=true`. The application currently supports
-one chargeable package per rate request; multiple chargeable packages are
-rejected rather than summed using unverified carrier billing semantics.
+`DELHIVERY_RATE_CONTRACT_VERIFIED=true`. Multi-package checkout uses separate
+verified single-piece rate requests for each physical package, using that
+package's origin warehouse and chargeable weight; it does not send an
+unverified multi-piece shipment or assume multi-piece pricing equals a single
+combined rate. Package requests are bounded and processed with limited
+concurrency. Package estimates are summed in integer paise, while only
+chargeable packages are passed through to the customer. Free-shipping parcel
+expense remains absorbed by the business.
 
 The earlier approved serviceability and Expected TAT commands were executed
 exactly once, for seven read-only GETs:

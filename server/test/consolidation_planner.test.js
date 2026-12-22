@@ -201,6 +201,28 @@ test("combines distinct packing classes only when one verified profile explicitl
   assert.equal(result.packages[0].contents.length, 2);
 });
 
+test("keeps free-shipping and chargeable units in separate physical packages", () => {
+  const result = plan([
+    makeItem({
+      product: { shippingChargeType: "charge" },
+    }),
+    makeItem({
+      orderItemIndex: 1,
+      productId: "product-b",
+      variantId: "variant-b",
+      sku: "POLY-B",
+      product: { shippingChargeType: "free" },
+    }),
+  ]);
+
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 2);
+  assert.deepEqual(
+    result.packages.map((packageItem) => packageItem.shippingChargeType),
+    ["charge", "free"]
+  );
+});
+
 test("resolves verified variant measurements and packing overrides from product records", () => {
   const measurements = {
     weight: 0.25,
