@@ -455,7 +455,17 @@ const getShipmentReadinessPreview = async (
         },
         packageCount: group.packages.length,
         packages: group.packages.map((packageItem) => {
-          const item = order.items?.[packageItem.orderItemIndex];
+          const packageContents =
+            Array.isArray(packageItem.contents) &&
+            packageItem.contents.length > 0
+              ? packageItem.contents
+              : [
+                  {
+                    orderItemIndex: packageItem.orderItemIndex,
+                    quantity: packageItem.quantity,
+                    sku: "",
+                  },
+                ];
           return {
             packageNumber: packageItem.packageNumber,
             quantity: packageItem.quantity,
@@ -465,14 +475,20 @@ const getShipmentReadinessPreview = async (
             lengthCm: packageItem.lengthCm,
             widthCm: packageItem.widthCm,
             heightCm: packageItem.heightCm,
-            contents: [
-              {
+            contents: packageContents.map((content) => {
+              const item = order.items?.[content.orderItemIndex];
+              return {
                 title:
                   typeof item?.title === "string" ? item.title : "",
-                sku: typeof item?.sku === "string" ? item.sku : "",
-                quantity: packageItem.quantity,
-              },
-            ],
+                sku:
+                  typeof content.sku === "string" && content.sku
+                    ? content.sku
+                    : typeof item?.sku === "string"
+                      ? item.sku
+                      : "",
+                quantity: content.quantity,
+              };
+            }),
           };
         }),
         classification:
@@ -562,11 +578,6 @@ const getShipmentReadinessPreview = async (
   if (providerCapabilities.shipmentReconciliation !== true) {
     bookingBlockers.push(
       "Booking reconciliation is required before shipment retries."
-    );
-  }
-  if (preparedGroups.some((group) => group.packageCount !== 1)) {
-    bookingBlockers.push(
-      "Delhivery shipment creation currently supports one package per warehouse shipment."
     );
   }
   if (blockers.length > 0) {
@@ -800,14 +811,33 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
   }
 
   const packages = quote.packagePlan?.packages || [];
+  const packageAllocations = packages.flatMap((packageItem) => {
+    const contents = Array.isArray(packageItem.contents)
+      ? packageItem.contents
+      : [];
+    if (
+      contents.length > 0 &&
+      contents.reduce((total, content) => total + Number(content.quantity), 0) !==
+        Number(packageItem.quantity)
+    ) {
+      throw createShipmentError(
+        "A package content quantity does not match its saved package total.",
+        409,
+        "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH"
+      );
+    }
+    return (contents.length > 0 ? contents : [packageItem]).map(
+      (content) => ({
+        orderItemIndex: content.orderItemIndex,
+        productId: content.productId,
+        variantId: content.variantId,
+        warehouseId: packageItem.warehouseId,
+        quantity: content.quantity,
+      })
+    );
+  });
   const packageTotals = aggregateAllocations(
-    packages.map((packageItem) => ({
-      orderItemIndex: packageItem.orderItemIndex,
-      productId: packageItem.productId,
-      variantId: packageItem.variantId,
-      warehouseId: packageItem.warehouseId,
-      quantity: packageItem.quantity,
-    })),
+    packageAllocations,
     allocationKey
   );
   if (
@@ -880,35 +910,30 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
 };
 
 const groupQuotePackages = (quote) => {
-  const groups = new Map();
+  const groups = [];
   for (const packageItem of quote.packagePlan.packages) {
     const warehouseId = idString(packageItem.warehouseId);
-    if (!groups.has(warehouseId)) {
-      const allocation = (quote.allocations || []).find(
-        (candidate) =>
-          idString(candidate.warehouse?.warehouseId) === warehouseId
+    const allocation = (quote.allocations || []).find(
+      (candidate) =>
+        idString(candidate.warehouse?.warehouseId) === warehouseId
+    );
+    if (!allocation?.warehouse) {
+      throw createShipmentError(
+        "A package is missing its warehouse snapshot.",
+        409,
+        "SHIPMENT_WAREHOUSE_SNAPSHOT_MISSING"
       );
-      if (!allocation?.warehouse) {
-        throw createShipmentError(
-          "A package is missing its warehouse snapshot.",
-          409,
-          "SHIPMENT_WAREHOUSE_SNAPSHOT_MISSING"
-        );
-      }
-      groups.set(warehouseId, {
-        warehouse: {
-          ...allocation.warehouse.toObject?.(),
-          ...allocation.warehouse,
-        },
-        packages: [],
-      });
     }
-    groups.get(warehouseId).packages.push(packageItem);
+    groups.push({
+      warehouseId,
+      warehouse: {
+        ...allocation.warehouse.toObject?.(),
+        ...allocation.warehouse,
+      },
+      packages: [packageItem],
+    });
   }
-  return [...groups.entries()].map(([warehouseId, group]) => ({
-    warehouseId,
-    ...group,
-  }));
+  return groups;
 };
 
 const makeShipmentKey = (orderId, quoteId, group) =>
@@ -943,6 +968,43 @@ const packageSignature = (packageItem) => ({
   widthCm: packageItem.widthCm,
   heightCm: packageItem.heightCm,
   volumeCm3: packageItem.volumeCm3,
+  contents: (packageItem.contents || [])
+    .map((content) => ({
+      orderItemIndex: content.orderItemIndex,
+      productId: idString(content.productId),
+      variantId: idString(content.variantId),
+      sku: String(content.sku || ""),
+      quantity: content.quantity,
+      unitWeightKg: content.unitWeightKg,
+      unitLengthCm: content.unitLengthCm,
+      unitWidthCm: content.unitWidthCm,
+      unitHeightCm: content.unitHeightCm,
+    }))
+    .sort(
+      (left, right) =>
+        left.orderItemIndex - right.orderItemIndex ||
+        left.productId.localeCompare(right.productId) ||
+        String(left.variantId || "").localeCompare(
+          String(right.variantId || "")
+        )
+    ),
+  packagingProfileSnapshot: packageItem.packagingProfileSnapshot
+    ? {
+        profileId: idString(packageItem.packagingProfileSnapshot.profileId),
+        code: packageItem.packagingProfileSnapshot.code,
+        name: packageItem.packagingProfileSnapshot.name,
+        type: packageItem.packagingProfileSnapshot.type,
+        revision: packageItem.packagingProfileSnapshot.revision,
+        internalDimensionsCm:
+          packageItem.packagingProfileSnapshot.internalDimensionsCm,
+        externalDimensionsCm:
+          packageItem.packagingProfileSnapshot.externalDimensionsCm,
+        emptyPackagingWeightKg:
+          packageItem.packagingProfileSnapshot.emptyPackagingWeightKg,
+        maxPayloadWeightKg:
+          packageItem.packagingProfileSnapshot.maxPayloadWeightKg,
+      }
+    : null,
 });
 
 const assertShipmentMatchesQuote = (shipment, quote) => {
@@ -951,8 +1013,17 @@ const assertShipmentMatchesQuote = (shipment, quote) => {
     (allocation) =>
       idString(allocation.warehouse?.warehouseId) === warehouseId
   );
+  const shipmentPackageNumbers = new Set(
+    (shipment.packages || []).map((packageItem) =>
+      Number(packageItem.packageNumber)
+    )
+  );
   const quotePackages = (quote.packagePlan?.packages || [])
-    .filter((packageItem) => idString(packageItem.warehouseId) === warehouseId)
+    .filter(
+      (packageItem) =>
+        idString(packageItem.warehouseId) === warehouseId &&
+        shipmentPackageNumbers.has(Number(packageItem.packageNumber))
+    )
     .map(packageSignature)
     .sort((left, right) => left.packageNumber - right.packageNumber);
   const savedPackages = (shipment.packages || [])
@@ -1045,14 +1116,43 @@ const providerRequest = (
   const warehouseRecord =
     dispatchWarehouse?.toObject?.() || dispatchWarehouse || {};
   const packages = group.packages.map((packageItem) => {
-    const item = order?.items?.[packageItem.orderItemIndex];
-    const itemQuantity = Number(item?.quantity);
-    const unitValue =
-      Number.isFinite(Number(item?.subtotal)) &&
-      Number.isInteger(itemQuantity) &&
-      itemQuantity > 0
-        ? Number(item.subtotal) / itemQuantity
-        : NaN;
+    const packageContents =
+      Array.isArray(packageItem.contents) && packageItem.contents.length > 0
+        ? packageItem.contents
+        : [
+            {
+              orderItemIndex: packageItem.orderItemIndex,
+              productId: packageItem.productId,
+              variantId: packageItem.variantId,
+              quantity: packageItem.quantity,
+              sku: "",
+            },
+          ];
+    const contents = packageContents.map((content) => {
+      const item = order?.items?.[content.orderItemIndex];
+      const itemQuantity = Number(item?.quantity);
+      const unitValue =
+        Number.isFinite(Number(item?.subtotal)) &&
+        Number.isInteger(itemQuantity) &&
+        itemQuantity > 0
+          ? Number(item.subtotal) / itemQuantity
+          : NaN;
+      return {
+        orderItemIndex: content.orderItemIndex,
+        productId: idString(content.productId),
+        variantId: idString(content.variantId),
+        quantity: content.quantity,
+        title: typeof item?.title === "string" ? item.title : "",
+        sku:
+          typeof content.sku === "string" && content.sku
+            ? content.sku
+            : typeof item?.sku === "string"
+              ? item.sku
+              : "",
+        unitValue,
+        declaredAmount: unitValue * content.quantity,
+      };
+    });
     return {
       packageNumber: packageItem.packageNumber,
       orderItemIndex: packageItem.orderItemIndex,
@@ -1063,9 +1163,20 @@ const providerRequest = (
       lengthCm: packageItem.lengthCm,
       widthCm: packageItem.widthCm,
       heightCm: packageItem.heightCm,
-      title: typeof item?.title === "string" ? item.title : "",
-      sku: typeof item?.sku === "string" ? item.sku : "",
-      unitValue,
+      title: contents
+        .map((content) => content.title.trim())
+        .filter(Boolean)
+        .join(", "),
+      sku: contents
+        .map((content) => content.sku.trim())
+        .filter(Boolean)
+        .join(", "),
+      unitValue:
+        contents.reduce(
+          (total, content) => total + content.declaredAmount,
+          0
+        ) / Number(packageItem.quantity),
+      contents,
     };
   });
   const declaredAmount = packages.reduce(

@@ -16,10 +16,12 @@ interface CheckoutDeliveryProps {
   showServiceability?: boolean;
   quote?: ShippingQuoteResponse | null;
   loading?: boolean;
+  quoteLoading?: boolean;
   error?: string | null;
   serviceabilityStatus?: ServiceabilityStatus;
   serviceabilityMessage?: string | null;
   onRetryServiceability?: () => void | Promise<unknown>;
+  onRetryQuote?: () => void | Promise<unknown>;
   configurationLoading?: boolean;
   configurationUnavailable?: boolean;
   onRetryConfiguration?: () => void | Promise<unknown>;
@@ -60,10 +62,12 @@ function CheckoutDelivery({
   showServiceability = true,
   quote = null,
   loading = false,
+  quoteLoading = false,
   error = null,
   serviceabilityStatus = "not_checked",
   serviceabilityMessage = null,
   onRetryServiceability,
+  onRetryQuote,
   configurationLoading = false,
   configurationUnavailable = false,
   onRetryConfiguration,
@@ -84,15 +88,17 @@ function CheckoutDelivery({
         ? "Not rated for configured free shipping"
         : "Not required")
     : "Delivery options unavailable";
-  const courierEstimate =
-    quote?.quotedCourierCost.amount == null
-      ? "Not available"
-      : quote.quotedCourierCost.currency === "INR"
-        ? formatShippingAmount(quote.quotedCourierCost.amount)
-        : `${quote.quotedCourierCost.amount.toLocaleString("en-IN")} ${quote.quotedCourierCost.currency}`;
+  const packageCount =
+    quote?.packageCount ?? quote?.packagePlan.packages.length ?? 0;
+  const hasFreeShippingPackages =
+    quote?.packagePlan.packages.some(
+      (packageItem) => packageItem.shippingChargeType !== "charge"
+    ) ?? false;
   const shippingMethod =
     quote?.shippingMethod === "charge"
-      ? "Courier estimate pass-through"
+      ? hasFreeShippingPackages
+        ? "Pass-through on chargeable parcels"
+        : "Courier-rate pass-through"
       : quote?.shippingMethod === "free"
         ? "Configured free shipping"
         : "Not required";
@@ -191,7 +197,7 @@ function CheckoutDelivery({
               <span className="text-slate-400">Courier</span>
               <span>
                 {loading
-                  ? "Preparing delivery options..."
+                  ? "Calculating delivery options..."
                   : courierLabel}
               </span>
             </div>
@@ -204,14 +210,24 @@ function CheckoutDelivery({
                 </div>
 
                 <div className="flex flex-wrap justify-between gap-2">
-                  <span className="text-slate-400">Courier estimate</span>
-                  <span>{courierEstimate}</span>
-                </div>
-
-                <div className="flex flex-wrap justify-between gap-2">
                   <span className="text-slate-400">Shipping charge</span>
                   <span>{shippingCharge}</span>
                 </div>
+
+                {quote.shippingMethod === "charge" &&
+                  hasFreeShippingPackages && (
+                    <p className="text-xs text-slate-400">
+                      Eligible free-shipping items remain free; the quoted
+                      charge applies to chargeable parcels.
+                    </p>
+                  )}
+
+                {packageCount > 1 && (
+                  <p className="rounded-lg border border-violet-500/20 bg-violet-500/5 px-3 py-2 text-xs text-violet-200">
+                    Your order will arrive in {packageCount} separate
+                    parcels.
+                  </p>
+                )}
 
                 <div className="flex flex-wrap justify-between gap-2">
                   <span className="text-slate-400">Estimated delivery</span>
@@ -230,9 +246,22 @@ function CheckoutDelivery({
         )}
 
         {enabled && error && (
-          <p role="alert" className="text-sm text-amber-200">
-            {error}
-          </p>
+          <div
+            role="alert"
+            className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200"
+          >
+            <p>{error}</p>
+            {onRetryQuote && (
+              <button
+                type="button"
+                onClick={() => void onRetryQuote()}
+                disabled={quoteLoading}
+                className="min-h-10 rounded-lg px-3 font-medium text-amber-100 transition hover:bg-amber-500/10 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {quoteLoading ? "Calculating..." : "Retry shipping quote"}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </CheckoutSection>

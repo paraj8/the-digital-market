@@ -128,30 +128,57 @@ const prepareShipmentPayload = ({
   const contents = [];
   let packageMeasurementsReady = packageSnapshots.length > 0;
   for (const packageItem of packageSnapshots) {
-    const item = order?.items?.[packageItem.orderItemIndex];
     const quantity = Number(packageItem.quantity);
-    const validPackage =
+    const packageContents =
+      Array.isArray(packageItem.contents) && packageItem.contents.length > 0
+        ? packageItem.contents
+        : [
+            {
+              orderItemIndex: packageItem.orderItemIndex,
+              productId: packageItem.productId,
+              variantId: packageItem.variantId,
+              sku: "",
+              quantity,
+            },
+          ];
+    const normalizedContents = packageContents.map((content) => {
+      const item = order?.items?.[content.orderItemIndex];
+      const contentQuantity = Number(content.quantity);
+      const validContent =
+        Number.isInteger(contentQuantity) &&
+        contentQuantity > 0 &&
+        item &&
+        idString(item.product) === idString(content.productId) &&
+        idString(item.variantId) === idString(content.variantId);
+      return {
+        valid: validContent,
+        item,
+        content,
+        quantity: contentQuantity,
+      };
+    });
+    const contentQuantity = normalizedContents.reduce(
+      (total, content) => total + content.quantity,
+      0
+    );
+    const validPackageMeasurements =
       Number.isFinite(packageItem.actualWeightKg) &&
       packageItem.actualWeightKg > 0 &&
       [packageItem.lengthCm, packageItem.widthCm, packageItem.heightCm].every(
         (dimension) => Number.isFinite(dimension) && dimension > 0
       ) &&
       Number.isInteger(quantity) &&
-      quantity > 0 &&
-      item &&
-      idString(item.product) === idString(packageItem.productId) &&
-      idString(item.variantId) === idString(packageItem.variantId);
-    if (!validPackage) {
+      quantity > 0;
+    if (
+      !validPackageMeasurements ||
+      contentQuantity !== quantity ||
+      normalizedContents.some((content) => !content.valid)
+    ) {
       packageMeasurementsReady = false;
       continue;
     }
     contents.push({
       packageNumber: packageItem.packageNumber,
-      orderItemIndex: packageItem.orderItemIndex,
-      productId: idString(item.product),
-      variantId: idString(item.variantId) || null,
-      description: isValidText(item.title) ? item.title : "",
-      sku: typeof item.sku === "string" ? item.sku : "",
       quantity,
       grossWeightKg: packageItem.actualWeightKg,
       dimensionsCm: {
@@ -159,6 +186,21 @@ const prepareShipmentPayload = ({
         width: packageItem.widthCm,
         height: packageItem.heightCm,
       },
+      contents: normalizedContents.map(
+        ({ item, content, quantity: contentQuantity }) => ({
+          orderItemIndex: content.orderItemIndex,
+          productId: idString(item.product),
+          variantId: idString(item.variantId) || null,
+          description: isValidText(item.title) ? item.title : "",
+          sku:
+            typeof content.sku === "string" && content.sku
+              ? content.sku
+              : typeof item.sku === "string"
+                ? item.sku
+                : "",
+          quantity: contentQuantity,
+        })
+      ),
     });
   }
   if (!packageMeasurementsReady || contents.length !== packageSnapshots.length) {

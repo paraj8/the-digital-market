@@ -197,9 +197,52 @@ const shippingServiceabilityEvidenceSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const shippingQuoteSnapshotPackageContentSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    sku: { type: String, default: "" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitWeightKg: { type: Number, required: true, min: 0.000001 },
+    unitLengthCm: { type: Number, required: true, min: 0.000001 },
+    unitWidthCm: { type: Number, required: true, min: 0.000001 },
+    unitHeightCm: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotProfileSchema = new mongoose.Schema(
+  {
+    profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    revision: { type: Number, required: true, min: 1 },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    externalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    emptyPackagingWeightKg: { type: Number, required: true, min: 0.000001 },
+    maxPayloadWeightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
 const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
   {
     packageNumber: { type: Number, required: true, min: 1 },
+    orderItemIndex: { type: Number, default: null, min: 0 },
     productId: { type: mongoose.Schema.Types.ObjectId, default: null },
     variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
     warehouseId: {
@@ -220,6 +263,46 @@ const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
     widthCm: { type: Number, required: true, min: 0 },
     heightCm: { type: Number, required: true, min: 0 },
     volumeCm3: { type: Number, required: true, min: 0 },
+    contents: {
+      type: [shippingQuoteSnapshotPackageContentSchema],
+      default: undefined,
+    },
+    packagingProfileSnapshot: {
+      type: shippingQuoteSnapshotProfileSchema,
+      default: undefined,
+    },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotRateSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      required: true,
+    },
+    providerId: { type: String, required: true },
+    estimatedCostPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    customerShippingChargePaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    currency: { type: String, required: true, match: /^[A-Z]{3}$/ },
+    estimatedDeliveryDays: { type: Number, default: null, min: 0 },
   },
   { _id: false }
 );
@@ -306,6 +389,10 @@ const shippingQuoteSnapshotSchema = new mongoose.Schema(
     },
     packages: {
       type: [shippingQuoteSnapshotPackageSchema],
+      default: [],
+    },
+    packageRateEstimates: {
+      type: [shippingQuoteSnapshotRateSchema],
       default: [],
     },
     allocations: {

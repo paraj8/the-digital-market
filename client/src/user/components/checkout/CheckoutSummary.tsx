@@ -25,6 +25,7 @@ interface CheckoutSummaryProps {
   loading?: boolean;
   disabled?: boolean;
   shippingLabel?: string;
+  payableAmountLabel?: string;
   showShipping?: boolean;
 
   onPlaceOrder?: () => void;
@@ -50,6 +51,7 @@ function CheckoutSummary({
   loading = false,
   disabled = false,
   shippingLabel,
+  payableAmountLabel,
   showShipping = true,
   onPlaceOrder,
 }: CheckoutSummaryProps) {
@@ -234,7 +236,7 @@ function CheckoutSummary({
 
       <SummaryRow
         label="Payable Amount"
-        value={formatPrice(payableTotal)}
+        value={payableAmountLabel ?? formatPrice(payableTotal)}
         highlight
       />
 

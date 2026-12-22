@@ -119,6 +119,18 @@ const buildPackagePlan = (allocations, config) => {
   }
 
   const packages = [];
+  const configuredPackageLimit =
+    Number.isInteger(config.maxPackagesPerShipment) &&
+    config.maxPackagesPerShipment > 0
+      ? Math.min(config.maxPackagesPerShipment, 100)
+      : 0;
+  if (!configuredPackageLimit) {
+    throw new ShippingError(
+      "The configured package limit is invalid.",
+      503,
+      "SHIPPING_CONFIGURATION_INVALID"
+    );
+  }
   for (const allocation of allocations) {
     const product = allocation.product;
     if (
@@ -141,70 +153,93 @@ const buildPackagePlan = (allocations, config) => {
       );
     }
 
-    const dimensions = {
-      lengthCm:
-        measurements.length * allocation.quantity +
-        2 * config.dimensionOverheadCm,
+    const maximumQuantityByLength = Math.floor(
+      (config.maxPackageLengthCm - 2 * config.dimensionOverheadCm) /
+        measurements.length
+    );
+    const maximumQuantityByWeight = Math.floor(
+      (config.maxPackageWeightKg - config.packagingWeightOverheadKg) /
+        measurements.weight
+    );
+    const maximumQuantityPerPackage = Math.min(
+      maximumQuantityByLength,
+      maximumQuantityByWeight
+    );
+    const singleUnitDimensions = {
+      lengthCm: measurements.length + 2 * config.dimensionOverheadCm,
       widthCm: measurements.width + 2 * config.dimensionOverheadCm,
       heightCm: measurements.height + 2 * config.dimensionOverheadCm,
     };
-    const actualWeightKg =
-      measurements.weight * allocation.quantity +
-      config.packagingWeightOverheadKg;
     if (
-      dimensions.lengthCm > config.maxPackageLengthCm ||
-      dimensions.widthCm > config.maxPackageWidthCm ||
-      dimensions.heightCm > config.maxPackageHeightCm ||
-      actualWeightKg > config.maxPackageWeightKg
+      maximumQuantityPerPackage < 1 ||
+      singleUnitDimensions.widthCm > config.maxPackageWidthCm ||
+      singleUnitDimensions.heightCm > config.maxPackageHeightCm
     ) {
       throw new ShippingError(
-        `A conservatively packed allocation of ${product.title || "a shippable product"} exceeds configured package limits.`,
+        `A conservatively packed unit of ${product.title || "a shippable product"} exceeds configured package limits.`,
         422,
         "SHIPPING_PACKAGE_LIMIT_EXCEEDED"
       );
     }
 
-    if (packages.length >= config.maxPackagesPerShipment) {
-      throw new ShippingError(
-        "The shipment exceeds SHIPPING_MAX_PACKAGES_PER_SHIPMENT.",
-        422,
-        "SHIPPING_PACKAGE_COUNT_EXCEEDED"
+    let remainingQuantity = allocation.quantity;
+    while (remainingQuantity > 0) {
+      if (packages.length >= configuredPackageLimit) {
+        throw new ShippingError(
+          "The shipment exceeds SHIPPING_MAX_PACKAGES_PER_SHIPMENT.",
+          422,
+          "SHIPPING_PACKAGE_COUNT_EXCEEDED"
+        );
+      }
+      const quantity = Math.min(
+        remainingQuantity,
+        maximumQuantityPerPackage
       );
-    }
-
-    const volumeCm3 =
-      dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
-    const volumetricWeightKg =
-      volumeCm3 / config.volumetricDivisorCm3PerKg;
-    packages.push({
-      packageNumber: packages.length + 1,
-      orderItemIndex: allocation.orderItemIndex,
-      productId: String(product._id),
-      variantId: allocation.variantId
-        ? String(allocation.variantId)
-        : null,
-      warehouseId: String(allocation.warehouseId),
-      warehouseName: allocation.warehouseName,
-      warehouseCode: allocation.warehouseCode,
-      quantity: allocation.quantity,
-      shippingChargeType:
-        product.shippingChargeType === "charge" ? "charge" : "free",
-      actualWeightKg,
-      volumetricWeightKg,
-      chargeableWeightKg: Math.max(
+      const dimensions = {
+        lengthCm:
+          measurements.length * quantity +
+          2 * config.dimensionOverheadCm,
+        widthCm: singleUnitDimensions.widthCm,
+        heightCm: singleUnitDimensions.heightCm,
+      };
+      const actualWeightKg =
+        measurements.weight * quantity +
+        config.packagingWeightOverheadKg;
+      const volumeCm3 =
+        dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
+      const volumetricWeightKg =
+        volumeCm3 / config.volumetricDivisorCm3PerKg;
+      packages.push({
+        packageNumber: packages.length + 1,
+        orderItemIndex: allocation.orderItemIndex,
+        productId: String(product._id),
+        variantId: allocation.variantId
+          ? String(allocation.variantId)
+          : null,
+        warehouseId: String(allocation.warehouseId),
+        warehouseName: allocation.warehouseName,
+        warehouseCode: allocation.warehouseCode,
+        quantity,
+        shippingChargeType:
+          product.shippingChargeType === "charge" ? "charge" : "free",
         actualWeightKg,
-        volumetricWeightKg
-      ),
-      ...dimensions,
-      volumeCm3,
-    });
+        volumetricWeightKg,
+        chargeableWeightKg: Math.max(
+          actualWeightKg,
+          volumetricWeightKg
+        ),
+        ...dimensions,
+        volumeCm3,
+      });
+      remainingQuantity -= quantity;
+    }
   }
 
   return {
     packingPlanVersion: 2,
     packingMethod: "conservative_single_variant_row",
     packingNote:
-      "Each product and variant allocation is one package: identical sellable units are placed in a single row along the measured length, without rotation or stacking. Unit weight is multiplied by quantity, packaging overhead is added once, and dimension overhead is added to each outer side. Different allocations remain separate; this plan does not optimize carton packing.",
+      "Each product and variant allocation is split into packages as needed; identical sellable units are placed in a single row along the measured length, without rotation or stacking. Unit weight is multiplied by package quantity, packaging overhead is added once per package, and dimension overhead is added to each outer side. Different allocations remain separate; this plan does not optimize carton packing.",
     packages,
   };
 };

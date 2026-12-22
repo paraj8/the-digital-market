@@ -334,6 +334,7 @@ const buildUnitGroups = (units, profiles) => {
         warehouseId: unit.warehouseId,
         warehouseName: unit.warehouseName,
         warehouseCode: unit.warehouseCode,
+        shippingChargeType: unit.shippingChargeType,
         mode: "separate",
         className: null,
         classNames: [],
@@ -341,12 +342,13 @@ const buildUnitGroups = (units, profiles) => {
       });
       continue;
     }
-    const key = `${unit.warehouseId}:${unit.policy.compatibilityClass}`;
+    const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.policy.compatibilityClass}`;
     if (!compatibleClassGroups.has(key)) {
       compatibleClassGroups.set(key, {
         warehouseId: unit.warehouseId,
         warehouseName: unit.warehouseName,
         warehouseCode: unit.warehouseCode,
+        shippingChargeType: unit.shippingChargeType,
         className: unit.policy.compatibilityClass,
         units: [],
       });
@@ -364,6 +366,7 @@ const buildUnitGroups = (units, profiles) => {
       (group) =>
         group.mode === "compatible_class" &&
         group.warehouseId === classGroup.warehouseId &&
+        group.shippingChargeType === classGroup.shippingChargeType &&
         profiles.some(
           (profile) =>
             isProfileAvailable(profile, group.warehouseId) &&
@@ -699,6 +702,10 @@ const buildConsolidatedPackagePlan = ({
         warehouseId: String(allocation.warehouseId || ""),
         warehouseName: allocation.warehouseName || "",
         warehouseCode: allocation.warehouseCode || "",
+        shippingChargeType:
+          allocation.product?.shippingChargeType === "charge"
+            ? "charge"
+            : "free",
         weightKg: measurements.weightKg,
         lengthCm: measurements.lengthCm,
         widthCm: measurements.widthCm,
@@ -877,6 +884,7 @@ const buildConsolidatedPackagePlan = ({
         warehouseId: group.warehouseId,
         warehouseName: group.warehouseName,
         warehouseCode: group.warehouseCode,
+        shippingChargeType: group.shippingChargeType,
         packagingProfileSnapshot: packageSnapshot(best.profile),
         contents: contentsFromPlacements(best.placements),
         placements: best.placements.map((placement) => ({
