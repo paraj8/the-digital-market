@@ -70,5 +70,53 @@
         }
       }
     ]
+  },
+  {
+    "chargeableWeightGrams": 231,
+    "response": [
+      {
+        "status": "Delivered",
+        "zone": "A",
+        "charge_DL": 30,
+        "charge_RTO": 0,
+        "charge_DTO": 0,
+        "charge_COD": 0,
+        "charge_FS": 0,
+        "charge_CNC": 0,
+        "charge_AWB": 0,
+        "charge_ROV": 0,
+        "charge_INS": 0,
+        "charge_FOD": 0,
+        "charge_MPS": 0,
+        "charge_WOD": 0,
+        "gross_amount": 33.11,
+        "total_amount": 39.07,
+        "charge_CCOD": 0,
+        "charge_POD": 0,
+        "charge_COVID": 0,
+        "charge_FSC": 0,
+        "charge_FOV": 0,
+        "charge_pickup": 0,
+        "charged_weight": 231,
+        "charge_AIR": 0,
+        "charge_LABEL": 0,
+        "charge_DEMUR": 0,
+        "charge_REATTEMPT": 0,
+        "charge_DOCUMENT": 0,
+        "charge_DPH": 1.11,
+        "charge_QC": 0,
+        "charge_CWH": 0,
+        "charge_E2E": 0,
+        "charge_LM": 0,
+        "charge_PEAK": 2,
+        "tax_data": {
+          "SGST": 2.98,
+          "CGST": 2.98,
+          "IGST": 0
+        },
+        "divisor": 5000,
+        "wt_sop_type": "dead_lt"
+      }
+    ]
   }
 ]

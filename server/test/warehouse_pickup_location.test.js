@@ -75,3 +75,30 @@ test("legacy warehouse data receives no inferred pickup mapping or verification"
   assert.equal(warehouse.delhiveryPickupLocationVerifiedAt, null);
   assert.equal(warehouse.delhiveryPickupLocationVerifiedBy, null);
 });
+
+test("explicit administrator re-verification clears a provider rejection review flag", () => {
+  const verifiedAt = new Date("2026-12-22T00:00:00.000Z");
+  const warehouse = {
+    delhiveryPickupLocationName: "Jamnagar",
+    delhiveryPickupLocationVerifiedAt: new Date("2026-12-21T00:00:00.000Z"),
+    delhiveryPickupLocationVerifiedBy: "0123456789abcdef01234567",
+    delhiveryPickupLocationReviewRequiredAt: new Date(
+      "2026-12-21T12:00:00.000Z"
+    ),
+    delhiveryPickupLocationReviewReason: "CLIENT_WAREHOUSE_NOT_FOUND",
+  };
+  applyPickupLocationVerification(
+    warehouse,
+    { delhiveryPickupLocationVerified: true },
+    "Jamnagar",
+    "1123456789abcdef01234567",
+    verifiedAt
+  );
+  assert.equal(warehouse.delhiveryPickupLocationVerifiedAt, verifiedAt);
+  assert.equal(
+    warehouse.delhiveryPickupLocationVerifiedBy,
+    "1123456789abcdef01234567"
+  );
+  assert.equal(warehouse.delhiveryPickupLocationReviewRequiredAt, null);
+  assert.equal(warehouse.delhiveryPickupLocationReviewReason, null);
+});

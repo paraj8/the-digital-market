@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   cancelShipment,
+  confirmShipmentRejection,
+  getAdminRefundSummary,
   generateOrderShipments,
   getCourierCapabilities,
   getOrderShipments,
@@ -17,6 +19,7 @@ import {
   getShipmentReadinessPreview,
   reconcileShipment,
   refreshShipmentLabel,
+  retryShipment,
   type AdminOrder,
   type AdminCourierCapabilities,
   type AdminShipment,
@@ -26,7 +29,9 @@ import ShipmentOperations from "./ShipmentOperations";
 
 vi.mock("../../../api/adminOrderApi", () => ({
   cancelShipment: vi.fn(),
+  confirmShipmentRejection: vi.fn(),
   downloadShipmentLabelDocument: vi.fn(),
+  getAdminRefundSummary: vi.fn(),
   generateOrderShipments: vi.fn(),
   getCourierCapabilities: vi.fn(),
   getOrderShipments: vi.fn(),
@@ -161,7 +166,149 @@ const makeOrder = (): AdminOrder =>
     orderStatus: "processing",
   }) as AdminOrder;
 
-const renderOperations = () => {
+const makeUnknownShipment = (): AdminShipment => ({
+  _id: "shipment-unknown-1",
+  order: "order-1",
+  quote: "quote-1",
+  shipmentKey: "shipment-key-1",
+  providerId: "delhivery",
+  providerCapabilities: {
+    shipmentCreation: true,
+    shipmentReconciliation: true,
+    cancellationReconciliation: true,
+    cancellation: true,
+    labelRetrieval: true,
+    tracking: true,
+  },
+  warehouse: {
+    warehouseId: "warehouse-1",
+    warehouseName: "Main warehouse",
+    warehouseCode: "WH-1",
+    city: "Test City",
+    state: "Test State",
+    postalCode: "100001",
+    country: "India",
+  },
+  destination: {
+    fullName: "Test Customer",
+    phone: "5550100",
+    addressLine1: "1 Test Road",
+    city: "Test City",
+    state: "Test State",
+    country: "India",
+    postalCode: "100001",
+  },
+  packages: [
+    {
+      packageNumber: 1,
+      warehouseId: "warehouse-1",
+      quantity: 1,
+      actualWeightKg: 0.149,
+      volumetricWeightKg: 0.2304,
+      chargeableWeightKg: 0.2304,
+      lengthCm: 18,
+      widthCm: 16,
+      heightCm: 4,
+    },
+  ],
+  paymentMode: "prepaid",
+  quotedCourierCost: { amount: 39.07, currency: "INR" },
+  providerShipmentReference: null,
+  providerOrderReference: "provider-order-reference-1",
+  awb: null,
+  idempotencyKey: "shipment-key-1",
+  bookingState: "booking_unknown",
+  attempts: [
+    {
+      operation: "book",
+      status: "unknown",
+      requestedAt: "2026-03-14T11:24:00.000Z",
+      finishedAt: "2026-03-14T11:24:05.000Z",
+      errorCode: "SHIPPING_PROVIDER_REJECTION",
+      safeMessage: "Delhivery rejected the upload.",
+      retryable: false,
+      providerDiagnostic: {
+        httpStatus: 200,
+        response: {
+          success: false,
+          upload_wbn: null,
+          packages: [],
+          error: true,
+          package_count: 1,
+          prepaid_count: 1,
+        },
+      },
+    },
+  ],
+  selection: { mode: "automatic", reason: "Lowest cost", comparisons: [] },
+  tracking: {
+    status: "unknown",
+    lastFetchedAt: null,
+    events: [],
+  },
+  createdAt: "2026-03-14T11:24:00.000Z",
+  updatedAt: "2026-03-14T11:24:05.000Z",
+});
+
+const makeBookedShipment = (
+  trackingStatus: AdminShipment["tracking"]["status"] = "shipment_created"
+): AdminShipment => {
+  const shipment = makeUnknownShipment();
+  shipment.bookingState = "booked";
+  shipment.awb = "12345678901234";
+  shipment.providerShipmentReference = "provider-shipment-1";
+  shipment.tracking = {
+    status: trackingStatus,
+    lastFetchedAt: "2026-03-15T12:00:00.000Z",
+    handedOverAt:
+      trackingStatus === "picked_up" || trackingStatus === "in_transit"
+        ? "2026-03-15T10:00:00.000Z"
+        : null,
+    events:
+      trackingStatus === "in_transit"
+        ? [
+            {
+              status: "picked_up",
+              occurredAt: "2026-03-15T10:00:00.000Z",
+              description: "Collected by courier",
+            },
+            {
+              status: "in_transit",
+              occurredAt: "2026-03-15T12:00:00.000Z",
+              description: "Moving through the courier network",
+            },
+          ]
+        : [],
+  };
+  return shipment;
+};
+
+const mockShipments = (shipments: AdminShipment[]) => {
+  vi.mocked(getOrderShipments).mockResolvedValue({ data: shipments } as never);
+  vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+    data: readinessPreview,
+  } as never);
+  vi.mocked(getCourierCapabilities).mockResolvedValue({
+    data: [courierCapabilities],
+  } as never);
+  vi.mocked(getShipmentTrackingHistory).mockResolvedValue({
+    events: [],
+    receipts: [],
+  } as never);
+};
+
+const renderOperations = (
+  verifiedExpensePaise: number | null = null,
+  verifiedPackageCount = 0
+) => {
+  vi.mocked(getAdminRefundSummary).mockResolvedValue({
+    data: {
+      shipmentExpenses: {
+        verifiedForwardCourierCostPaise: verifiedExpensePaise,
+        verifiedForwardCourierCostPackageCount: verifiedPackageCount,
+      },
+    },
+  } as never);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -173,6 +320,23 @@ const renderOperations = () => {
 };
 
 describe("ShipmentOperations", () => {
+  it("keeps shipment creation unavailable until the existing shipment check completes", async () => {
+    vi.mocked(getOrderShipments).mockReturnValue(new Promise(() => {}) as never);
+    vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+      data: readinessPreview,
+    } as never);
+    vi.mocked(getCourierCapabilities).mockResolvedValue({
+      data: [courierCapabilities],
+    } as never);
+
+    renderOperations();
+
+    expect(await screen.findByText("Loading shipment details...")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Create shipment" })
+    ).toBeNull();
+  });
+
   it("shows sanitized shipment readiness reason codes to administrators", async () => {
     vi.mocked(getOrderShipments).mockResolvedValue({ data: [] } as never);
     vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
@@ -195,6 +359,7 @@ describe("ShipmentOperations", () => {
     } as never);
 
     renderOperations();
+    fireEvent.click(await screen.findByText(/Shipment readiness/));
     expect(await screen.findByText("RESERVATION_NOT_CONSUMED")).toBeTruthy();
     expect(screen.getByText(/Expected: consumed · Actual: active/)).toBeTruthy();
   });
@@ -210,7 +375,7 @@ describe("ShipmentOperations", () => {
     vi.mocked(generateOrderShipments).mockResolvedValue({ data: [] } as never);
 
     renderOperations();
-    expect(await screen.findByText("Production Testing")).toBeTruthy();
+    expect(await screen.findByText("Estimated courier cost")).toBeTruthy();
     fireEvent.click(
       await screen.findByRole("button", { name: "Create shipment" })
     );
@@ -229,7 +394,7 @@ describe("ShipmentOperations", () => {
         "20 × 15 × 10 cm · 1.2 kg gross · 1.2 kg chargeable"
       )
     ).toBeTruthy();
-    expect(screen.getByText("INR 65.98")).toBeTruthy();
+    expect(screen.getAllByText("₹65.98").length).toBeGreaterThan(0);
     expect(generateOrderShipments).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -318,9 +483,10 @@ describe("ShipmentOperations", () => {
 
     renderOperations();
     fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Reconcile external cancellation",
-      })
+      await screen.findByText("More actions")
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check for courier cancellation" })
     );
     await waitFor(() => {
       expect(reconcileShipment).toHaveBeenCalledWith(
@@ -353,5 +519,282 @@ describe("ShipmentOperations", () => {
         "shipment-1"
       );
     });
+  });
+
+    it("records verified rejection evidence only after both confirmations and refreshes readiness", async () => {
+      const shipment = makeUnknownShipment();
+      vi.mocked(getOrderShipments).mockResolvedValue({
+        data: [shipment],
+      } as never);
+      vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+        data: readinessPreview,
+      } as never);
+      vi.mocked(getCourierCapabilities).mockResolvedValue({
+        data: [courierCapabilities],
+      } as never);
+      vi.mocked(getShipmentTrackingHistory).mockResolvedValue({
+        events: [],
+        receipts: [],
+      } as never);
+      vi.mocked(confirmShipmentRejection).mockResolvedValue({
+        success: true,
+        data: shipment,
+      } as never);
+
+      renderOperations();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Record verified rejection" })
+      );
+
+      expect(screen.getByText("shipment-unknown-1")).toBeTruthy();
+      expect(screen.getAllByText("provider-order-reference-1").length).toBeGreaterThan(1);
+      expect(screen.getByText("2026-03-14T11:24:00.000Z")).toBeTruthy();
+
+      const submit = screen.getByRole("button", {
+        name: "Confirm and record rejection",
+      }) as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(screen.getByLabelText("Delhivery failed-upload ID"), {
+        target: { value: "UPL15318878819825959106" },
+      });
+      fireEvent.change(screen.getByLabelText("Failed upload count"), {
+        target: { value: "1" },
+      });
+      fireEvent.change(screen.getByLabelText("Provider rejection reason"), {
+        target: { value: "CLIENT_WAREHOUSE_NOT_FOUND" },
+      });
+      fireEvent.click(
+        screen.getByLabelText(
+          /I verified this report row belongs to the exact shipment ID/
+        )
+      );
+      expect(submit.disabled).toBe(true);
+      fireEvent.click(
+        screen.getByLabelText(
+          /I independently confirmed that Delhivery created no shipment/
+        )
+      );
+      expect(submit.disabled).toBe(false);
+      fireEvent.click(submit);
+
+      await waitFor(() => {
+        expect(confirmShipmentRejection).toHaveBeenCalledWith(
+          "order-1",
+          "shipment-unknown-1",
+          {
+            uploadId: "UPL15318878819825959106",
+            providerOrderReference: "provider-order-reference-1",
+            bookingAttemptRequestedAt: "2026-03-14T11:24:00.000Z",
+            successCount: 0,
+            failedCount: 1,
+            providerFailureCode: "CLIENT_WAREHOUSE_NOT_FOUND",
+            failedUploadReportVerified: true,
+            noShipmentCreatedConfirmed: true,
+          }
+        );
+      });
+      await waitFor(() => {
+        expect(getOrderShipments).toHaveBeenCalledTimes(2);
+        expect(getShipmentReadinessPreview).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("keeps the booking unknown and shows pickup mapping review without enabling retry", async () => {
+      const shipment = makeUnknownShipment();
+      vi.mocked(getOrderShipments).mockResolvedValue({
+        data: [shipment],
+      } as never);
+      vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+        data: {
+          ...readinessPreview,
+          bookingEnabled: false,
+          bookingBlockers: ["PICKUP_LOCATION_REVIEW_REQUIRED"],
+          groups: [
+            {
+              ...readinessPreview.groups[0],
+              warehouse: {
+                ...readinessPreview.groups[0].warehouse,
+                pickupLocationStatus: "review_required",
+              },
+            },
+          ],
+        },
+      } as never);
+      vi.mocked(getCourierCapabilities).mockResolvedValue({
+        data: [courierCapabilities],
+      } as never);
+      vi.mocked(getShipmentTrackingHistory).mockResolvedValue({
+        events: [],
+        receipts: [],
+      } as never);
+
+      renderOperations();
+      fireEvent.click(await screen.findByText(/Shipment readiness/));
+      expect(
+        await screen.findByText(
+          /Delhivery rejected this pickup mapping\. An administrator must review/
+        )
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create shipment" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Check booking status" })).toBeTruthy();
+      expect(
+        screen.getByRole("listitem", { name: "Shipment booked: pending" })
+      ).toBeTruthy();
+    });
+
+  it("surfaces the AWB and concise package measurements for a booked shipment", async () => {
+    const shipment = makeBookedShipment();
+    shipment.actualCourierCost = { amount: 99, currency: "INR" };
+    vi.mocked(getOrderShipments).mockResolvedValue({
+      data: [shipment],
+    } as never);
+    vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+      data: readinessPreview,
+    } as never);
+    vi.mocked(getCourierCapabilities).mockResolvedValue({
+      data: [courierCapabilities],
+    } as never);
+    vi.mocked(getShipmentTrackingHistory).mockResolvedValue({
+      events: [],
+      receipts: [],
+    } as never);
+
+    renderOperations();
+    expect(await screen.findByText("12345678901234")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy AWB" })).toBeTruthy();
+
+    fireEvent.click(screen.getByText(/Package contents and measurements/));
+    expect(screen.getAllByText(/149 g actual/)).toHaveLength(2);
+    expect(screen.getAllByText(/18 × 16 × 4 cm/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Verified courier expense")).toBeNull();
+    expect(screen.queryByText("₹99.00")).toBeNull();
+  });
+
+  it("requires administrator confirmation before retrying a definitively failed booking", async () => {
+    const shipment = makeUnknownShipment();
+    shipment.bookingState = "booking_failed";
+    shipment.attempts[0].status = "failed";
+    shipment.attempts[0].retryable = true;
+    vi.mocked(getOrderShipments).mockResolvedValue({
+      data: [shipment],
+    } as never);
+    vi.mocked(getShipmentReadinessPreview).mockResolvedValue({
+      data: readinessPreview,
+    } as never);
+    vi.mocked(getCourierCapabilities).mockResolvedValue({
+      data: [courierCapabilities],
+    } as never);
+    vi.mocked(getShipmentTrackingHistory).mockResolvedValue({
+      events: [],
+      receipts: [],
+    } as never);
+    vi.mocked(retryShipment).mockResolvedValue({ data: shipment } as never);
+
+    renderOperations();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry confirmed failure" })
+    );
+
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(retryShipment).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm shipment retry" })
+    );
+    await waitFor(() => {
+      expect(retryShipment).toHaveBeenCalledWith(
+        "order-1",
+        "shipment-unknown-1"
+      );
+    });
+  });
+
+  it("shows picked-up and in-transit progress only from recorded tracking evidence", async () => {
+    mockShipments([makeBookedShipment("in_transit")]);
+
+    renderOperations();
+
+    expect(
+      await screen.findByRole("listitem", { name: "Picked up: completed" })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: "In transit: current" })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Refresh tracking" })
+    ).toBeTruthy();
+  });
+
+  it("shows delivery as recorded without inferring earlier tracking milestones", async () => {
+    mockShipments([makeBookedShipment("delivered")]);
+
+    renderOperations();
+
+    expect(
+      await screen.findByRole("listitem", { name: "Delivered: current" })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: "Picked up: pending" })
+    ).toBeTruthy();
+    expect(screen.getByText(/View tracking history · 0 events/)).toBeTruthy();
+  });
+
+  it("keeps cancellation uncertainty distinct and preserves booked evidence", async () => {
+    const shipment = makeBookedShipment();
+    shipment.bookingState = "cancellation_unknown";
+    mockShipments([shipment]);
+
+    renderOperations();
+
+    expect(await screen.findByText("Cancellation needs confirmation")).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: "Shipment booked: completed" })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check cancellation status" })
+    ).toBeTruthy();
+    expect(screen.queryByText("Shipment confirmation required")).toBeNull();
+  });
+
+  it("shows a separate terminal state for a cancelled shipment", async () => {
+    const shipment = makeBookedShipment();
+    shipment.bookingState = "cancelled";
+    mockShipments([shipment]);
+
+    renderOperations();
+
+    expect(await screen.findByText("Shipment cancelled")).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: "Shipment booked: completed" })
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Cancel shipment" })
+    ).toBeNull();
+  });
+
+  it("summarizes multiple warehouses and shows only verified courier expense", async () => {
+    const first = makeBookedShipment();
+    const second = makeBookedShipment();
+    second._id = "shipment-two";
+    second.warehouse = {
+      ...second.warehouse,
+      warehouseName: "South warehouse",
+      warehouseCode: "WH-2",
+    };
+    second.quotedCourierCost = { amount: 50, currency: "INR" };
+    second.packages = [
+      ...second.packages,
+      { ...second.packages[0], packageNumber: 2 },
+    ];
+    mockShipments([first, second]);
+
+    renderOperations(7500, 3);
+
+    expect(await screen.findByText(/South warehouse/)).toBeTruthy();
+    expect(
+      screen.getByText("Packages").nextElementSibling?.textContent
+    ).toBe("3");
+    expect(screen.getByText("₹89.07")).toBeTruthy();
+    expect(screen.getByText("Verified courier expense")).toBeTruthy();
+    expect(screen.getByText("₹75.00")).toBeTruthy();
   });
 });

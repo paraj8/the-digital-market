@@ -1,4 +1,6 @@
 const crypto = require("crypto");
+const { resolveOrderItemReference } = require("./shipment_item_reference");
+const { normalizeAddressPinCode } = require("./serviceability_evidence");
 
 const idString = (value) => (value == null ? "" : String(value));
 
@@ -7,6 +9,15 @@ const isValidText = (value) =>
 
 const isValidPhone = (value) =>
   typeof value === "string" && /^\+?[0-9().\s-]{7,24}$/.test(value);
+
+const getNormalizedPinOrNull = (address) => {
+  try {
+    return normalizeAddressPinCode(address);
+  } catch (error) {
+    if (error?.code !== "SHIPPING_PIN_INVALID") throw error;
+    return null;
+  }
+};
 
 const makeProviderShipmentReference = (providerId, idempotencyKey) => {
   if (
@@ -94,13 +105,15 @@ const prepareShipmentPayload = ({
     "state",
     "country",
   ];
+  const destinationPin = getNormalizedPinOrNull(destination);
+  const originPin = getNormalizedPinOrNull(warehouse);
   const addressReady = Boolean(
     destination &&
       requiredAddressFields.every((field) =>
         isValidText(destination[field])
       ) &&
       isValidPhone(destination.phone) &&
-      /^[1-9]\d{5}$/.test(String(destination.postalCode ?? ""))
+      destinationPin
   );
   if (!addressReady) {
     blockers.push(
@@ -109,18 +122,23 @@ const prepareShipmentPayload = ({
   }
 
   const pickupLocationName = warehouse?.delhiveryPickupLocationName;
+  const pickupLocationReviewRequired = Boolean(
+    warehouse?.delhiveryPickupLocationReviewRequiredAt
+  );
   const pickupLocationVerified = Boolean(
     warehouse?.delhiveryPickupLocationVerifiedAt &&
-      warehouse?.delhiveryPickupLocationVerifiedBy
+      warehouse?.delhiveryPickupLocationVerifiedBy &&
+      !pickupLocationReviewRequired
   );
   const warehouseReady = Boolean(
     warehouseMatchesSnapshot(warehouse, group?.warehouse) &&
+      originPin &&
       isValidText(pickupLocationName) &&
       pickupLocationVerified
   );
   if (!warehouseReady) {
     blockers.push(
-      "An active warehouse matching the saved allocation and a verified Delhivery pickup location are required."
+      "An active warehouse with a valid origin PIN, matching the saved allocation, and a verified Delhivery pickup location is required."
     );
   }
 
@@ -142,17 +160,17 @@ const prepareShipmentPayload = ({
             },
           ];
     const normalizedContents = packageContents.map((content) => {
-      const item = order?.items?.[content.orderItemIndex];
+      const itemReference = resolveOrderItemReference(order, content);
+      const item = itemReference?.item;
       const contentQuantity = Number(content.quantity);
       const validContent =
         Number.isInteger(contentQuantity) &&
         contentQuantity > 0 &&
-        item &&
-        idString(item.product) === idString(content.productId) &&
-        idString(item.variantId) === idString(content.variantId);
+        Boolean(itemReference);
       return {
         valid: validContent,
         item,
+        itemReference,
         content,
         quantity: contentQuantity,
       };
@@ -187,8 +205,8 @@ const prepareShipmentPayload = ({
         height: packageItem.heightCm,
       },
       contents: normalizedContents.map(
-        ({ item, content, quantity: contentQuantity }) => ({
-          orderItemIndex: content.orderItemIndex,
+        ({ item, itemReference, content, quantity: contentQuantity }) => ({
+          orderItemIndex: itemReference.orderItemIndex,
           productId: idString(item.product),
           variantId: idString(item.variantId) || null,
           description: isValidText(item.title) ? item.title : "",
@@ -218,6 +236,8 @@ const prepareShipmentPayload = ({
     warehouseReady,
     pickupLocationStatus: !isValidText(pickupLocationName)
       ? "missing"
+      : pickupLocationReviewRequired
+        ? "review_required"
       : pickupLocationVerified
         ? "verified"
         : "unverified",
@@ -239,14 +259,14 @@ const prepareShipmentPayload = ({
               city: destination.city,
               state: destination.state,
               country: destination.country,
-              postalCode: destination.postalCode,
+              postalCode: destinationPin,
             },
           },
           dispatchWarehouse: {
             warehouseId: idString(warehouse._id),
             warehouseName: warehouse.name,
             warehouseCode: warehouse.code,
-            postalCode: warehouse.postalCode,
+            postalCode: originPin,
             pickupLocationName,
           },
           packages: contents,
@@ -257,5 +277,6 @@ const prepareShipmentPayload = ({
 
 module.exports = {
   makeProviderShipmentReference,
+  warehouseMatchesSnapshot,
   prepareShipmentPayload,
 };

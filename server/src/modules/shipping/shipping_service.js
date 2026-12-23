@@ -18,7 +18,12 @@ const {
 } = require("./shipping_config");
 const { ShippingError } = require("./shipping_errors");
 const {
+  toShippingPaise,
+  fromShippingPaise,
+} = require("./shipping_amounts");
+const {
   normalizeIndianPinCode,
+  normalizeAddressPinCode,
   fingerprintAddress,
   fingerprintOrderItems,
   isPhysicalOrder,
@@ -49,30 +54,6 @@ const SHIPPING_PRICING_POLICIES = Object.freeze({
   passThrough: "courier_estimate_pass_through",
   none: "not_required",
 });
-
-const toShippingPaise = (
-  amount,
-  {
-    code = "SHIPPING_AMOUNT_INVALID",
-    statusCode = 422,
-    message = "Shipping amount must be a non-negative INR amount with at most two decimal places.",
-  } = {}
-) => {
-  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
-    throw new ShippingError(message, statusCode, code);
-  }
-  const scaledAmount = amount * 100;
-  const paise = Math.round(scaledAmount);
-  if (
-    !Number.isSafeInteger(paise) ||
-    Math.abs(scaledAmount - paise) > 1e-7
-  ) {
-    throw new ShippingError(message, statusCode, code);
-  }
-  return paise;
-};
-
-const fromShippingPaise = (amountPaise) => amountPaise / 100;
 
 const resolveShippingQuotePricing = (
   quote,
@@ -287,7 +268,7 @@ const getAddressSnapshot = (address) => ({
   city: address.city,
   state: address.state,
   country: address.country,
-  postalCode: address.postalCode,
+  postalCode: normalizeAddressPinCode(address),
   addressType: address.addressType || "home",
 });
 
@@ -1400,7 +1381,7 @@ const createShippingService = ({
           };
           let originPin;
           try {
-            originPin = normalizeIndianPinCode(warehouse.postalCode);
+            originPin = normalizeAddressPinCode(warehouse);
           } catch (error) {
             if (error?.code !== "SHIPPING_PIN_INVALID") {
               throw error;
@@ -1514,9 +1495,7 @@ const createShippingService = ({
         );
       }
 
-      const pinCode = normalizeIndianPinCode(
-        context.destination.postalCode
-      );
+      const pinCode = normalizeAddressPinCode(context.destination);
       let delhiveryEnvironment = null;
       try {
         delhiveryEnvironment =
@@ -1655,9 +1634,7 @@ const createShippingService = ({
           "SHIPPING_SERVICEABILITY_EVIDENCE_NOT_REQUIRED"
         );
       }
-      const pinCode = normalizeIndianPinCode(
-        context.destination.postalCode
-      );
+      const pinCode = normalizeAddressPinCode(context.destination);
       let evidenceQuery = serviceabilityEvidenceStore.findOne({
         _id: evidenceId,
         user: userId,
@@ -1797,9 +1774,7 @@ const createShippingService = ({
           "SHIPPING_SERVICEABILITY_UNAVAILABLE"
         );
       }
-      const pinCode = normalizeIndianPinCode(
-        order.shippingDestination?.postalCode
-      );
+      const pinCode = normalizeAddressPinCode(order.shippingDestination);
       const evidenceTtlMinutes = evidenceTtlLoader();
       const result = await provider.serviceability({
         destination: {

@@ -81,6 +81,9 @@ describe("RefundManagement", () => {
 
     render(<RefundManagement orderId="order-1" />);
     await screen.findByText("not refunded");
+    fireEvent.click(
+      screen.getByText("Prepare administrator-approved refund")
+    );
     fireEvent.change(screen.getByLabelText("Final refund amount in rupees"), {
       target: { value: "50.00" },
     });
@@ -123,6 +126,9 @@ describe("RefundManagement", () => {
     });
     render(<RefundManagement orderId="order-2" />);
     await screen.findByText("not refunded");
+    fireEvent.click(
+      screen.getByText("Prepare administrator-approved refund")
+    );
 
     fireEvent.change(
       screen.getByLabelText("Forward delivery deduction in rupees"),

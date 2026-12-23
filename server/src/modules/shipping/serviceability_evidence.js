@@ -18,6 +18,19 @@ const normalizeIndianPinCode = (value) => {
   return pinCode;
 };
 
+const normalizeAddressPinCode = (address) => {
+  const fields = ["postalCode", "pinCode", "pincode", "pin", "zip"];
+  const value = fields
+    .map((field) => address?.[field])
+    .find(
+      (candidate) =>
+        candidate !== undefined &&
+        candidate !== null &&
+        !(typeof candidate === "string" && candidate.trim() === "")
+    );
+  return normalizeIndianPinCode(value);
+};
+
 const fingerprint = (value) =>
   crypto
     .createHash("sha256")
@@ -34,7 +47,7 @@ const fingerprintAddress = (address = {}) =>
     city: address.city || "",
     state: address.state || "",
     country: address.country || "",
-    postalCode: address.postalCode || "",
+    postalCode: normalizeAddressPinCode(address),
     addressType: address.addressType || "home",
   });
 
@@ -89,9 +102,7 @@ const hasValidOrderServiceabilityEvidence = (order) => {
   }
   let pinCode;
   try {
-    pinCode = normalizeIndianPinCode(
-      order.shippingDestination?.postalCode
-    );
+    pinCode = normalizeAddressPinCode(order.shippingDestination);
   } catch {
     return false;
   }
@@ -121,6 +132,7 @@ const hasValidOrderServiceabilityEvidence = (order) => {
 
 module.exports = {
   normalizeIndianPinCode,
+  normalizeAddressPinCode,
   fingerprintAddress,
   fingerprintOrderItems,
   isPhysicalOrder,

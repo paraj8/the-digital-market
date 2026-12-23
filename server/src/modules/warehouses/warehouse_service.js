@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Warehouse = require("./warehouse_model");
 const inventoryService = require("../inventory/inventory_service");
 const { runMongoTransaction } = require("../../services/mongo_transaction_service");
+const { normalizeIndianPinCode } = require("../shipping/serviceability_evidence");
 
 const createWarehouseError = (message, statusCode = 400) => {
   const error = new Error(message);
@@ -114,7 +115,7 @@ const normalizeWarehouseData = (input, current = {}) => {
     }),
     city: text("city", "City", { max: 120 }),
     state: text("state", "State", { max: 120 }),
-    postalCode: text("postalCode", "PIN code", { max: 16 }),
+    postalCode: normalizeIndianPinCode(value("postalCode")),
     country: text("country", "Country", { max: 120 }),
     delhiveryPickupLocationName: pickupLocationName,
     isActive: isActiveValue,
@@ -130,6 +131,9 @@ const applyPickupLocationVerification = (
 ) => {
   const nameChanged =
     warehouse.delhiveryPickupLocationName !== previousName;
+  const reviewRequired = Boolean(
+    warehouse.delhiveryPickupLocationReviewRequiredAt
+  );
   if (
     input.delhiveryPickupLocationVerified === true &&
     typeof warehouse.delhiveryPickupLocationName === "string" &&
@@ -138,11 +142,14 @@ const applyPickupLocationVerification = (
     if (
       nameChanged ||
       !warehouse.delhiveryPickupLocationVerifiedAt ||
-      !warehouse.delhiveryPickupLocationVerifiedBy
+      !warehouse.delhiveryPickupLocationVerifiedBy ||
+      reviewRequired
     ) {
       warehouse.delhiveryPickupLocationVerifiedAt = verifiedAt;
       warehouse.delhiveryPickupLocationVerifiedBy = actorId || null;
     }
+    warehouse.delhiveryPickupLocationReviewRequiredAt = null;
+    warehouse.delhiveryPickupLocationReviewReason = null;
     return;
   }
   if (

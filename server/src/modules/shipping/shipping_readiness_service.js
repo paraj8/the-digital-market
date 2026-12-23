@@ -8,7 +8,7 @@ const {
   inspectShippingConfiguration,
 } = require("./shipping_config");
 const {
-  normalizeIndianPinCode,
+  normalizeAddressPinCode,
 } = require("./serviceability_evidence");
 const {
   buildPackagePlan,
@@ -633,7 +633,7 @@ const loadWarehouseOrigins = async (WarehouseModel) => {
         name: warehouse.name,
         code: warehouse.code,
         active: warehouse.isActive !== false,
-        pinCode: normalizeIndianPinCode(warehouse.postalCode),
+        pinCode: normalizeAddressPinCode(warehouse),
         status: "configured",
         pickupLocation: {
           name: warehouse.delhiveryPickupLocationName || null,

@@ -62,7 +62,7 @@ const warehouseSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      maxlength: 16,
+      match: /^[1-9]\d{5}$/,
     },
     country: {
       type: String,
@@ -82,6 +82,15 @@ const warehouseSchema = new mongoose.Schema(
     delhiveryPickupLocationVerifiedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
+      default: null,
+    },
+    delhiveryPickupLocationReviewRequiredAt: {
+      type: Date,
+      default: null,
+    },
+    delhiveryPickupLocationReviewReason: {
+      type: String,
+      enum: ["CLIENT_WAREHOUSE_NOT_FOUND"],
       default: null,
     },
     isActive: {

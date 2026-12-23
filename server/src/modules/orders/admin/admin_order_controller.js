@@ -227,6 +227,20 @@ const reconcileShipment = async (req, res) => {
   }
 };
 
+const confirmShipmentProviderRejection = async (req, res) => {
+  try {
+    const shipment = await shipmentService.confirmProviderRejection(
+      req.params.id,
+      req.params.shipmentId,
+      req.body,
+      req.user._id
+    );
+    return res.status(200).json({ success: true, data: shipment });
+  } catch (error) {
+    return handleShipmentError(res, error);
+  }
+};
+
 const refreshShipmentTracking = async (req, res) => {
   try {
     const shipment = await shipmentService.refreshTracking(
@@ -318,6 +332,7 @@ module.exports = {
   generateShipments,
   retryShipment,
   reconcileShipment,
+  confirmShipmentProviderRejection,
   refreshShipmentTracking,
   getShipmentTrackingHistory,
   retryShipmentTrackingEvent,

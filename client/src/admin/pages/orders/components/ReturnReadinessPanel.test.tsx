@@ -99,16 +99,28 @@ describe("ReturnReadinessPanel", () => {
       />
     );
 
-    expect(await screen.findByText("Return and RTO readiness")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Returns" })).toBeTruthy();
     expect(screen.getByText("Polybags (pack of 100)")).toBeTruthy();
     expect(screen.getByText(/5 sellable unit\(s\)/)).toBeTruthy();
-    expect(screen.getByText("Physical warehouse receipt")).toBeTruthy();
-    expect(screen.getByText("Physical warehouse receipt")).toBeTruthy();
-    expect(
-      screen.getByText(/source warehouse is not assumed to be the receiving warehouse/)
-    ).toBeTruthy();
+    expect(screen.getByText(/physical courier handover or return eligibility/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create return case" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create return case" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("does not show return forms for an unconfirmed shipment booking", async () => {
+    renderPanel(
+      <ReturnReadinessPanel
+        orderId="order-unknown"
+        orderItems={orderItems}
+        shipments={[{ ...shipment, bookingState: "booking_unknown" }]}
+        isLoading={false}
+        error={false}
+      />
+    );
+
+    expect(await screen.findByText("No active returns")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create return case" })).toBeNull();
+    expect(screen.queryByLabelText(/Return quantity/)).toBeNull();
   });
 
   it("withholds quantity when saved package references do not match an order item", async () => {

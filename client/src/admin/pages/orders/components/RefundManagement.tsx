@@ -444,8 +444,11 @@ function RefundManagement({ orderId }: RefundManagementProps) {
           )}
 
           {summary.refundExecutionEnabled && summary.canSubmitRefund && (
-            <div className="space-y-4 border-t border-white/10 pt-4">
-              <h4 className="font-medium text-white">Prepare administrator-approved refund</h4>
+            <details className="rounded-xl border border-white/10 bg-slate-950/30 p-4">
+              <summary className="cursor-pointer font-medium text-white">
+                Prepare administrator-approved refund
+              </summary>
+              <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
               <p className="text-xs text-gray-400">
                 Enter amounts in rupees. Values are converted to integer paise
                 and revalidated by the server against the current Razorpay balance.
@@ -569,7 +572,8 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                   </button>
                 </div>
               </div>
-            </div>
+              </div>
+            </details>
           )}
         </>
       )}

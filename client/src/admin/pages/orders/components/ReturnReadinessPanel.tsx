@@ -7,6 +7,8 @@ import {
   getAdminReturnCasesForOrder,
 } from "../../../api/adminReturnApi";
 import ReturnCaseOperations from "../../returns/ReturnCaseOperations";
+import CopyTextButton from "./CopyTextButton";
+import { formatStatusLabel } from "../orderFormatters";
 
 interface ReturnReadinessPanelProps {
   orderId: string;
@@ -50,6 +52,11 @@ function ReturnReadinessPanel({
     casesQuery.data?.cases.find(
       (returnCase) => returnCase.sourceShipment === shipmentId
     );
+  const returnShipments = shipments.filter(
+    (shipment) =>
+      (shipment.bookingState === "booked" && Boolean(shipment.awb)) ||
+      Boolean(caseForShipment(shipment._id))
+  );
   const quantityKey = (
     shipmentId: string,
     packageNumber: number,
@@ -117,46 +124,14 @@ function ReturnReadinessPanel({
   };
 
   return (
-    <section className="space-y-4 rounded-xl border border-amber-500/20 bg-slate-900/50 p-4 sm:p-5">
+    <section className="space-y-4 rounded-xl border border-white/10 bg-slate-900/50 p-4 sm:p-5">
       <div>
-        <h3 className="font-semibold text-white">Return and RTO readiness</h3>
+        <h2 className="font-semibold text-white">Returns</h2>
         <p className="mt-1 text-xs text-gray-400">
-          Compare proposed returns with the immutable outbound snapshots.
-          Courier events do not create or advance return records.
+          Existing return cases and actions are shown here. New cases require a
+          confirmed shipment and administrator-verified handover evidence.
         </p>
       </div>
-
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="rounded-lg border border-white/5 bg-slate-950/40 p-3">
-          <p className="text-xs text-gray-500">Provider RTO status</p>
-          <p className="mt-1 text-sm text-amber-200">Not verified or normalized</p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-slate-950/40 p-3">
-          <p className="text-xs text-gray-500">Physical warehouse receipt</p>
-          <p className="mt-1 text-sm text-amber-200">Not recorded</p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-slate-950/40 p-3">
-          <p className="text-xs text-gray-500">Product inspection</p>
-          <p className="mt-1 text-sm text-amber-200">Not recorded</p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-slate-950/40 p-3">
-          <p className="text-xs text-gray-500">Sellable inventory adjustment</p>
-          <p className="mt-1 text-sm text-amber-200">Not performed</p>
-        </div>
-        <div className="rounded-lg border border-white/5 bg-slate-950/40 p-3">
-          <p className="text-xs text-gray-500">Refund review</p>
-          <p className="mt-1 text-sm text-gray-200">
-            Separate · use Refund Management below
-          </p>
-        </div>
-      </div>
-
-      <p className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-100">
-        RTO information is entered only after external verification. The source
-        warehouse is not assumed to be the receiving warehouse. Receipt,
-        inspection, inventory approval, and refund review require separate
-        administrator actions.
-      </p>
 
       {casesQuery.isLoading && (
         <p role="status" className="text-sm text-gray-400">
@@ -186,14 +161,23 @@ function ReturnReadinessPanel({
           Original shipment snapshots could not be loaded.
         </p>
       )}
-      {!isLoading && !error && shipments.length === 0 && (
-        <p className="text-sm text-gray-400">
-          No original shipment packages are available for return review.
-        </p>
+      {!isLoading &&
+        !error &&
+        !casesQuery.isLoading &&
+        !casesQuery.isError &&
+        returnShipments.length === 0 && (
+          <div className="rounded-xl border border-white/5 bg-slate-950/30 p-5">
+            <p className="font-medium text-gray-200">No active returns</p>
+            <p className="mt-1 text-sm text-gray-400">
+              No return cases are recorded for this order. Return creation
+              becomes available after a shipment is confirmed and the required
+              handover evidence is verified.
+            </p>
+          </div>
       )}
       {!isLoading &&
         !error &&
-        shipments.map((shipment) => {
+        returnShipments.map((shipment) => {
           const existingCase = caseForShipment(shipment._id);
           return (
           <article
@@ -208,13 +192,17 @@ function ReturnReadinessPanel({
                   {shipment.warehouse.warehouseCode})
                 </h4>
                 <p className="mt-1 text-xs text-gray-500">
-                  Source shipment {shipment.awb || shipment._id} · booking{" "}
-                  {shipment.bookingState.replace(/_/g, " ")}
+                  Source shipment {shipment.awb || "AWB unavailable"} ·{" "}
+                  {shipment.awb && (
+                    <CopyTextButton value={shipment.awb} label="AWB" />
+                  )}
                 </p>
               </div>
-              <p className="text-xs text-amber-200">
-                Receiving warehouse: not selected or confirmed
-              </p>
+              {existingCase && (
+                <p className="text-xs text-violet-200">
+                  {formatStatusLabel(existingCase.status)}
+                </p>
+              )}
             </div>
 
             {shipment.packages.map((packageSnapshot, packageIndex) => {
@@ -278,7 +266,10 @@ function ReturnReadinessPanel({
                                   )}
                                 {" · "}
                                 {content.quantity} sellable unit(s)
-                                {!existingCase && matchesOrderItem && (
+                                {!existingCase &&
+                                  shipment.bookingState === "booked" &&
+                                  shipment.awb &&
+                                  matchesOrderItem && (
                                   <label className="ml-2 inline-flex items-center gap-1">
                                     Return quantity
                                     <input
@@ -355,51 +346,61 @@ function ReturnReadinessPanel({
                   />
                 </div>
               ) : (
-                <form
-                  onSubmit={(event) => createReturnCase(event, shipment)}
-                  className="space-y-3 rounded-lg border border-white/10 p-3"
-                >
-                  <h5 className="text-sm font-medium text-gray-200">
-                    Create verified return case
-                  </h5>
-                  <p className="text-xs text-gray-500">
-                    One case per source shipment. Enter only authorized quantities in the original sellable unit.
-                  </p>
-                  <label className="block text-xs text-gray-300">
-                    External RTO / return verification notes
-                    <input
-                      name="sourceDescription"
-                      required
-                      className="mt-1 w-full rounded border border-white/10 bg-slate-950 px-3 py-2 text-white"
-                    />
-                  </label>
-                  <label className="block text-xs text-gray-300">
-                    Evidence reference
-                    <input
-                      name="evidence"
-                      required
-                      className="mt-1 w-full rounded border border-white/10 bg-slate-950 px-3 py-2 text-white"
-                    />
-                  </label>
-                  <label className="flex items-start gap-2 text-xs text-amber-100">
-                    <input name="handoverVerified" type="checkbox" required />
-                    I independently verified physical courier handover or return eligibility from the cited evidence.
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={
-                      createMutation.isPending ||
-                      !Object.entries(quantities).some(
-                        ([key, value]) =>
-                          key.startsWith(`${shipment._id}:`) &&
-                          Number(value) > 0
-                      )
-                    }
-                    className="rounded-lg bg-violet-600 px-3 py-2 text-xs text-white disabled:opacity-50"
+                <details className="rounded-lg border border-white/10 p-3">
+                  <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium text-gray-200">
+                    Create a verified return case
+                  </summary>
+                  <form
+                    onSubmit={(event) => createReturnCase(event, shipment)}
+                    className="mt-3 space-y-3"
                   >
-                    {createMutation.isPending ? "Creating..." : "Create return case"}
-                  </button>
-                </form>
+                    <p className="text-xs text-gray-500">
+                      One case per source shipment. Enter authorized quantities
+                      in the original sellable unit and cite evidence of
+                      physical handover or return eligibility.
+                    </p>
+                    <label className="block text-xs text-gray-300">
+                      External return verification notes
+                      <input
+                        name="sourceDescription"
+                        required
+                        className="mt-1 min-h-10 w-full rounded border border-white/10 bg-slate-950 px-3 py-2 text-white"
+                      />
+                    </label>
+                    <label className="block text-xs text-gray-300">
+                      Evidence reference
+                      <input
+                        name="evidence"
+                        required
+                        className="mt-1 min-h-10 w-full rounded border border-white/10 bg-slate-950 px-3 py-2 text-white"
+                      />
+                    </label>
+                    <label className="flex min-h-10 items-start gap-2 py-2 text-xs text-amber-100">
+                      <input
+                        name="handoverVerified"
+                        type="checkbox"
+                        required
+                        className="mt-0.5"
+                      />
+                      I independently verified physical courier handover or
+                      return eligibility from the cited evidence.
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={
+                        createMutation.isPending ||
+                        !Object.entries(quantities).some(
+                          ([key, value]) =>
+                            key.startsWith(`${shipment._id}:`) &&
+                            Number(value) > 0
+                        )
+                      }
+                      className="min-h-10 rounded-lg bg-violet-600 px-4 py-2 text-sm text-white disabled:opacity-50"
+                    >
+                      {createMutation.isPending ? "Creating..." : "Create return case"}
+                    </button>
+                  </form>
+                </details>
               )}
           </article>
         );

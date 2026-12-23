@@ -4,6 +4,10 @@ const {
   createDelhiveryAdapter,
   createDefaultExpressContract,
 } = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
+const {
+  buildDelhiveryShipmentRequest,
+  normalizeDelhiveryShipmentPayload,
+} = require("../src/modules/shipping/providers/delhivery/delhivery_mapper");
 
 const productionTestEnv = {
   DELHIVERY_EXPRESS_API_ENV: "production",
@@ -126,7 +130,7 @@ test("shipment request uses documented prepaid single-package fields and sanitiz
   assert.equal(diagnostic.includes("synthetic-token-for-test"), false);
 });
 
-test("unrecognized mutation responses remain explicit and are never treated as success", async () => {
+test("unknown mutation responses remain explicit and are never treated as success", async () => {
   const adapter = createDelhiveryAdapter({
     env: productionTestEnv,
     httpClient: async () => ({
@@ -136,8 +140,148 @@ test("unrecognized mutation responses remain explicit and are never treated as s
   });
 
   const result = await adapter.createShipment(singlePrepaidShipment);
-  assert.equal(result.outcome, "unrecognized");
+  assert.equal(result.outcome, "unknown");
   assert.equal(result.awb, null);
+});
+
+test("shipment mapping keeps conflicting and mixed-record evidence from becoming success", () => {
+  const shipmentReference = "dlv_test-reference";
+  const confirmed = normalizeDelhiveryShipmentPayload(
+    { success: true, waybill: "SYNTHETIC-AWB" },
+    { shipmentReference }
+  );
+  assert.deepEqual(confirmed, {
+    outcome: "confirmed",
+    shipmentReference,
+    awb: "SYNTHETIC-AWB",
+    actualCourierCost: null,
+  });
+
+  for (const response of [
+    {
+      success: true,
+      successful: false,
+      waybill: "SYNTHETIC-AWB",
+    },
+    { status: "rejected", waybill: "SYNTHETIC-AWB" },
+    {
+      success: true,
+      shipments: [{ success: false, waybill: "SYNTHETIC-AWB" }],
+    },
+    {
+      success: true,
+      shipments: [
+        { success: true, waybill: "SYNTHETIC-AWB-1" },
+        { success: false, waybill: "SYNTHETIC-AWB-2" },
+      ],
+    },
+  ]) {
+    assert.equal(
+      normalizeDelhiveryShipmentPayload(response, { shipmentReference })
+        .outcome,
+      "partial"
+    );
+  }
+
+  assert.equal(
+    normalizeDelhiveryShipmentPayload(
+      { success: false, waybill: "SYNTHETIC-AWB" },
+      { shipmentReference }
+    ).outcome,
+    "partial"
+  );
+  assert.equal(
+    normalizeDelhiveryShipmentPayload(
+      {
+        success: true,
+        awb: "SYNTHETIC-AWB-1",
+        data: { awb: "SYNTHETIC-AWB-2" },
+      },
+      { shipmentReference }
+    ).outcome,
+    "unknown"
+  );
+});
+
+test("the observed Delhivery warehouse rejection is retained as a safe, non-retryable diagnostic", async () => {
+  const adapter = createDelhiveryAdapter({
+    env: productionTestEnv,
+    httpClient: async () => ({
+      status: 200,
+      data: {
+        success: false,
+        upload_wbn: null,
+        packages: [],
+        rmk: "ClientWarehouse matching query does not exist",
+        error: true,
+        package_count: 1,
+        prepaid_count: 1,
+      },
+    }),
+  });
+
+  const result = await adapter.createShipment(singlePrepaidShipment);
+  assert.equal(result.outcome, "rejected");
+  assert.equal(result.failureCode, "CLIENT_WAREHOUSE_NOT_FOUND");
+  assert.equal(result.awb, null);
+  assert.equal(result.providerDiagnostic.httpStatus, 200);
+  const response = result.providerDiagnostic.response.fields;
+  assert.equal(response.success, false);
+  assert.equal(response.upload_wbn, null);
+  assert.deepEqual(response.packages, {
+    type: "array",
+    length: 0,
+    items: [],
+  });
+  assert.equal(
+    response.rmk,
+    "ClientWarehouse matching query does not exist"
+  );
+  assert.equal(response.error, true);
+  assert.equal(response.package_count, 1);
+  assert.equal(response.prepaid_count, 1);
+  const diagnostic = JSON.stringify(result.providerDiagnostic);
+  assert.equal(diagnostic.includes("9876543210"), false);
+  assert.equal(diagnostic.includes("9999999999"), false);
+  assert.equal(diagnostic.includes("synthetic-token-for-test"), false);
+});
+
+test("safe rejection diagnostics redact private data embedded in provider messages", async () => {
+  const adapter = createDelhiveryAdapter({
+    env: productionTestEnv,
+    httpClient: async () => ({
+      status: 200,
+      data: {
+        success: false,
+        upload_wbn: null,
+        packages: [],
+        rmk: "Failure for Synthetic recipient 9999999999 122002",
+        error: true,
+        package_count: 1,
+        prepaid_count: 1,
+      },
+    }),
+  });
+  const result = await adapter.createShipment(singlePrepaidShipment);
+  const diagnostic = JSON.stringify(result.providerDiagnostic);
+  assert.equal(diagnostic.includes("Synthetic recipient"), false);
+  assert.equal(diagnostic.includes("9999999999"), false);
+  assert.equal(diagnostic.includes("122002"), false);
+});
+
+test("shipment request preserves the exact registered pickup-location name", () => {
+  const input = {
+    ...singlePrepaidShipment,
+    warehouse: {
+      ...singlePrepaidShipment.warehouse,
+      pickupLocationName: "  Registered Pickup  ",
+    },
+  };
+  const request = buildDelhiveryShipmentRequest(input);
+  const manifest = JSON.parse(
+    new URLSearchParams(request.data).get("data")
+  );
+  assert.equal(manifest.pickup_location.name, "  Registered Pickup  ");
 });
 
 test("tracking accepts only documented status pairs and unknown cancellation bodies stay unknown", async () => {

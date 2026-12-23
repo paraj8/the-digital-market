@@ -11,7 +11,7 @@ const {
 } = require("../../shipping_provider_contract");
 const mapper = require("./delhivery_mapper");
 const {
-  normalizeIndianPinCode,
+  normalizeAddressPinCode,
 } = require("../../serviceability_evidence");
 const {
   DELHIVERY_ENDPOINT_REGISTRY,
@@ -68,18 +68,92 @@ const DIAGNOSTIC_SAFE_VALUE_KEYS = new Set([
   "errorCode",
   "waybill",
   "awb",
+  "upload_wbn",
   "cancelled",
   "cancellation",
   "pickup_id",
   "request_id",
+  "error",
+  "cash_pickups_count",
+  "cash_pickups",
+  "cod_count",
+  "cod_amount",
+  "package_count",
+  "replacement_count",
+  "prepaid_count",
+  "pickups_count",
+  "success_count",
+  "failed_count",
 ]);
+const DIAGNOSTIC_SAFE_TEXT_KEYS = new Set(["rmk"]);
 const DIAGNOSTIC_PRIVATE_KEY =
   /token|authorization|password|secret|phone|mobile|email|address|consignee|customer|buyer|contact|name|postal|pincode|(^|_)pin($|_)/i;
 
-const sanitizeProviderResponse = (value, depth = 0, key = "") => {
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const getDiagnosticPrivateValues = (input, apiToken) => {
+  const values = [apiToken];
+  for (const address of [input?.destination, input?.warehouse]) {
+    if (!address || typeof address !== "object") continue;
+    for (const field of [
+      "fullName",
+      "contactPerson",
+      "phone",
+      "email",
+      "addressLine1",
+      "addressLine2",
+      "landmark",
+      "postalCode",
+      "pin",
+      "pincode",
+    ]) {
+      values.push(address[field]);
+    }
+  }
+  return values.filter(
+    (value) => typeof value === "string" && value.trim().length >= 3
+  );
+};
+
+const sanitizeProviderMessage = (value, privateValues) => {
+  let message = value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  for (const privateValue of privateValues) {
+    message = message.replace(
+      new RegExp(escapeRegex(privateValue), "gi"),
+      "[redacted]"
+    );
+  }
+  return message
+    .replace(/\b(?:Bearer|Token)\s+\S+/gi, "[redacted]")
+    .replace(
+      /\b(?:api[_ -]?key|password|secret|authorization)\s*[:=]\s*\S+/gi,
+      "[redacted]"
+    )
+    .replace(
+      /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+      "[redacted]"
+    )
+    .replace(/\b(?:\+?91[\s.-]?)?[6-9]\d{9}\b/g, "[redacted]")
+    .replace(/\b[1-9]\d{5}\b/g, "[redacted]");
+};
+
+const sanitizeProviderResponse = (
+  value,
+  depth = 0,
+  key = "",
+  privateValues = []
+) => {
   if (DIAGNOSTIC_PRIVATE_KEY.test(key)) return "[redacted]";
   if (value === null) return null;
   if (typeof value === "string") {
+    if (DIAGNOSTIC_SAFE_TEXT_KEYS.has(key.toLowerCase())) {
+      return sanitizeProviderMessage(value, privateValues);
+    }
     return DIAGNOSTIC_SAFE_VALUE_KEYS.has(key.toLowerCase())
       ? value.slice(0, 120)
       : { type: "string" };
@@ -106,7 +180,14 @@ const sanitizeProviderResponse = (value, depth = 0, key = "") => {
         depth < 4
           ? value
               .slice(0, 10)
-              .map((item) => sanitizeProviderResponse(item, depth + 1))
+              .map((item) =>
+                sanitizeProviderResponse(
+                  item,
+                  depth + 1,
+                  "",
+                  privateValues
+                )
+              )
           : undefined,
     };
   }
@@ -120,7 +201,8 @@ const sanitizeProviderResponse = (value, depth = 0, key = "") => {
         fields[field] = sanitizeProviderResponse(
           fieldValue,
           depth + 1,
-          field
+          field,
+          privateValues
         );
       }
     }
@@ -129,9 +211,19 @@ const sanitizeProviderResponse = (value, depth = 0, key = "") => {
   return { type: typeof value };
 };
 
-const makeProviderDiagnostic = (httpStatus, response) => ({
+const makeProviderDiagnostic = (
+  httpStatus,
+  response,
+  input,
+  apiToken
+) => ({
   httpStatus: Number.isInteger(httpStatus) ? httpStatus : null,
-  response: sanitizeProviderResponse(response),
+  response: sanitizeProviderResponse(
+    response,
+    0,
+    "",
+    getDiagnosticPrivateValues(input, apiToken)
+  ),
 });
 
 const OPERATION_CONFIG = {
@@ -239,9 +331,7 @@ const createDefaultExpressContract = ({
     trackShipment: ["staging", "production"],
   },
   buildServiceabilityRequest(input) {
-    const pinCode = normalizeIndianPinCode(
-      input?.destination?.postalCode
-    );
+    const pinCode = normalizeAddressPinCode(input?.destination);
     return {
       method: DELHIVERY_ENDPOINT_REGISTRY.serviceability.method,
       path: DELHIVERY_ENDPOINT_REGISTRY.serviceability.path,
@@ -251,7 +341,7 @@ const createDefaultExpressContract = ({
   mapServiceabilityResponse: (response, input) =>
     mapper.normalizeDelhiveryServiceabilityPayload(
       response,
-      normalizeIndianPinCode(input?.destination?.postalCode)
+      normalizeAddressPinCode(input?.destination)
     ),
   mapRateEstimateResponse: (response, input) =>
     mapper.normalizeDelhiveryRateEstimatePayload(response, {
@@ -266,12 +356,8 @@ const createDefaultExpressContract = ({
   mapExpectedTatResponse: (response) =>
     mapper.normalizeDelhiveryExpectedTatPayload(response),
   buildRateEstimateRequest(input) {
-    const originPin = normalizeIndianPinCode(
-      input?.origin?.postalCode
-    );
-    const destinationPin = normalizeIndianPinCode(
-      input?.destination?.postalCode
-    );
+    const originPin = normalizeAddressPinCode(input?.origin);
+    const destinationPin = normalizeAddressPinCode(input?.destination);
     const transportMode = input?.shippingMode;
     const shipmentStatus = input?.shipmentStatus;
     const packages = input?.packages;
@@ -311,12 +397,8 @@ const createDefaultExpressContract = ({
     };
   },
   buildExpectedTatRequest(input) {
-    const originPin = normalizeIndianPinCode(
-      input?.origin?.postalCode
-    );
-    const destinationPin = normalizeIndianPinCode(
-      input?.destination?.postalCode
-    );
+    const originPin = normalizeAddressPinCode(input?.origin);
+    const destinationPin = normalizeAddressPinCode(input?.destination);
     const transportMode = input?.transportMode;
     if (!["S", "E", "N"].includes(transportMode)) {
       throw new ShippingError(
@@ -623,6 +705,30 @@ const createDelhiveryAdapter = ({
   };
 
   const getSettings = () => getDelhiveryRuntimeConfig(env);
+  const validateRateEstimateInput = (input, settings = getSettings()) => {
+    if (!hasVerifiedOperation("rateEstimate")) {
+      throw contractNotConfigured();
+    }
+    let requestOptions;
+    try {
+      requestOptions = contract.buildRateEstimateRequest(input, {
+        baseUrl: settings.baseUrl,
+        environment: settings.environment,
+      });
+    } catch (error) {
+      if (error instanceof ShippingError) throw error;
+      throw contractNotConfigured();
+    }
+    const divisor = input?.volumetricDivisorCm3PerKg;
+    if (!Number.isSafeInteger(divisor) || divisor <= 0) {
+      throw new ShippingError(
+        "Delhivery rate normalization requires a positive whole-number volumetric divisor.",
+        422,
+        "DELHIVERY_RATE_DIVISOR_INVALID"
+      );
+    }
+    return requestOptions;
+  };
   const enforceOperationRequestBudget = (operation) => {
     const budget = READ_ONLY_OPERATION_BUDGETS[operation];
     if (!budget) {
@@ -763,7 +869,9 @@ const createDelhiveryAdapter = ({
       const normalizedError = normalizeHttpError(error, settings.baseUrl);
       normalizedError.providerDiagnostic = makeProviderDiagnostic(
         error?.response?.status,
-        error?.response?.data
+        error?.response?.data,
+        input,
+        settings.apiToken
       );
       throw normalizedError;
     }
@@ -796,7 +904,9 @@ const createDelhiveryAdapter = ({
       ) {
         normalized.providerDiagnostic = makeProviderDiagnostic(
           response?.status,
-          response.data
+          response.data,
+          input,
+          settings.apiToken
         );
       }
       return normalized;
@@ -804,7 +914,9 @@ const createDelhiveryAdapter = ({
       if (error instanceof ShippingError) {
         error.providerDiagnostic = makeProviderDiagnostic(
           response?.status,
-          response.data
+          response.data,
+          input,
+          settings.apiToken
         );
         throw error;
       }
@@ -815,7 +927,9 @@ const createDelhiveryAdapter = ({
       );
       normalizedError.providerDiagnostic = makeProviderDiagnostic(
         response?.status,
-        response.data
+        response.data,
+        input,
+        settings.apiToken
       );
       throw normalizedError;
     }
@@ -826,9 +940,7 @@ const createDelhiveryAdapter = ({
 
   const requestServiceability = async (input) => {
     const settings = getSettings();
-    const pinCode = normalizeIndianPinCode(
-      input?.destination?.postalCode
-    );
+    const pinCode = normalizeAddressPinCode(input?.destination);
     const cacheKey = `${settings.environment}:${pinCode}`;
     const cached = serviceabilityCache.get(cacheKey);
     if (cached && cached.expiresAt > now()) {
@@ -884,13 +996,11 @@ const createDelhiveryAdapter = ({
       ...input,
       origin: {
         ...input?.origin,
-        postalCode: normalizeIndianPinCode(input?.origin?.postalCode),
+        postalCode: normalizeAddressPinCode(input?.origin),
       },
       destination: {
         ...input?.destination,
-        postalCode: normalizeIndianPinCode(
-          input?.destination?.postalCode
-        ),
+        postalCode: normalizeAddressPinCode(input?.destination),
       },
     };
     const cacheKey = JSON.stringify([
@@ -955,16 +1065,19 @@ const createDelhiveryAdapter = ({
       throw contractNotConfigured();
     }
 
-    let requestOptions;
-    try {
-      requestOptions = contract.buildRateEstimateRequest(input, {
-        baseUrl: settings.baseUrl,
-        environment: settings.environment,
-      });
-    } catch (error) {
-      if (error instanceof ShippingError) throw error;
-      throw contractNotConfigured();
-    }
+    const requestOptions = rawDiagnostic
+      ? (() => {
+          try {
+            return contract.buildRateEstimateRequest(input, {
+              baseUrl: settings.baseUrl,
+              environment: settings.environment,
+            });
+          } catch (error) {
+            if (error instanceof ShippingError) throw error;
+            throw contractNotConfigured();
+          }
+        })()
+      : validateRateEstimateInput(input, settings);
     if (
       !requestOptions ||
       requestOptions.method !== "GET" ||
@@ -977,6 +1090,8 @@ const createDelhiveryAdapter = ({
       settings.environment,
       requestOptions.path,
       requestOptions.params || {},
+      input?.volumetricDivisorCm3PerKg ?? null,
+      rawDiagnostic,
     ]);
     const cached = rateEstimateCache.get(cacheKey);
     if (cached && cached.expiresAt > now()) return cached.response;
@@ -1072,6 +1187,7 @@ const createDelhiveryAdapter = ({
     async rateEstimate(input) {
       return requestRateEstimate(input);
     },
+    validateRateEstimateInput,
     async expectedTat(input) {
       if (!hasVerifiedOperation("expectedTat")) {
         throw unsupportedOperation(
@@ -1105,6 +1221,12 @@ const createDelhiveryAdapter = ({
         throw unsupportedOperation("Delhivery", "shipment creation");
       }
       return request("createShipment", input, getSettings());
+    },
+    validateShipmentInput(input) {
+      if (typeof contract?.buildShipmentRequest !== "function") {
+        throw contractNotConfigured();
+      }
+      contract.buildShipmentRequest(input);
     },
     async reconcileShipment(input) {
       if (!hasVerifiedOperation("reconcileShipment")) {
