@@ -321,6 +321,52 @@ test("tracking accepts only documented status pairs and unknown cancellation bod
   assert.equal(cancellation.outcome, "unrecognized");
 });
 
+test("cancellation reconciliation requires a cancellation scan for the requested AWB", async () => {
+  const makeAdapter = (waybill, scan) =>
+    createDelhiveryAdapter({
+      env: productionTestEnv,
+      httpClient: async () => ({
+        status: 200,
+        data: {
+          ShipmentData: [
+            {
+              Waybill: waybill,
+              Scans: [scan],
+            },
+          ],
+        },
+      }),
+    });
+
+  const confirmed = await makeAdapter("SYNTHETIC-AWB", {
+    StatusType: "CN",
+    Status: "Cancelled",
+  }).reconcileShipment({
+    reconciliationTarget: "cancellation",
+    awb: "SYNTHETIC-AWB",
+  });
+  assert.equal(confirmed.status, "cancelled");
+  assert.equal(confirmed.awb, "SYNTHETIC-AWB");
+
+  const mismatched = await makeAdapter("OTHER-AWB", {
+    StatusType: "CN",
+    Status: "Cancelled",
+  }).reconcileShipment({
+    reconciliationTarget: "cancellation",
+    awb: "SYNTHETIC-AWB",
+  });
+  assert.equal(mismatched.status, "unknown");
+
+  const rtoOnly = await makeAdapter("SYNTHETIC-AWB", {
+    StatusType: "RT",
+    Status: "In Transit",
+  }).reconcileShipment({
+    reconciliationTarget: "cancellation",
+    awb: "SYNTHETIC-AWB",
+  });
+  assert.equal(rtoOnly.status, "unknown");
+});
+
 test("labels use documented A4/4R parameters and accept only secure PDF URLs", async () => {
   let requestOptions;
   const adapter = createDelhiveryAdapter({

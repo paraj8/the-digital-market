@@ -1,9 +1,14 @@
 import {
+  Component,
+  useEffect,
   useMemo,
   useRef,
   useState,
+  type ErrorInfo,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
@@ -61,6 +66,84 @@ const TABS: { id: OrderTab; label: string }[] = [
   { id: "activity", label: "Activity" },
 ];
 
+const isOrderTab = (value: string | null): value is OrderTab =>
+  TABS.some((tab) => tab.id === value);
+
+class OrderDetailsErrorBoundary extends Component<
+  {
+    children: ReactNode;
+    onBack: () => void;
+    currentRoute: string;
+    currentTab: OrderTab;
+  },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  previousRoute = "";
+  previousTab: OrderTab = "overview";
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(
+      "[TDM AdminOrderDetails] render exception",
+      {
+        name: error?.name,
+        message: error?.message,
+        previousTab: this.previousTab,
+        currentTab: this.props.currentTab,
+        previousRoute: this.previousRoute,
+        currentRoute: this.props.currentRoute,
+        lifecycle: "order-detail-render",
+      },
+      error?.stack,
+      info.componentStack
+    );
+  }
+
+  componentDidUpdate(previousProps: {
+    currentRoute: string;
+    currentTab: OrderTab;
+  }) {
+    this.previousRoute = previousProps.currentRoute;
+    this.previousTab = previousProps.currentTab;
+    if (
+      this.state.hasError &&
+      (previousProps.currentRoute !== this.props.currentRoute ||
+        previousProps.currentTab !== this.props.currentTab)
+    ) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <section
+        role="alert"
+        className="mx-auto max-w-2xl rounded-2xl border border-red-500/20 bg-red-500/5 p-6 text-center"
+      >
+        <h1 className="text-lg font-semibold text-white">
+          Order details unavailable
+        </h1>
+        <p className="mt-2 text-sm text-red-200">
+          An unexpected display error occurred. Your browser session and the
+          order route are still available.
+        </p>
+        <button
+          type="button"
+          onClick={this.props.onBack}
+          className="mt-5 min-h-10 rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-200 hover:bg-white/5"
+        >
+          Back to orders
+        </button>
+      </section>
+    );
+  }
+}
+
 const cardClass =
   "min-w-0 rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-5";
 const headingClass = "text-sm font-semibold text-white";
@@ -86,8 +169,10 @@ function getTrackingMilestone(
 ): boolean {
   return shipments.some(
     (shipment) =>
-      shipment.tracking.status === milestone ||
-      shipment.tracking.events.some((event) => event.status === milestone)
+      shipment.tracking?.status === milestone ||
+      (Array.isArray(shipment.tracking?.events)
+        ? shipment.tracking.events.some((event) => event.status === milestone)
+        : false)
   );
 }
 
@@ -134,7 +219,7 @@ function FulfilmentTimeline({
       label: "Picked up",
       Icon: Truck,
       done:
-        shipments.some((shipment) => Boolean(shipment.tracking.handedOverAt)) ||
+        shipments.some((shipment) => Boolean(shipment.tracking?.handedOverAt)) ||
         getTrackingMilestone(shipments, "picked_up"),
     },
     {
@@ -196,7 +281,7 @@ function FulfilmentTimeline({
         </p>
       )}
       {shipments.some(
-        (shipment) => shipment.tracking.status === "return_to_origin"
+        (shipment) => shipment.tracking?.status === "return_to_origin"
       ) && (
         <p className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-200">
           Return-to-origin movement is recorded. Review the Returns tab; no
@@ -261,7 +346,8 @@ function OverviewTab({
   shipmentsLoading: boolean;
   shipmentsError: boolean;
 }) {
-  const shipping = order.shippingDestination ?? order.shippingAddress;
+  const shipping =
+    order.shippingDestination ?? order.shippingAddress ?? ({} as NonNullable<AdminOrder["shippingAddress"]>);
   return (
     <div className="space-y-5">
       <section className={cardClass}>
@@ -278,7 +364,7 @@ function OverviewTab({
           </div>
         </div>
         <div className="divide-y divide-white/5">
-          {order.items.map((item, index) => (
+          {(Array.isArray(order.items) ? order.items : []).map((item, index) => (
             <article
               key={`${item.product}-${item.variantId ?? "base"}-${index}`}
               className="flex min-w-0 gap-3 py-4 first:pt-2 last:pb-0 sm:gap-4"
@@ -452,7 +538,7 @@ function ActivityTab({
     ];
 
     shipments.forEach((shipment) => {
-      shipment.attempts.forEach((attempt, index) => {
+      (Array.isArray(shipment.attempts) ? shipment.attempts : []).forEach((attempt, index) => {
         records.push({
           key: `${shipment._id}-attempt-${attempt.operation}-${index}`,
           at: attempt.finishedAt ?? attempt.requestedAt,
@@ -477,7 +563,7 @@ function ActivityTab({
 
     trackingQueries.forEach((query, queryIndex) => {
       const shipment = shipments[queryIndex];
-      query.data?.events.forEach((event) => {
+      (query.data?.events ?? []).forEach((event) => {
         records.push({
           key: `${shipment?._id}-tracking-${event._id}`,
           at: event.occurredAt ?? event.receivedAt,
@@ -500,7 +586,7 @@ function ActivityTab({
                 : "neutral",
         });
       });
-      query.data?.receipts.forEach((receipt) => {
+      (query.data?.receipts ?? []).forEach((receipt) => {
         records.push({
           key: `${shipment?._id}-receipt-${receipt._id}`,
           at: receipt.receivedAt,
@@ -516,7 +602,9 @@ function ActivityTab({
       });
     });
 
-    refundQuery.data?.data.refunds.forEach((refund) => {
+    (Array.isArray(refundQuery.data?.data?.refunds)
+      ? refundQuery.data.data.refunds
+      : []).forEach((refund) => {
       records.push({
         key: `refund-${refund.id}`,
         at: refund.createdAt,
@@ -529,7 +617,7 @@ function ActivityTab({
               ? "error"
               : "warning",
       });
-      refund.reconciliationHistory.forEach((entry, index) => {
+      (refund.reconciliationHistory ?? []).forEach((entry, index) => {
         records.push({
           key: `refund-${refund.id}-reconciliation-${index}`,
           at: entry.recordedAt,
@@ -641,14 +729,16 @@ function ActivityTab({
           })}
         </ol>
       )}
-      {shipments.some((shipment) => shipment.attempts.length > 0) && (
+      {shipments.some((shipment) =>
+        Array.isArray(shipment.attempts) && shipment.attempts.length > 0
+      ) && (
         <details className="mt-5 rounded-xl border border-white/10 bg-slate-950/30 p-4">
           <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium text-gray-300">
             Developer diagnostics
           </summary>
           <div className="mt-3 space-y-3">
             {shipments.flatMap((shipment) =>
-              shipment.attempts.map((attempt, index) => (
+              (Array.isArray(shipment.attempts) ? shipment.attempts : []).map((attempt, index) => (
                 <div
                   key={`${shipment._id}-${attempt.operation}-${index}`}
                   className="rounded-lg border border-white/5 p-3 text-xs text-gray-400"
@@ -698,11 +788,13 @@ function getShipmentStateLabel(shipments: AdminShipment[]) {
     return "Cancellation confirmation required";
   }
   if (shipments.some((shipment) => shipment.bookingState === "cancelled")) {
-    return "Shipment cancelled";
+    return shipments.some((shipment) => shipment.bookingState !== "cancelled")
+      ? "Partially fulfilled"
+      : "Shipment cancelled";
   }
   const trackingStatus = shipments.find(
     (shipment) => shipment.bookingState === "booked"
-  )?.tracking.status;
+  )?.tracking?.status;
   if (trackingStatus && trackingStatus !== "unknown") {
     return formatStatusLabel(trackingStatus);
   }
@@ -722,9 +814,21 @@ function AdminOrderDetailsPage({
   updating,
 }: AdminOrderDetailsPageProps) {
   const { order, loading, error, refetch } = useAdminOrder(orderId);
-  const [activeTab, setActiveTab] = useState<OrderTab>("overview");
+  const location = useLocation();
+  const navigate = useNavigate();
+  const routeParams = new URLSearchParams(location.search);
+  const shipmentHash = /^#shipment-card-(.+)$/.exec(location.hash)?.[1] ?? null;
+  const requestedShipmentId = routeParams.get("shipment") ?? shipmentHash;
+  const initialTab = routeParams.get("tab");
+  const activeTab: OrderTab =
+    isOrderTab(initialTab)
+      ? initialTab
+      : requestedShipmentId
+        ? "shipping"
+        : "overview";
   const [actionError, setActionError] = useState("");
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingShipmentFocus = useRef<string | null>(requestedShipmentId);
   const shipmentsQuery = useQuery({
     queryKey: ["admin-order-shipments", orderId],
     queryFn: async () => (await getOrderShipments(orderId)).data,
@@ -741,6 +845,111 @@ function AdminOrderDetailsPage({
     enabled: Boolean(order),
   });
   const shipments = shipmentsQuery.data ?? [];
+  const navigateToTab = (tab: OrderTab) => {
+    pendingShipmentFocus.current = null;
+    const params = new URLSearchParams(location.search);
+    params.delete("shipment");
+    if (tab === "overview") params.delete("tab");
+    else params.set("tab", tab);
+    navigate(
+      {
+        pathname: location.pathname,
+        search: params.toString() ? `?${params.toString()}` : "",
+        hash: "",
+      },
+      { preventScrollReset: true }
+    );
+  };
+  const navigateToShipment = (shipmentId: string) => {
+    pendingShipmentFocus.current = shipmentId;
+    const params = new URLSearchParams(location.search);
+    params.set("tab", "shipping");
+    params.set("shipment", shipmentId);
+    navigate(
+      {
+        pathname: location.pathname,
+        search: `?${params.toString()}`,
+        hash: "",
+      },
+      { preventScrollReset: true }
+    );
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const hashTarget = /^#shipment-card-(.+)$/.exec(location.hash)?.[1] ?? null;
+    const targetShipment = params.get("shipment") ?? hashTarget;
+    const tabParam = params.get("tab");
+    pendingShipmentFocus.current = targetShipment;
+
+    if (tabParam !== null && !isOrderTab(tabParam)) {
+      params.delete("tab");
+      navigate(
+        {
+          pathname: location.pathname,
+          search: params.toString() ? `?${params.toString()}` : "",
+          hash: location.hash,
+        },
+        { replace: true, preventScrollReset: true }
+      );
+      return;
+    }
+
+    if (hashTarget) {
+      params.set("tab", "shipping");
+      params.set("shipment", hashTarget);
+      navigate(
+        {
+          pathname: location.pathname,
+          search: `?${params.toString()}`,
+          hash: "",
+        },
+        { replace: true, preventScrollReset: true }
+      );
+    }
+  }, [location.hash, location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    const shipmentId = pendingShipmentFocus.current;
+    if (
+      !shipmentId ||
+      activeTab !== "shipping" ||
+      shipmentsQuery.isLoading ||
+      shipmentsQuery.isError ||
+      !shipmentsQuery.data
+    ) {
+      return;
+    }
+    const timeout = window.setTimeout(() => {
+      const target = document.getElementById(`shipment-card-${shipmentId}`);
+      if (target) {
+        target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        pendingShipmentFocus.current = null;
+        return;
+      }
+
+      pendingShipmentFocus.current = null;
+      const params = new URLSearchParams(location.search);
+      params.delete("shipment");
+      navigate(
+        {
+          pathname: location.pathname,
+          search: params.toString() ? `?${params.toString()}` : "",
+          hash: "",
+        },
+        { replace: true, preventScrollReset: true }
+      );
+    }, 0);
+    return () => window.clearTimeout(timeout);
+  }, [
+    activeTab,
+    location.pathname,
+    location.search,
+    navigate,
+    shipmentsQuery.data,
+    shipmentsQuery.isError,
+    shipmentsQuery.isLoading,
+  ]);
   const bookingUnknown = shipments.some(
     (shipment) => shipment.bookingState === "booking_unknown"
   );
@@ -788,12 +997,18 @@ function AdminOrderDetailsPage({
     if (!order) return;
     setActionError("");
     if (bookingUnknown || cancellationUnknown) {
-      setActiveTab("shipping");
+      const shipment = shipments.find(
+        (item) =>
+          item.bookingState === "booking_unknown" ||
+          item.bookingState === "cancellation_unknown"
+      );
+      if (shipment) navigateToShipment(shipment._id);
+      else navigateToTab("shipping");
       return;
     }
     if (order.orderStatus === "pending") {
       if (!order.actionEligibility.confirmOrder.available) {
-        setActiveTab("overview");
+        navigateToTab("overview");
         return;
       }
       try {
@@ -807,7 +1022,7 @@ function AdminOrderDetailsPage({
       }
       return;
     }
-    setActiveTab("shipping");
+    navigateToTab("shipping");
   };
 
   if (loading) {
@@ -913,7 +1128,7 @@ function AdminOrderDetailsPage({
     event.preventDefault();
     const nextTab = TABS[nextIndex];
     if (!nextTab) return;
-    setActiveTab(nextTab.id);
+    navigateToTab(nextTab.id);
     tabRefs.current[nextIndex]?.focus();
   };
 
@@ -962,7 +1177,7 @@ function AdminOrderDetailsPage({
                 order={order}
                 updating={updating}
                 onUpdateStatus={onUpdateStatus}
-                onView={() => setActiveTab("overview")}
+                onView={() => navigateToTab("overview")}
               />
             </div>
             <div className="flex w-full flex-wrap gap-1.5 xl:hidden">
@@ -990,7 +1205,7 @@ function AdminOrderDetailsPage({
               aria-selected={activeTab === tab.id}
               tabIndex={activeTab === tab.id ? 0 : -1}
               onKeyDown={(event) => onTabKeyDown(event, index)}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => navigateToTab(tab.id)}
               className={`min-h-10 shrink-0 rounded-lg px-3 py-2 text-xs transition sm:px-4 sm:text-sm ${
                 activeTab === tab.id
                   ? "bg-violet-500/15 text-violet-200 ring-1 ring-violet-500/30"
@@ -1041,13 +1256,25 @@ function AdminOrderDetailsPage({
             ) : (
               <button
                 type="button"
-                onClick={() =>
-                  setActiveTab(
+                onClick={() => {
+                  const shipment = shipments.find(
+                    (item) =>
+                      item.bookingState === "booking_unknown" ||
+                      item.bookingState === "cancellation_unknown"
+                  );
+                  if (
+                    shipment &&
+                    (bookingUnknown || cancellationUnknown)
+                  ) {
+                    navigateToShipment(shipment._id);
+                    return;
+                  }
+                  navigateToTab(
                     bookingUnknown || cancellationUnknown || canCreateShipment
                       ? "shipping"
                       : "overview"
-                  )
-                }
+                  );
+                }}
                 className="min-h-10 shrink-0 rounded-lg border border-white/10 px-4 py-2 text-sm font-medium text-gray-100 hover:bg-white/5"
               >
                 {intervention.action}
@@ -1072,7 +1299,11 @@ function AdminOrderDetailsPage({
             />
           )}
           {activeTab === "shipping" && (
-            <ShipmentOperations order={order} showReturns={false} />
+            <ShipmentOperations
+              order={order}
+              showReturns={false}
+              onReviewShipment={navigateToShipment}
+            />
           )}
           {activeTab === "payments" && (
             <div className="space-y-5">
@@ -1136,4 +1367,22 @@ function AdminOrderDetailsPage({
   );
 }
 
-export default AdminOrderDetailsPage;
+function AdminOrderDetailsPageWithBoundary(
+  props: AdminOrderDetailsPageProps
+) {
+  const location = useLocation();
+  const tabParam = new URLSearchParams(location.search).get("tab");
+  const currentTab: OrderTab =
+    isOrderTab(tabParam) ? tabParam : "overview";
+  return (
+    <OrderDetailsErrorBoundary
+      onBack={props.onBack}
+      currentRoute={`${location.pathname}${location.search}${location.hash}`}
+      currentTab={currentTab}
+    >
+      <AdminOrderDetailsPage {...props} />
+    </OrderDetailsErrorBoundary>
+  );
+}
+
+export default AdminOrderDetailsPageWithBoundary;

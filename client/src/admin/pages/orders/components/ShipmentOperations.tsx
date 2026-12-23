@@ -10,6 +10,7 @@ import {
   PackagePlus,
   RefreshCw,
   Truck,
+  XCircle,
 } from "lucide-react";
 import {
   useMutation,
@@ -49,6 +50,7 @@ import {
 interface ShipmentOperationsProps {
   order: AdminOrder;
   showReturns?: boolean;
+  onReviewShipment?: (shipmentId: string) => void;
 }
 
 type ShipmentAction =
@@ -115,7 +117,7 @@ const pickupVerificationLabel = (
 };
 
 const latestBookingAttempt = (shipment: AdminShipment) =>
-  [...shipment.attempts]
+  (Array.isArray(shipment.attempts) ? [...shipment.attempts] : [])
     .reverse()
     .find((attempt) => attempt.operation === "book");
 
@@ -129,7 +131,9 @@ const canRecordVerifiedRejection = (shipment: AdminShipment) => {
       shipment.providerOrderReference &&
       attempt?.status === "unknown" &&
       attempt.requestedAt &&
-      !shipment.attempts.some((item) => item.status === "started")
+      !(Array.isArray(shipment.attempts)
+        ? shipment.attempts.some((item) => item.status === "started")
+        : false)
   );
 };
 
@@ -153,11 +157,21 @@ const shipmentProgressStages = [
 ] as const;
 
 function ShipmentProgress({ shipment }: { shipment: AdminShipment }) {
+  const tracking =
+    shipment.tracking ?? {
+      status: "unknown",
+      lastFetchedAt: null,
+      handedOverAt: null,
+      events: [],
+    };
+  const attempts = Array.isArray(shipment.attempts) ? shipment.attempts : [];
   const recordedStatuses = new Set([
-    shipment.tracking.status,
-    ...shipment.tracking.events.map((event) => event.status),
+    tracking.status,
+    ...(Array.isArray(tracking.events)
+      ? tracking.events.map((event) => event.status)
+      : []),
   ]);
-  if (shipment.tracking.handedOverAt) recordedStatuses.add("picked_up");
+  if (tracking.handedOverAt) recordedStatuses.add("picked_up");
 
   const bookingRecorded = [
     "booked",
@@ -175,34 +189,98 @@ function ShipmentProgress({ shipment }: { shipment: AdminShipment }) {
         : current,
     -1
   );
-  const hasBookingUncertainty = shipment.bookingState === "booking_unknown";
-  const hasCancellationUncertainty =
-    shipment.bookingState === "cancellation_unknown";
   const trackingException = [
     "exception",
     "lost",
     "return_to_origin",
-  ].includes(shipment.tracking.status);
+  ].includes(tracking.status);
+
+  if (shipment.bookingState === "cancelled") {
+    const recordedStages = shipmentProgressStages.filter(({ status }) =>
+      status === "shipment_created"
+        ? bookingRecorded
+        : recordedStatuses.has(status)
+    );
+    const cancellationAttempt = [...attempts]
+      .reverse()
+      .find(
+        (attempt) =>
+          attempt.result === "cancellation_confirmed" &&
+          attempt.status === "succeeded"
+      );
+    return (
+      <div className="rounded-xl bg-slate-950/45 p-4">
+        <p className="mb-4 flex items-center gap-2 text-sm font-medium text-red-200">
+          <XCircle size={16} aria-hidden="true" />
+          Shipment cancelled
+          {cancellationAttempt?.finishedAt && (
+            <time
+              className="font-normal text-gray-400"
+              dateTime={cancellationAttempt.finishedAt}
+            >
+              · {new Date(cancellationAttempt.finishedAt).toLocaleString()}
+            </time>
+          )}
+        </p>
+        <ol
+          aria-label="Shipment cancellation timeline"
+          className="flex min-w-0 items-start overflow-x-auto pb-2 [scrollbar-width:thin]"
+        >
+          {recordedStages.map(({ status, label, Icon }, index) => (
+            <li
+              key={status}
+              aria-label={`${label}: completed`}
+              className="flex min-w-[92px] flex-1 items-start last:flex-none"
+            >
+              <div className="flex min-w-0 flex-col items-center text-center">
+                <span className="flex size-9 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-400/10 text-emerald-300">
+                  <Icon size={17} aria-hidden="true" />
+                </span>
+                <span className="mt-2 text-[11px] leading-4 text-gray-200">
+                  {label}
+                </span>
+              </div>
+              <span
+                aria-hidden="true"
+                className="mt-[17px] h-px min-w-4 flex-1 bg-emerald-400/50"
+              />
+              {index === recordedStages.length - 1 && (
+                <div className="ml-1 flex min-w-[92px] flex-col items-center text-center">
+                  <span className="flex size-9 items-center justify-center rounded-full border border-red-400/40 bg-red-400/10 text-red-300">
+                    <XCircle size={17} aria-hidden="true" />
+                  </span>
+                  <span className="mt-2 text-[11px] font-medium leading-4 text-red-200">
+                    Cancelled
+                  </span>
+                </div>
+              )}
+            </li>
+          ))}
+          {recordedStages.length === 0 && (
+            <li className="flex min-w-[92px] flex-1 items-start">
+              <div className="flex min-w-0 flex-col items-center text-center">
+                <span className="flex size-9 items-center justify-center rounded-full border border-red-400/40 bg-red-400/10 text-red-300">
+                  <XCircle size={17} aria-hidden="true" />
+                </span>
+                <span className="mt-2 text-[11px] font-medium leading-4 text-red-200">
+                  Cancelled
+                </span>
+              </div>
+            </li>
+          )}
+        </ol>
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-xl bg-slate-950/45 p-4">
-      {(hasBookingUncertainty ||
-        hasCancellationUncertainty ||
-        trackingException) && (
+      {trackingException && (
         <p
-          role={hasBookingUncertainty || hasCancellationUncertainty ? "alert" : undefined}
-          className={`mb-4 flex items-center gap-2 text-sm ${
-            hasBookingUncertainty || hasCancellationUncertainty || trackingException
-              ? "text-amber-200"
-              : "text-gray-300"
-          }`}
+          className="mb-4 flex items-center gap-2 text-sm text-amber-200"
         >
           <AlertTriangle size={16} aria-hidden="true" />
-          {hasBookingUncertainty
-            ? "Do not create a duplicate while booking status is unresolved."
-            : hasCancellationUncertainty
-              ? "The original shipment booking remains recorded."
-              : `Tracking exception · ${formatStatus(shipment.tracking.status)}`}
+          Tracking exception · {formatStatus(tracking.status)}
         </p>
       )}
       <ol
@@ -320,7 +398,7 @@ function ShipmentReadinessPreview({
         {preview.packageCount} package(s) · {preview.shipmentCount} shipment
         group(s) · {formatStatus(preview.classification)}
       </p>
-      {preview.groups.map((group) => (
+      {(Array.isArray(preview.groups) ? preview.groups : []).map((group) => (
         <article
           key={group.shipmentReference}
           className="rounded-lg border border-white/5 bg-slate-950/30 p-3"
@@ -793,17 +871,25 @@ function ShipmentCard({
   onCloseRejection: () => void;
   onAction: (action: ShipmentAction) => void;
 }) {
+  const attempts = Array.isArray(shipment.attempts) ? shipment.attempts : [];
+  const tracking =
+    shipment.tracking ?? {
+      status: "unknown",
+      lastFetchedAt: null,
+      handedOverAt: null,
+      events: [],
+    };
   const [labelSize, setLabelSize] = useState<"A4" | "4R">("A4");
   const [labelDownloadBusy, setLabelDownloadBusy] = useState(false);
   const [labelDownloadError, setLabelDownloadError] = useState<string | null>(
     null
   );
-  const lastAttempt = shipment.attempts[shipment.attempts.length - 1];
+  const lastAttempt = attempts[attempts.length - 1];
   const bookingAttempt = latestBookingAttempt(shipment);
-  const isDelivered = shipment.tracking.status === "delivered";
+  const isDelivered = tracking.status === "delivered";
   const returnReviewRequired =
-    Boolean(shipment.tracking.handedOverAt) ||
-    RETURN_REVIEW_TRACKING_STATUSES.has(shipment.tracking.status);
+    Boolean(tracking.handedOverAt) ||
+    RETURN_REVIEW_TRACKING_STATUSES.has(tracking.status);
   const historyQuery = useQuery({
     queryKey: ["admin-shipment-tracking", orderId, shipment._id],
     queryFn: () => getShipmentTrackingHistory(orderId, shipment._id),
@@ -811,7 +897,8 @@ function ShipmentCard({
   const labelReady =
     shipment.label?.contentType === "application/pdf" &&
     Boolean(shipment.label.retrievedAt);
-  const packageUnitCount = shipment.packages.reduce(
+  const packages = Array.isArray(shipment.packages) ? shipment.packages : [];
+  const packageUnitCount = packages.reduce(
     (total, packageItem) =>
       total +
       (packageItem.contents?.reduce(
@@ -822,7 +909,7 @@ function ShipmentCard({
         0),
     0
   );
-  const totalActualWeightKg = shipment.packages.reduce(
+  const totalActualWeightKg = packages.reduce(
     (total, packageItem) => total + packageItem.actualWeightKg,
     0
   );
@@ -835,10 +922,10 @@ function ShipmentCard({
           ? "Booking failed"
           : shipment.bookingState === "cancelled"
             ? "Shipment cancelled"
-            : shipment.tracking.status === "unknown"
+            : tracking.status === "unknown"
               ? "Booked · awaiting tracking"
-              : formatStatus(shipment.tracking.status);
-  const packageDimensions = shipment.packages.map(
+              : formatStatus(tracking.status);
+  const packageDimensions = packages.map(
     (packageItem) =>
       `${formatCentimeters(packageItem.lengthCm)} × ${formatCentimeters(packageItem.widthCm)} × ${formatCentimeters(packageItem.heightCm)} cm`
   );
@@ -848,6 +935,14 @@ function ShipmentCard({
   const deliveryCity = [shipment.destination.city, shipment.destination.state]
     .filter(Boolean)
     .join(", ");
+  const cancellationAttempt = [...attempts]
+    .reverse()
+    .find(
+      (attempt) =>
+        (attempt.operation === "cancel" || attempt.operation === "reconcile") &&
+        attempt.result === "cancellation_confirmed" &&
+        attempt.status === "succeeded"
+    );
 
   const openSavedLabel = async (openForPrinting: boolean) => {
     const printWindow = openForPrinting
@@ -892,12 +987,22 @@ function ShipmentCard({
   return (
     <article
       id={`shipment-card-${shipment._id}`}
-      className="scroll-mt-28 space-y-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-5"
+      className="scroll-mt-40 space-y-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-5"
     >
       <div className="flex min-w-0 flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-violet-500/10 text-violet-200">
-            <Truck size={20} aria-hidden="true" />
+          <span
+            className={`grid size-10 shrink-0 place-items-center rounded-xl ${
+              shipment.bookingState === "cancelled"
+                ? "bg-red-500/10 text-red-200"
+                : "bg-violet-500/10 text-violet-200"
+            }`}
+          >
+            {shipment.bookingState === "cancelled" ? (
+              <XCircle size={20} aria-hidden="true" />
+            ) : (
+              <Truck size={20} aria-hidden="true" />
+            )}
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -914,7 +1019,7 @@ function ShipmentCard({
                 ? ` · ${shipment.warehouse.warehouseCode}`
                 : ""}
             </p>
-            {pickupLocationNeedsReview && (
+            {pickupLocationNeedsReview && shipment.bookingState !== "cancelled" && (
               <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-400/10 px-2.5 py-1 text-xs font-medium text-amber-200">
                 <AlertTriangle size={13} aria-hidden="true" />
                 Pickup location needs review
@@ -929,12 +1034,12 @@ function ShipmentCard({
               shipment.bookingState === "cancellation_unknown" ||
               shipment.bookingState === "booking_failed" ||
               ["exception", "lost", "return_to_origin"].includes(
-                shipment.tracking.status
+                tracking.status
               )
                 ? "border-amber-500/25 bg-amber-500/10 text-amber-200"
                 : shipment.bookingState === "cancelled"
-                  ? "border-white/10 bg-white/5 text-gray-300"
-                  : shipment.tracking.status === "delivered"
+                ? "border-red-500/30 bg-red-500/10 text-red-200"
+                  : tracking.status === "delivered"
                     ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
                     : "border-violet-500/25 bg-violet-500/10 text-violet-200"
             }`}
@@ -957,6 +1062,88 @@ function ShipmentCard({
         </div>
       </div>
 
+      {shipment.bookingState === "cancelled" && (
+        <section className="rounded-xl border border-red-500/20 bg-red-500/[0.06] p-3 sm:p-4">
+          <div className="flex items-start gap-3">
+            <XCircle size={18} className="mt-0.5 shrink-0 text-red-300" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-red-200">
+                Cancellation confirmed
+              </p>
+              {cancellationAttempt?.finishedAt ? (
+                <p className="mt-1 text-xs text-gray-400">
+                  Confirmed{" "}
+                  <time dateTime={cancellationAttempt.finishedAt}>
+                    {new Date(cancellationAttempt.finishedAt).toLocaleString()}
+                  </time>
+                </p>
+              ) : (
+                <p className="mt-1 text-xs text-gray-400">
+                  Confirmation time was not recorded.
+                </p>
+              )}
+              {cancellationAttempt?.safeMessage && (
+                <p className="mt-1 text-xs text-gray-300">
+                  {cancellationAttempt.safeMessage}
+                </p>
+              )}
+              <p className="mt-2 text-xs leading-5 text-gray-400">
+                Shipment cancellation does not refund the customer or restore
+                inventory. Only a future replacement shipment can be created
+                through an explicitly supported, administrator-confirmed action.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {shipment.bookingState === "booking_unknown" &&
+          shipment.providerCapabilities.shipmentReconciliation &&
+          currentCapabilities?.bookingReconciliation && (
+            <button
+              type="button"
+              disabled={busy}
+              className="min-h-11 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              onClick={() =>
+                onAction({ type: "reconcile", shipmentId: shipment._id })
+              }
+            >
+              Check booking status
+            </button>
+          )}
+        {shipment.bookingState === "cancellation_unknown" &&
+          shipment.providerCapabilities.cancellationReconciliation &&
+          currentCapabilities?.cancellationReconciliation && (
+            <button
+              type="button"
+              disabled={busy}
+              className="min-h-11 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              onClick={() =>
+                onAction({ type: "reconcile", shipmentId: shipment._id })
+              }
+            >
+              Check cancellation status
+            </button>
+          )}
+        {shipment.bookingState === "booked" &&
+          tracking.status !== "delivered" &&
+          shipment.providerCapabilities.tracking &&
+          currentCapabilities?.trackingRefresh && (
+            <button
+              type="button"
+              disabled={busy}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+              onClick={() =>
+                onAction({ type: "tracking", shipmentId: shipment._id })
+              }
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+              Refresh tracking
+            </button>
+          )}
+      </div>
+
       <div className="grid gap-2 rounded-xl bg-slate-950/45 p-3 sm:grid-cols-2 lg:grid-cols-4">
         <p className="flex items-center gap-2 text-sm text-gray-200">
           <IndianRupee size={15} className="shrink-0 text-gray-400" aria-hidden="true" />
@@ -968,8 +1155,9 @@ function ShipmentCard({
         </p>
         <p className="flex items-center gap-2 text-sm text-gray-200">
           <Package size={15} className="shrink-0 text-gray-400" aria-hidden="true" />
-          {shipment.packages.length} package
-          {shipment.packages.length === 1 ? "" : "s"} · {packageUnitCount} items
+          {packages.length} package
+          {packages.length === 1 ? "" : "s"} · {packageUnitCount}{" "}
+          {packageUnitCount === 1 ? "item" : "items"}
         </p>
         <p className="flex items-center gap-2 text-sm text-gray-200">
           <PackageCheck size={15} className="shrink-0 text-gray-400" aria-hidden="true" />
@@ -980,6 +1168,7 @@ function ShipmentCard({
         </p>
       </div>
 
+      {shipment.bookingState !== "cancelled" && (
       <div className="flex flex-col gap-2 rounded-xl border border-white/5 px-3 py-3 sm:flex-row sm:items-center sm:gap-4">
         <div className="flex min-w-0 items-start gap-2">
           <MapPin size={16} className="mt-0.5 shrink-0 text-violet-300" aria-hidden="true" />
@@ -1008,6 +1197,7 @@ function ShipmentCard({
           </div>
         </div>
       </div>
+      )}
 
       <ShipmentProgress shipment={shipment} />
 
@@ -1071,10 +1261,10 @@ function ShipmentCard({
 
       <details className="rounded-lg border border-white/5 bg-slate-950/20 p-3">
         <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium text-gray-300">
-          Package contents and measurements · {shipment.packages.length}
+          Package contents and measurements · {packages.length}
         </summary>
         <div className="mt-3 space-y-2">
-          {shipment.packages.map((packageItem) => (
+          {packages.map((packageItem) => (
             <div
               key={`${packageItem.packageNumber}-${packageItem.orderItemIndex}`}
               className="rounded-lg border border-white/5 p-3 text-xs text-gray-400"
@@ -1107,13 +1297,13 @@ function ShipmentCard({
         </div>
       </details>
 
-      {shipment.attempts.length > 0 && (
+      {(Array.isArray(shipment.attempts) ? shipment.attempts.length : 0) > 0 && (
         <details className="rounded-lg border border-white/5 p-3">
           <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium text-gray-300">
-            Booking and operation history · {shipment.attempts.length} records
+            Booking and operation history · {attempts.length} records
           </summary>
           <div className="mt-3 space-y-2 text-xs text-gray-500">
-            {shipment.attempts.map((attempt, index) => (
+            {(Array.isArray(shipment.attempts) ? shipment.attempts : []).map((attempt, index) => (
               <div key={`${attempt.operation}-${attempt.requestedAt}-${index}`}>
               <p>
                 {new Date(attempt.requestedAt).toLocaleString()} ·{" "}
@@ -1139,13 +1329,17 @@ function ShipmentCard({
         </details>
       )}
 
-      {shipment.tracking.events.length > 0 && (
+      {(Array.isArray(tracking.events)
+        ? tracking.events.length
+        : 0) > 0 && (
         <details className="rounded-lg border border-white/5 p-3">
           <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium text-gray-300">
-            Recorded tracking events · {shipment.tracking.events.length}
+            Recorded tracking events · {tracking.events.length}
           </summary>
           <div className="mt-3 space-y-2">
-            {shipment.tracking.events.map((event, index) => (
+            {(Array.isArray(tracking.events)
+              ? tracking.events
+              : []).map((event, index) => (
             <p
               key={`${event.occurredAt ?? "event"}-${index}`}
               className="text-xs text-gray-400"
@@ -1172,7 +1366,7 @@ function ShipmentCard({
       <details className="rounded-lg border border-white/5 p-3">
         <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium text-gray-300">
           View tracking history ·{" "}
-          {historyQuery.data?.events.length ?? shipment.tracking.events.length} events
+          {historyQuery.data?.events.length ?? tracking.events.length} events
         </summary>
         <div className="mt-3 space-y-2">
         {historyQuery.isLoading && (
@@ -1334,20 +1528,6 @@ function ShipmentCard({
         )}
 
       <div className="flex flex-wrap items-center gap-2">
-        {shipment.bookingState === "booking_unknown" &&
-          shipment.providerCapabilities.shipmentReconciliation &&
-          currentCapabilities?.bookingReconciliation && (
-            <button
-              type="button"
-              disabled={busy}
-              className="min-h-11 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
-              onClick={() =>
-                onAction({ type: "reconcile", shipmentId: shipment._id })
-              }
-            >
-              Check booking status
-            </button>
-          )}
         {canRecordVerifiedRejection(shipment) && (
           <button
             type="button"
@@ -1373,42 +1553,6 @@ function ShipmentCard({
               Retry confirmed failure
             </button>
           )}
-        {shipment.bookingState === "booked" && (
-          shipment.tracking.status !== "delivered" &&
-          shipment.providerCapabilities.tracking &&
-          currentCapabilities?.trackingRefresh && (
-              <button
-                type="button"
-                disabled={busy}
-                className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() =>
-                  onAction({ type: "tracking", shipmentId: shipment._id })
-                }
-              >
-                <RefreshCw size={15} aria-hidden="true" />
-                Refresh tracking
-              </button>
-          )
-        )}
-        {shipment.bookingState === "cancellation_unknown" &&
-          (shipment.providerCapabilities.cancellationReconciliation &&
-          currentCapabilities?.cancellationReconciliation ? (
-            <button
-              type="button"
-              disabled={busy}
-              className="min-h-11 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
-              onClick={() =>
-                onAction({ type: "reconcile", shipmentId: shipment._id })
-              }
-            >
-              Check cancellation status
-            </button>
-          ) : (
-            <p className="text-sm text-amber-200">
-              Cancellation status cannot be checked for this courier. Do not
-              submit cancellation again.
-            </p>
-          ))}
         {shipment.bookingState === "booked" && isDelivered && (
           <span className="inline-flex min-h-11 items-center gap-2 text-sm text-emerald-200">
             <CircleCheck size={16} aria-hidden="true" />
@@ -1517,6 +1661,7 @@ function ShipmentCard({
 function ShipmentOperations({
   order,
   showReturns = true,
+  onReviewShipment,
 }: ShipmentOperationsProps) {
   const queryClient = useQueryClient();
   const [overrideOpen, setOverrideOpen] = useState(false);
@@ -1536,7 +1681,7 @@ function ShipmentOperations({
     queryFn: async () => (await getOrderShipments(order._id)).data,
   });
   const readinessQuery = useQuery({
-    queryKey: ["admin-order-shipment-readiness", order._id],
+    queryKey: ["admin-shipment-readiness", order._id],
     queryFn: async () =>
       (await getShipmentReadinessPreview(order._id)).data,
   });
@@ -1600,7 +1745,7 @@ function ShipmentOperations({
           queryKey: ["admin-order-shipments", order._id],
         }),
         queryClient.invalidateQueries({
-          queryKey: ["admin-order-shipment-readiness", order._id],
+          queryKey: ["admin-shipment-readiness", order._id],
         }),
         queryClient.invalidateQueries({
           queryKey: ["admin-shipment-tracking", order._id],
@@ -1614,6 +1759,15 @@ function ShipmentOperations({
   });
 
   const shipments = shipmentsQuery.data ?? [];
+  const reviewShipment = (shipmentId: string) => {
+    if (onReviewShipment) {
+      onReviewShipment(shipmentId);
+      return;
+    }
+    document
+      .getElementById(`shipment-card-${shipmentId}`)
+      ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  };
   const shipmentsLoaded = shipmentsQuery.isSuccess;
   const orderReadyForGeneration =
     shipmentsLoaded &&
@@ -1637,7 +1791,8 @@ function ShipmentOperations({
     );
   const canConfirmRetry = (shipmentId: string) => {
     const shipment = shipments.find((item) => item._id === shipmentId);
-    const lastAttempt = shipment?.attempts[shipment.attempts.length - 1];
+    const attempts = Array.isArray(shipment?.attempts) ? shipment.attempts : [];
+    const lastAttempt = attempts[attempts.length - 1];
     return Boolean(
       readinessQuery.data?.bookingEnabled === true &&
         readinessQuery.data.payloadReady === true &&
@@ -1672,14 +1827,18 @@ function ShipmentOperations({
       ? null
       : shipments.length > 0
       ? shipments.reduce(
-          (total, shipment) => total + shipment.packages.length,
+          (total, shipment) =>
+            total +
+            (Array.isArray(shipment.packages) ? shipment.packages.length : 0),
           0
         )
       : readinessQuery.data?.packageCount ?? 0;
   const verifiedCourierExpense =
-    refundSummaryQuery.data?.shipmentExpenses.verifiedForwardCourierCostPaise;
+    refundSummaryQuery.data?.shipmentExpenses
+      ?.verifiedForwardCourierCostPaise;
   const verifiedCourierExpensePackageCount =
-    refundSummaryQuery.data?.shipmentExpenses.verifiedForwardCourierCostPackageCount ??
+    refundSummaryQuery.data?.shipmentExpenses
+      ?.verifiedForwardCourierCostPackageCount ??
     0;
   const hasVerifiedCourierExpense =
     verifiedCourierExpense !== null &&
@@ -1837,12 +1996,13 @@ function ShipmentOperations({
             </div>
           </div>
           {canReconcileBooking && (
-            <a
-              href={`#shipment-card-${bookingUnknownShipment._id}`}
+            <button
+              type="button"
+              onClick={() => reviewShipment(bookingUnknownShipment._id)}
               className="inline-flex min-h-11 shrink-0 items-center rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-500"
             >
               Review shipment
-            </a>
+            </button>
           )}
           {!canReconcileBooking && (
             <p className="text-sm text-amber-100">
@@ -1869,12 +2029,13 @@ function ShipmentOperations({
             </div>
           </div>
           {canReconcileCancellation && (
-            <a
-              href={`#shipment-card-${cancellationUnknownShipment._id}`}
+            <button
+              type="button"
+              onClick={() => reviewShipment(cancellationUnknownShipment._id)}
               className="inline-flex min-h-11 shrink-0 items-center rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-500"
             >
               Review shipment
-            </a>
+            </button>
           )}
           {!canReconcileCancellation && (
             <p className="text-sm text-amber-100">
@@ -2085,7 +2246,9 @@ function ShipmentOperations({
               readinessQuery.data?.bookingEnabled === true &&
               readinessQuery.data.payloadReady === true
             }
-            pickupLocationNeedsReview={readinessQuery.data?.groups.some(
+            pickupLocationNeedsReview={            (Array.isArray(readinessQuery.data?.groups)
+              ? readinessQuery.data.groups
+              : []).some(
               (group) =>
                 group.warehouse.warehouseId ===
                   shipment.warehouse.warehouseId &&
@@ -2244,7 +2407,9 @@ function ShipmentOperations({
             </div>
           </dl>
           <div className="mt-4 space-y-3">
-            {readinessQuery.data.groups.map((group) => (
+            {(Array.isArray(readinessQuery.data.groups)
+              ? readinessQuery.data.groups
+              : []).map((group) => (
               <article
                 key={group.shipmentReference}
                 className="rounded-xl border border-white/10 bg-slate-900/60 p-4"
@@ -2257,7 +2422,7 @@ function ShipmentOperations({
                   {group.warehouse.pickupLocationName || "not available"}
                 </p>
                 <div className="mt-3 space-y-2">
-                  {group.packages.map((packageItem) => (
+                  {(Array.isArray(group.packages) ? group.packages : []).map((packageItem) => (
                     <div
                       key={`${group.shipmentReference}-${packageItem.packageNumber}`}
                       className="rounded-lg border border-white/5 p-3 text-xs text-gray-300"
@@ -2266,7 +2431,9 @@ function ShipmentOperations({
                         Package {packageItem.packageNumber} · Qty{" "}
                         {packageItem.quantity}
                       </p>
-                      {packageItem.contents.map((content, index) => (
+                      {(Array.isArray(packageItem.contents)
+                        ? packageItem.contents
+                        : []).map((content, index) => (
                         <p key={`${content.sku}-${index}`} className="mt-1">
                           {content.title || content.sku || "Order item"} · Qty{" "}
                           {content.quantity}

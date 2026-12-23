@@ -751,7 +751,15 @@ const collectProviderRecords = (value, { maxRecords = 500 } = {}) => {
 };
 
 const normalizeProviderAwb = (record) => {
-  const value = readField(record, ["waybill", "awb", "wbn"]);
+  const value = readField(record, [
+    "waybill",
+    "Waybill",
+    "WAYBILL",
+    "awb",
+    "AWB",
+    "wbn",
+    "WBN",
+  ]);
   if (typeof value === "string" && value.trim() && value.trim().length <= 100) {
     return value.trim();
   }
@@ -950,7 +958,20 @@ const normalizeDelhiveryReconciliationPayload = (
   { target, expectedAwb, shipmentReference } = {}
 ) => {
   if (target === "cancellation") {
+    const responseAwb = findProviderAwb(response);
+    const expected = normalizeProviderAwb({ awb: expectedAwb });
+    const awbMatches = (awb) =>
+      !awb || !expected || awb.toLowerCase() === expected.toLowerCase();
+    if (!awbMatches(responseAwb)) {
+      return {
+        status: "unknown",
+        shipmentReference: null,
+        awb: responseAwb,
+      };
+    }
     for (const record of collectProviderRecords(response)) {
+      const recordAwb = normalizeProviderAwb(record);
+      if (!awbMatches(recordAwb)) continue;
       const statusType = readField(record, [
         "StatusType",
         "statusType",
@@ -968,14 +989,14 @@ const normalizeDelhiveryReconciliationPayload = (
         return {
           status: "cancelled",
           shipmentReference: shipmentReference || null,
-          awb: findProviderAwb(response) || expectedAwb || null,
+          awb: responseAwb || expectedAwb || null,
         };
       }
     }
     return {
       status: "unknown",
       shipmentReference: null,
-      awb: findProviderAwb(response) || expectedAwb || null,
+      awb: responseAwb || expectedAwb || null,
     };
   }
   const tracking = normalizeDelhiveryTrackingPayload(response, {

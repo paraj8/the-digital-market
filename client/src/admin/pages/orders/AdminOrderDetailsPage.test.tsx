@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import type { AdminOrder, AdminShipment } from "../../api/adminOrderApi";
 import AdminOrderDetailsPage from "./AdminOrderDetailsPage";
@@ -32,7 +32,12 @@ vi.mock("../../api/adminOrderApi", () => ({
 }));
 
 vi.mock("./components/ShipmentOperations", () => ({
-  default: () => <div>Existing guarded shipment operations</div>,
+  default: () => (
+    <>
+      <div>Existing guarded shipment operations</div>
+      <div id="shipment-card-shipment-1" />
+    </>
+  ),
 }));
 
 vi.mock("./components/ReturnReadinessPanel", () => ({
@@ -155,10 +160,36 @@ const shipment: AdminShipment = {
   updatedAt: "2026-03-01T10:00:00.000Z",
 };
 
+function CurrentLocation() {
+  const location = useLocation();
+  return (
+    <output data-testid="current-location">
+      {location.pathname}
+      {location.search}
+      {location.hash}
+    </output>
+  );
+}
+
+function NavigationControls() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate(-1)}>
+        Browser back
+      </button>
+      <button type="button" onClick={() => navigate(1)}>
+        Browser forward
+      </button>
+    </>
+  );
+}
+
 function renderDetails(
   onUpdateStatus = vi.fn(),
   orderOverride: AdminOrder = order,
-  shipments: AdminShipment[] = []
+  shipments: AdminShipment[] = [],
+  initialEntry = `/admin/orders/${order._id}`
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -176,7 +207,9 @@ function renderDetails(
   mocks.getCourierCapabilities.mockResolvedValue({ data: [] });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <CurrentLocation />
+        <NavigationControls />
         <AdminOrderDetailsPage
           orderId={order._id}
           onBack={vi.fn()}
@@ -232,6 +265,59 @@ describe("AdminOrderDetailsPage", () => {
     expect(screen.queryByText("Shipment confirmation required")).toBeNull();
   });
 
+  it("opens legacy shipment fragments in Shipping and handles missing targets", async () => {
+    renderDetails(
+      vi.fn(),
+      order,
+      [shipment],
+      `/admin/orders/${order._id}#shipment-card-${shipment._id}`
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: "Shipping" }).getAttribute("aria-selected")
+      ).toBe("true");
+      expect(screen.getByTestId("current-location").textContent).toContain(
+        `?tab=shipping&shipment=${shipment._id}`
+      );
+    });
+
+    cleanup();
+    renderDetails(
+      vi.fn(),
+      order,
+      [],
+      `/admin/orders/${order._id}?tab=shipping&shipment=missing-shipment`
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: "Shipping" }).getAttribute("aria-selected")
+      ).toBe("true");
+      expect(screen.getByTestId("current-location").textContent).toContain(
+        "?tab=shipping"
+      );
+      expect(screen.getByTestId("current-location").textContent).not.toContain(
+        "shipment=missing-shipment"
+      );
+    });
+  });
+
+  it("labels a cancelled and active shipment group as partially fulfilled", async () => {
+    const activeShipment = {
+      ...shipment,
+      _id: "shipment-2",
+    };
+    const cancelledShipment = {
+      ...shipment,
+      bookingState: "cancelled" as const,
+    };
+    renderDetails(vi.fn(), order, [cancelledShipment, activeShipment]);
+
+    expect(
+      (await screen.findAllByText("Partially Fulfilled")).length
+    ).toBe(2);
+  });
+
   it("moves through tabs with arrow keys", () => {
     renderDetails();
     const overviewTab = screen.getByRole("tab", { name: "Overview" });
@@ -241,5 +327,105 @@ describe("AdminOrderDetailsPage", () => {
     const shippingTab = screen.getByRole("tab", { name: "Shipping" });
     expect(shippingTab.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(shippingTab);
+  });
+
+  it("preserves the order route through repeated tab navigation and browser history", async () => {
+    renderDetails(
+      vi.fn(),
+      order,
+      [],
+      `/admin/orders?orderId=${order._id}&tab=overview`
+    );
+
+    for (const tabName of [
+      "Shipping",
+      "Activity",
+      "Shipping",
+      "Payments",
+      "Returns",
+      "Overview",
+      "Shipping",
+      "Overview",
+    ]) {
+      fireEvent.click(screen.getByRole("tab", { name: tabName }));
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole("tab", { name: tabName })
+            .getAttribute("aria-selected")
+        ).toBe("true");
+      });
+    }
+
+    expect(screen.getByTestId("current-location").textContent).toContain(
+      `/admin/orders?orderId=${order._id}`
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: "Shipping" })
+          .getAttribute("aria-selected")
+      ).toBe("true");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Browser forward" }));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: "Overview" })
+          .getAttribute("aria-selected")
+      ).toBe("true");
+    });
+  });
+
+  it("normalizes invalid direct tab parameters and loading states", async () => {
+    renderDetails(
+      vi.fn(),
+      order,
+      [],
+      `/admin/orders?orderId=${order._id}&tab=not-a-tab`
+    );
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: "Overview" })
+          .getAttribute("aria-selected")
+      ).toBe("true");
+      expect(
+        screen.getByTestId("current-location").textContent
+      ).not.toContain("tab=");
+    });
+
+    cleanup();
+    mocks.useAdminOrder.mockReturnValue({
+      order: null,
+      loading: true,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          initialEntries={[
+            `/admin/orders?orderId=${order._id}&tab=shipping`,
+          ]}
+        >
+          <CurrentLocation />
+          <AdminOrderDetailsPage
+            orderId={order._id}
+            onBack={vi.fn()}
+            onUpdateStatus={vi.fn()}
+            updating={false}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(await screen.findByText("Loading order details...")).toBeTruthy();
   });
 });

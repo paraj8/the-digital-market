@@ -71,7 +71,9 @@ function ReturnReadinessPanel({
     const formData = new FormData(event.currentTarget);
     const sourceDescription = String(formData.get("sourceDescription") ?? "").trim();
     const evidence = String(formData.get("evidence") ?? "").trim();
-    const lines = shipment.packages.flatMap((packageSnapshot) => {
+    const lines = (Array.isArray(shipment.packages)
+      ? shipment.packages
+      : []).flatMap((packageSnapshot) => {
       const contents =
         packageSnapshot.contents?.length
           ? packageSnapshot.contents
@@ -205,7 +207,9 @@ function ReturnReadinessPanel({
               )}
             </div>
 
-            {shipment.packages.map((packageSnapshot, packageIndex) => {
+            {(Array.isArray(shipment.packages)
+              ? shipment.packages
+              : []).map((packageSnapshot, packageIndex) => {
               const contents =
                 packageSnapshot.contents?.length
                   ? packageSnapshot.contents

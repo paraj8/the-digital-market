@@ -299,7 +299,8 @@ const mockShipments = (shipments: AdminShipment[]) => {
 
 const renderOperations = (
   verifiedExpensePaise: number | null = null,
-  verifiedPackageCount = 0
+  verifiedPackageCount = 0,
+  providedQueryClient?: QueryClient
 ) => {
   vi.mocked(getAdminRefundSummary).mockResolvedValue({
     data: {
@@ -309,9 +310,11 @@ const renderOperations = (
       },
     },
   } as never);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient =
+    providedQueryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
   return render(
     <QueryClientProvider client={queryClient}>
       <ShipmentOperations order={makeOrder()} />
@@ -758,17 +761,83 @@ describe("ShipmentOperations", () => {
   it("shows a separate terminal state for a cancelled shipment", async () => {
     const shipment = makeBookedShipment();
     shipment.bookingState = "cancelled";
+    shipment.attempts = [
+      ...shipment.attempts,
+      {
+        ...shipment.attempts[0]!,
+        operation: "reconcile",
+        result: "cancellation_confirmed",
+        status: "succeeded",
+        requestedAt: "2026-03-16T10:00:00.000Z",
+        finishedAt: "2026-03-16T10:01:00.000Z",
+        errorCode: null,
+        safeMessage: null,
+      },
+    ];
     mockShipments([shipment]);
 
     renderOperations();
 
-    expect(await screen.findByText("Shipment cancelled")).toBeTruthy();
+    expect(
+      (await screen.findAllByText("Shipment cancelled")).length
+    ).toBe(2);
+    expect(screen.getByText("Cancellation confirmed")).toBeTruthy();
+    expect(
+      screen.getByText(/Shipment cancellation does not refund the customer/)
+    ).toBeTruthy();
+    expect(screen.getByText(/1 package · 1 item/)).toBeTruthy();
+    expect(
+      screen.getByRole("list", { name: "Shipment cancellation timeline" })
+    ).toBeTruthy();
+    expect(
+      document.querySelector(
+        'time[datetime="2026-03-16T10:01:00.000Z"]'
+      )
+    ).toBeTruthy();
     expect(
       screen.getByRole("listitem", { name: "Shipment booked: completed" })
     ).toBeTruthy();
     expect(
+      screen.queryByRole("listitem", { name: "Delivered: pending" })
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Refresh tracking" })
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Retrieve .* label/ })
+    ).toBeNull();
+    expect(
       screen.queryByRole("button", { name: "Cancel shipment" })
     ).toBeNull();
+  });
+
+  it("refreshes order and shipment queries after cancellation reconciliation", async () => {
+    const shipment = makeBookedShipment();
+    shipment.bookingState = "cancellation_unknown";
+    mockShipments([shipment]);
+    vi.mocked(reconcileShipment).mockResolvedValue({ data: shipment } as never);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+
+    renderOperations(null, 0, queryClient);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check cancellation status" })
+    );
+
+    await waitFor(() => {
+      expect(reconcileShipment).toHaveBeenCalledWith("order-1", shipment._id);
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["admin-order-shipments", "order-1"],
+      });
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["admin-order", "order-1"],
+      });
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["admin-orders"],
+      });
+    });
   });
 
   it("summarizes multiple warehouses and shows only verified courier expense", async () => {

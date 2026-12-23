@@ -1098,6 +1098,35 @@ test("shipment progress stays partial until every required shipment reaches hand
   });
 });
 
+test("order fulfilment distinguishes all-cancelled and mixed cancelled shipments", () => {
+  assert.deepEqual(
+    summarizeShipmentProgress(
+      [
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+      ],
+      2
+    ),
+    {
+      orderStatus: "processing",
+      fulfilmentStatus: "shipment_cancelled",
+    }
+  );
+  assert.deepEqual(
+    summarizeShipmentProgress(
+      [
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+        { bookingState: "booked", tracking: { status: "in_transit" } },
+      ],
+      2
+    ),
+    {
+      orderStatus: "processing",
+      fulfilmentStatus: "partially_shipped",
+    }
+  );
+});
+
 test("shipment generation is idempotent and preserves separate warehouse shipments", async () => {
   const fixture = makeFixture(2);
   const { provider, state } = makeProvider();
@@ -1962,6 +1991,33 @@ test("booked shipments can be manually reconciled for external cancellation with
     shipment._id
   );
 
+  assert.equal(state.reconcileCalls, 1);
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
+test("confirmed cancellation reconciliation is idempotent and cannot reopen the shipment", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  state.nextCancellationReconciliation = { status: "cancelled" };
+
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(state.reconcileCalls, 1);
+
+  await assert.rejects(
+    service.reconcileShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_NOT_AMBIGUOUS" }
+  );
   assert.equal(state.reconcileCalls, 1);
   assert.equal(reconciled.bookingState, "cancelled");
   assert.equal(fixture.order.paymentStatus, "paid");
