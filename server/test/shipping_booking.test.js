@@ -8,17 +8,32 @@ const {
 } = require("../src/modules/shipping/shipment_service");
 const { ShippingError } = require("../src/modules/shipping/shipping_errors");
 const Shipment = require("../src/modules/shipping/shipment_model");
+const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
+const InventoryReservation = require(
+  "../src/modules/inventory/inventory_reservation_model"
+);
 const {
   makeProviderShipmentReference,
   prepareShipmentPayload,
 } = require("../src/modules/shipping/shipment_payload");
 const {
   toDelhiveryShipmentWeightGrams,
+  createDelhiveryAdapter,
+  createDefaultExpressContract,
 } = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
+const delhiveryMapper = require(
+  "../src/modules/shipping/providers/delhivery/delhivery_mapper"
+);
+const capturedRateResponses = require(
+  "./fixtures/delhivery_rate_responses.json"
+);
 const Order = require("../src/modules/orders/order_model");
 const orderService = require("../src/modules/orders/order_service");
 const adminOrderService = require("../src/modules/orders/admin/admin_order_service");
 const adminMiddleware = require("../src/middleware/admin_middleware");
+const {
+  applyPickupLocationVerification,
+} = require("../src/modules/warehouses/warehouse_service");
 
 const objectId = (suffix) => suffix.padStart(24, "0");
 
@@ -57,6 +72,28 @@ const makeFixture = (warehouseCount = 1) => {
       country: "India",
     };
   });
+  const warehouseRecords = new Map(
+    warehouseEntries.map((snapshot) => [
+      snapshot.warehouseId,
+      {
+        _id: snapshot.warehouseId,
+        name: snapshot.warehouseName,
+        code: snapshot.warehouseCode,
+        city: snapshot.city,
+        state: snapshot.state,
+        postalCode: snapshot.postalCode,
+        country: snapshot.country,
+        isActive: true,
+        delhiveryPickupLocationName: "Registered Pickup A",
+        delhiveryPickupLocationVerifiedAt: new Date(
+          "2026-01-01T00:00:00.000Z"
+        ),
+        delhiveryPickupLocationVerifiedBy: objectId("a"),
+        delhiveryPickupLocationReviewRequiredAt: null,
+        delhiveryPickupLocationReviewReason: null,
+      },
+    ])
+  );
   const allocations = warehouseEntries.map((warehouse, index) => ({
     orderItemIndex: 0,
     productId,
@@ -70,7 +107,7 @@ const makeFixture = (warehouseCount = 1) => {
     _id: quoteId,
     status: "used",
     boundOrder: orderId,
-    destination,
+    destination: { ...destination },
     quotedCourierCost: { amount: 65.98, currency: "INR" },
     allocations: allocations.map((allocation) => ({
       orderItemIndex: allocation.orderItemIndex,
@@ -137,7 +174,7 @@ const makeFixture = (warehouseCount = 1) => {
     shippingCharge: 0,
     inventoryReservation: reservationId,
     shippingQuote: quoteId,
-    shippingDestination: destination,
+    shippingDestination: { ...destination },
     fulfilmentStatus: "ready",
     items: [
       {
@@ -155,26 +192,8 @@ const makeFixture = (warehouseCount = 1) => {
       return order;
     },
     async getWarehouse(warehouseId) {
-      const snapshot = warehouseEntries.find(
-        (warehouse) => warehouse.warehouseId === String(warehouseId)
-      );
-      return snapshot
-        ? {
-            _id: snapshot.warehouseId,
-            name: snapshot.warehouseName,
-            code: snapshot.warehouseCode,
-            city: snapshot.city,
-            state: snapshot.state,
-            postalCode: snapshot.postalCode,
-            country: snapshot.country,
-            isActive: true,
-            delhiveryPickupLocationName: "Registered Pickup A",
-            delhiveryPickupLocationVerifiedAt: new Date(
-              "2026-01-01T00:00:00.000Z"
-            ),
-            delhiveryPickupLocationVerifiedBy: objectId("a"),
-          }
-        : null;
+      const warehouse = warehouseRecords.get(String(warehouseId));
+      return warehouse ? { ...warehouse } : null;
     },
     async getQuote() {
       return quote;
@@ -213,6 +232,10 @@ const makeFixture = (warehouseCount = 1) => {
     async saveShipment(shipment) {
       shipment.updatedAt = new Date();
       return shipment;
+    },
+    async saveWarehouse(warehouse) {
+      warehouseRecords.set(String(warehouse._id), { ...warehouse });
+      return warehouse;
     },
     async saveOrder(savedOrder) {
       Object.assign(order, savedOrder);
@@ -286,6 +309,7 @@ const makeProvider = (options = {}) => {
     createCalls: 0,
     serviceabilityCalls: 0,
     rateCalls: 0,
+    rateRequests: [],
     reconcileCalls: 0,
     cancelCalls: 0,
     nextReconciliation: { status: "unknown" },
@@ -294,6 +318,7 @@ const makeProvider = (options = {}) => {
     throwOnCreate: false,
     throwOnCancel: false,
     acceptThenTimeout: false,
+    nextCreateResponse: null,
     trackingStatuses,
   };
   const provider = {
@@ -312,8 +337,12 @@ const makeProvider = (options = {}) => {
       state.serviceabilityCalls += 1;
       return { serviceable: true };
     },
-    async rateEstimate() {
+    async rateEstimate(input) {
       state.rateCalls += 1;
+      state.rateRequests.push(input);
+      if (typeof options.rateEstimate === "function") {
+        return options.rateEstimate(input, state.rateCalls);
+      }
       return {
         estimatedCost: 125,
         currency: "INR",
@@ -323,6 +352,11 @@ const makeProvider = (options = {}) => {
     },
     async createShipment() {
       state.createCalls += 1;
+      if (state.nextCreateResponse) {
+        const response = state.nextCreateResponse;
+        state.nextCreateResponse = null;
+        return response;
+      }
       if (state.acceptThenTimeout) {
         state.nextReconciliation = {
           status: "found",
@@ -410,6 +444,7 @@ const makeService = (fixture, provider, extra = {}) =>
     transactionRunner: async (operation) => operation({}),
     configLoader: () => ({
       scoringWeights: { cost: 0.6, eta: 0.4, performance: 0 },
+      volumetricDivisorCm3PerKg: 5000,
     }),
     now: () => new Date("2026-01-02T00:00:00.000Z"),
     trackingEventProcessor: fixture.trackingEventProcessor,
@@ -495,6 +530,243 @@ test("shipment eligibility normalizes mixed ObjectId and string snapshot referen
   );
 });
 
+test("shipment eligibility compares hydrated reservation warehouse snapshots", () => {
+  const fixture = makeFixture();
+  const quote = ShippingQuote.hydrate(fixture.quote);
+  const reservation = InventoryReservation.hydrate(fixture.reservation);
+
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote,
+      reservation,
+    })
+  );
+
+  reservation.allocations[0].warehouseSnapshot.warehouseCode = "OTHER";
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: fixture.order,
+        quote,
+        reservation,
+      }),
+    { code: "SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH" }
+  );
+});
+
+test("shipment eligibility reconciles reordered multi-product warehouse allocations with mixed identifier types", () => {
+  const fixture = makeFixture(2);
+  const secondProduct = objectId("c");
+  fixture.order.items[0].quantity = 1;
+  fixture.order.items.push({
+    product: secondProduct,
+    variantId: null,
+    quantity: 1,
+    inventoryMode: "warehouse",
+  });
+  fixture.quote.allocations[1].orderItemIndex = 1;
+  fixture.quote.allocations[1].productId = secondProduct;
+  fixture.reservation.allocations[1].orderItemIndex = 1;
+  fixture.reservation.allocations[1].product = secondProduct;
+  fixture.quote.packagePlan.packages[1].orderItemIndex = 1;
+  fixture.quote.packagePlan.packages[1].productId = secondProduct;
+  fixture.quote.allocations.reverse();
+  fixture.reservation.allocations.reverse();
+  delete fixture.quote.allocations[0].variantId;
+  fixture.reservation.allocations[0].variantId = null;
+  fixture.quote.allocations[0].productId = new mongoose.Types.ObjectId(
+    fixture.quote.allocations[0].productId
+  );
+  fixture.reservation.allocations[0].product = String(
+    fixture.reservation.allocations[0].product
+  );
+  fixture.quote.allocations[0].warehouse.warehouseId =
+    new mongoose.Types.ObjectId(
+      fixture.quote.allocations[0].warehouse.warehouseId
+    );
+  fixture.reservation.allocations[0].warehouse = String(
+    fixture.reservation.allocations[0].warehouse
+  );
+
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote: fixture.quote,
+      reservation: fixture.reservation,
+    })
+  );
+
+  fixture.reservation.allocations[0].quantity += 1;
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: fixture.order,
+        quote: fixture.quote,
+        reservation: fixture.reservation,
+      }),
+    { code: "SHIPMENT_ALLOCATION_MISMATCH" }
+  );
+});
+
+test("shipment readiness reconciles hydrated snapshots whose cart item indexes drifted", async () => {
+  const fixture = makeFixture();
+  const secondProduct = objectId("c");
+  fixture.order.items[0].quantity = 1;
+  fixture.order.items[0].title = "First product";
+  fixture.order.items.push({
+    product: secondProduct,
+    variantId: null,
+    quantity: 1,
+    inventoryMode: "warehouse",
+    title: "Second product",
+  });
+  fixture.quote.allocations.push({
+    ...fixture.quote.allocations[0],
+    orderItemIndex: 1,
+    productId: secondProduct,
+    warehouse: { ...fixture.quote.allocations[0].warehouse },
+  });
+  fixture.reservation.allocations.push({
+    ...fixture.reservation.allocations[0],
+    orderItemIndex: 1,
+    product: secondProduct,
+    warehouseSnapshot: {
+      ...fixture.reservation.allocations[0].warehouseSnapshot,
+    },
+  });
+  fixture.quote.packagePlan.packages.push({
+    ...fixture.quote.packagePlan.packages[0],
+    packageNumber: 2,
+    orderItemIndex: 1,
+    productId: secondProduct,
+  });
+  fixture.quote.allocations.reverse();
+  fixture.quote.packagePlan.packages.reverse();
+  const quote = ShippingQuote.hydrate(fixture.quote);
+  const reservation = InventoryReservation.hydrate(fixture.reservation);
+  fixture.repository.getQuote = async () => quote;
+  fixture.repository.getReservation = async () => reservation;
+
+  const service = createShipmentService({
+    providers: [makeProvider().provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+  });
+  const readiness = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+
+  assert.equal(readiness.snapshotsReady, true);
+  assert.equal(readiness.packageMeasurementsReady, true);
+  assert.equal(readiness.payloadReady, true);
+  assert.deepEqual(readiness.diagnostics, []);
+  assert.deepEqual(
+    readiness.groups
+      .flatMap((group) => group.packages)
+      .flatMap((packageItem) => packageItem.contents)
+      .map((content) => content.title)
+      .sort(),
+    ["First product", "Second product"]
+  );
+  assert.ok(
+    readiness.bookingBlockers.every(
+      (blocker) =>
+        !blocker.includes("consumed inventory reservation") &&
+        !blocker.includes("Package contents")
+    )
+  );
+
+  quote.allocations[0].productId = objectId("d");
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: fixture.order,
+        quote,
+        reservation,
+      }),
+    { code: "SHIPMENT_ALLOCATION_MISMATCH" }
+  );
+  quote.allocations[0].productId = secondProduct;
+  quote.packagePlan.packages[0].productId = objectId("e");
+  assert.throws(
+    () =>
+      assertShipmentEligibility({
+        order: fixture.order,
+        quote,
+        reservation,
+      }),
+    { code: "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH" }
+  );
+});
+
+test("shipment eligibility keeps product and variant allocations distinct by order item", () => {
+  const fixture = makeFixture();
+  const warehouseAllocation = fixture.quote.allocations[0];
+  const reservationAllocation = fixture.reservation.allocations[0];
+  const firstVariant = objectId("a");
+  const secondVariant = objectId("b");
+  const secondProduct = objectId("c");
+
+  fixture.order.items[0].variantId = firstVariant;
+  warehouseAllocation.variantId = firstVariant;
+  fixture.reservation.allocations[0].variantId = firstVariant;
+  fixture.quote.packagePlan.packages[0].variantId = firstVariant;
+
+  const appendItemAllocation = ({
+    orderItemIndex,
+    productId,
+    variantId,
+  }) => {
+    fixture.order.items.push({
+      product: productId,
+      variantId,
+      quantity: 1,
+      inventoryMode: "warehouse",
+    });
+    fixture.quote.allocations.push({
+      ...warehouseAllocation,
+      orderItemIndex,
+      productId,
+      variantId,
+      warehouse: { ...warehouseAllocation.warehouse },
+    });
+    fixture.reservation.allocations.push({
+      ...reservationAllocation,
+      orderItemIndex,
+      product: productId,
+      variantId,
+      warehouseSnapshot: { ...reservationAllocation.warehouseSnapshot },
+    });
+    fixture.quote.packagePlan.packages.push({
+      ...fixture.quote.packagePlan.packages[0],
+      packageNumber: orderItemIndex + 1,
+      orderItemIndex,
+      productId,
+      variantId,
+    });
+  };
+
+  appendItemAllocation({
+    orderItemIndex: 1,
+    productId: secondProduct,
+    variantId: null,
+  });
+  appendItemAllocation({
+    orderItemIndex: 2,
+    productId: fixture.order.items[0].product,
+    variantId: secondVariant,
+  });
+
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote: fixture.quote,
+      reservation: fixture.reservation,
+    })
+  );
+});
+
 test("shipment readiness and booking accept a captured order with non-zero shipping charges", async () => {
   const fixture = makeFixture();
   fixture.order.customerShippingCharge = 65.98;
@@ -520,6 +792,290 @@ test("shipment readiness and booking accept a captured order with non-zero shipp
   assert.equal(state.createCalls, 1);
 });
 
+test("booking revalidates each same-warehouse package separately", async () => {
+  const fixture = makeFixture();
+  const firstPackage = fixture.quote.packagePlan.packages[0];
+  fixture.quote.packagePlan.packages.push({
+    ...firstPackage,
+    packageNumber: 2,
+  });
+  fixture.order.items[0].quantity = 2;
+  fixture.quote.allocations[0].quantity = 2;
+  fixture.quote.allocations[0].warehouse.quantity = 2;
+  fixture.reservation.allocations[0].quantity = 2;
+  const { provider, state } = makeProvider({
+    rateEstimate: () => ({
+      estimatedCost: 32.99,
+      currency: "INR",
+      estimatedDeliveryDays: 3,
+      historicalPerformance: null,
+    }),
+  });
+  const service = makeService(fixture, provider);
+
+  const shipments = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+
+  assert.equal(state.rateCalls, 2);
+  assert.equal(shipments.length, 2);
+  assert.ok(
+    state.rateRequests.every(
+      (request) =>
+        request.packages.length === 1 &&
+        request.volumetricDivisorCm3PerKg === 5000
+    )
+  );
+  assert.equal(
+    shipments.reduce(
+      (total, shipment) => total + shipment.quotedCourierCost.amount,
+      0
+    ),
+    65.98
+  );
+});
+
+test("shipment readiness and mocked Delhivery booking use the same validated origin and destination payload", async () => {
+  const fixture = makeFixture();
+  fixture.order.items[0].title = "Test product";
+  fixture.order.items[0].subtotal = 199;
+  fixture.order.subtotal = 199;
+  fixture.order.totalAmount = 238.07;
+  fixture.quote.destination.postalCode = "816108";
+  fixture.order.shippingDestination.postalCode = "816108";
+  fixture.quote.allocations[0].warehouse.warehouseName = "Jamnagar";
+  fixture.quote.allocations[0].warehouse.warehouseCode = "01";
+  fixture.quote.allocations[0].warehouse.postalCode = "816108";
+  fixture.quote.allocations[0].warehouse.city = "Rajmahal";
+  fixture.quote.allocations[0].warehouse.state = "Jharkhand";
+  fixture.reservation.allocations[0].warehouseSnapshot.warehouseName =
+    "Jamnagar";
+  fixture.reservation.allocations[0].warehouseSnapshot.warehouseCode =
+    "01";
+  fixture.reservation.allocations[0].warehouseSnapshot.postalCode =
+    "816108";
+  fixture.reservation.allocations[0].warehouseSnapshot.city =
+    "Rajmahal";
+  fixture.reservation.allocations[0].warehouseSnapshot.state =
+    "Jharkhand";
+  Object.assign(fixture.quote.packagePlan.packages[0], {
+    actualWeightKg: 0.149,
+    volumetricWeightKg: 0.2304,
+    chargeableWeightKg: 0.2304,
+    lengthCm: 18,
+    widthCm: 16,
+    heightCm: 4,
+    volumeCm3: 1152,
+  });
+  fixture.quote.quotedCourierCost = { amount: 39.07, currency: "INR" };
+  fixture.quote.customerShippingCharge = 39.07;
+  fixture.order.customerShippingCharge = 39.07;
+  fixture.order.shippingCharge = 39.07;
+  fixture.repository.getWarehouse = async () => ({
+    _id: fixture.quote.allocations[0].warehouse.warehouseId,
+    name: "Jamnagar",
+    code: "01",
+    city: "Rajmahal",
+    state: "Jharkhand",
+    postalCode: "816108",
+    country: "India",
+    isActive: true,
+    delhiveryPickupLocationName: "Registered Pickup A",
+    delhiveryPickupLocationVerifiedAt: new Date(
+      "2026-01-01T00:00:00.000Z"
+    ),
+    delhiveryPickupLocationVerifiedBy: objectId("a"),
+  });
+  const httpCalls = [];
+  const actualRateFixture = capturedRateResponses.find(
+    (response) => response.chargeableWeightGrams === 231
+  );
+  assert.ok(actualRateFixture);
+  const provider = createDelhiveryAdapter({
+    env: {
+      DELHIVERY_EXPRESS_PRODUCTION_BASE_URL:
+        "https://track.delhivery.com",
+      DELHIVERY_EXPRESS_API_ENV: "production",
+      DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "test-only-token",
+      DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED: "true",
+      DELHIVERY_RATE_CONTRACT_VERIFIED: "true",
+      DELHIVERY_RATE_CURRENCY: "INR",
+    },
+    contract: createDefaultExpressContract({ rateCurrency: "INR" }),
+    mapResponse: {
+      ...delhiveryMapper,
+      mapServiceabilityResponse: (_response, _contract, input) => ({
+        serviceable: true,
+        prepaidSupported: true,
+        pickupSupported: true,
+        outOfDeliveryArea: false,
+        pinCode: input.destination.postalCode,
+      }),
+    },
+    httpClient: async (options) => {
+      httpCalls.push({
+        method: options.method,
+        url: options.url,
+        headers: options.headers,
+        params: options.params,
+        data: options.data,
+      });
+      if (options.method === "GET" && options.url.includes("/charges/")) {
+        return { status: 200, data: actualRateFixture.response };
+      }
+      if (options.method === "POST") {
+        return {
+          status: 200,
+          data: { success: true, waybill: "MOCK-AWB-001" },
+        };
+      }
+      return { status: 200, data: {} };
+    },
+  });
+  const service = createShipmentService({
+    providers: [provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+    configLoader: () => ({
+      scoringWeights: { cost: 1, eta: 0, performance: 0 },
+      volumetricDivisorCm3PerKg: 5000,
+    }),
+    now: () => new Date("2026-01-02T00:00:00.000Z"),
+    trackingEventProcessor: fixture.trackingEventProcessor,
+  });
+
+  const invalidConfigurationService = createShipmentService({
+    providers: [provider],
+    repository: fixture.repository,
+    transactionRunner: async (operation) => operation({}),
+    configLoader: () => ({
+      scoringWeights: { cost: 1, eta: 0, performance: 0 },
+    }),
+    now: () => new Date("2026-01-02T00:00:00.000Z"),
+    trackingEventProcessor: fixture.trackingEventProcessor,
+  });
+  const invalidReadiness =
+    await invalidConfigurationService.getShipmentReadinessPreview(
+      fixture.order._id
+    );
+  assert.equal(invalidReadiness.rateEstimateReady, false);
+  assert.equal(invalidReadiness.bookingEnabled, false);
+  assert.ok(
+    invalidReadiness.diagnostics.some(
+      (diagnostic) =>
+        diagnostic.code === "DELHIVERY_RATE_DIVISOR_INVALID"
+    )
+  );
+  assert.equal(httpCalls.length, 0);
+
+  const readiness = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  assert.equal(readiness.addressReady, true);
+  assert.equal(readiness.warehouseReady, true);
+  assert.equal(readiness.payloadReady, true);
+  assert.equal(readiness.rateEstimateReady, true);
+  assert.equal(readiness.bookingEnabled, true);
+  assert.deepEqual(readiness.diagnostics, []);
+  assert.equal(httpCalls.length, 0);
+
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(shipment.bookingState, "booked");
+  assert.equal(shipment.awb, "MOCK-AWB-001");
+
+  const rateCall = httpCalls.find(
+    (call) =>
+      call.method === "GET" &&
+      new URL(call.url).pathname.includes("charges")
+  );
+  assert.ok(rateCall);
+  assert.equal(rateCall.params.o_pin, "816108");
+  assert.equal(rateCall.params.d_pin, "816108");
+  assert.equal(rateCall.params.cgm, 231);
+  assert.equal(rateCall.params.ss, "Delivered");
+  assert.equal(rateCall.params.pt, "Pre-paid");
+  assert.equal(shipment.quotedCourierCost.amount, 39.07);
+
+  const bookingCall = httpCalls.find((call) => call.method === "POST");
+  assert.ok(bookingCall);
+  assert.equal(bookingCall.url, "https://track.delhivery.com/api/cmu/create.json");
+  assert.equal(
+    bookingCall.headers["Content-Type"],
+    "application/x-www-form-urlencoded"
+  );
+  const bookingForm = new URLSearchParams(bookingCall.data);
+  assert.equal(bookingForm.get("format"), "json");
+  const bookingPayload = JSON.parse(
+    bookingForm.get("data")
+  );
+  assert.equal(bookingPayload.shipments.length, 1);
+  assert.equal(
+    bookingPayload.shipments[0].order,
+    shipment.providerOrderReference
+  );
+  assert.ok(bookingPayload.shipments[0].order.length <= 50);
+  assert.equal(bookingPayload.shipments[0].pin, 816108);
+  assert.equal(bookingPayload.shipments[0].return_pin, 816108);
+  assert.equal(bookingPayload.shipments[0].payment_mode, "Prepaid");
+  assert.equal(bookingPayload.shipments[0].cod_amount, 0);
+  assert.equal(bookingPayload.shipments[0].total_amount, 199);
+  assert.equal(bookingPayload.shipments[0].quantity, "1");
+  assert.equal(bookingPayload.shipments[0].weight, 149);
+  assert.equal(bookingPayload.shipments[0].shipment_length, 18);
+  assert.equal(bookingPayload.shipments[0].shipment_width, 16);
+  assert.equal(bookingPayload.shipments[0].shipment_height, 4);
+  assert.equal(bookingPayload.shipments[0].products_desc, "Test product");
+  assert.equal(bookingPayload.pickup_location.name, "Registered Pickup A");
+});
+
+test("readiness and booking reject missing or malformed origin and destination PINs before staging", async () => {
+  const cases = [
+    {
+      invalidPin: "",
+      set(fixture) {
+        fixture.quote.allocations[0].warehouse.postalCode = "";
+        fixture.reservation.allocations[0].warehouseSnapshot.postalCode = "";
+      },
+      readyKey: "warehouseReady",
+    },
+    {
+      invalidPin: "12AB56",
+      set(fixture, pin) {
+        fixture.quote.destination.postalCode = pin;
+        fixture.order.shippingDestination.postalCode = pin;
+      },
+      readyKey: "addressReady",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const fixture = makeFixture();
+    testCase.set(fixture, testCase.invalidPin);
+    const { provider, state } = makeProvider();
+    const service = makeService(fixture, provider);
+    const readiness = await service.getShipmentReadinessPreview(
+      fixture.order._id
+    );
+
+    assert.equal(readiness[testCase.readyKey], false);
+    assert.equal(readiness.payloadReady, false);
+    assert.equal(readiness.bookingEnabled, false);
+    await assert.rejects(
+      service.generateShipments(fixture.order._id, objectId("a")),
+      { code: "SHIPPING_PIN_INVALID" }
+    );
+    assert.equal(fixture.shipments.length, 0);
+    assert.equal(state.serviceabilityCalls, 0);
+    assert.equal(state.rateCalls, 0);
+    assert.equal(state.createCalls, 0);
+    assert.equal(fixture.order.fulfilmentStatus, "ready");
+  }
+});
+
 test("shipment progress stays partial until every required shipment reaches handover and delivery", () => {
   const shipments = [
     { bookingState: "booked", tracking: { status: "in_transit" } },
@@ -540,6 +1096,35 @@ test("shipment progress stays partial until every required shipment reaches hand
     orderStatus: "delivered",
     fulfilmentStatus: "delivered",
   });
+});
+
+test("order fulfilment distinguishes all-cancelled and mixed cancelled shipments", () => {
+  assert.deepEqual(
+    summarizeShipmentProgress(
+      [
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+      ],
+      2
+    ),
+    {
+      orderStatus: "processing",
+      fulfilmentStatus: "shipment_cancelled",
+    }
+  );
+  assert.deepEqual(
+    summarizeShipmentProgress(
+      [
+        { bookingState: "cancelled", tracking: { status: "unknown" } },
+        { bookingState: "booked", tracking: { status: "in_transit" } },
+      ],
+      2
+    ),
+    {
+      orderStatus: "processing",
+      fulfilmentStatus: "partially_shipped",
+    }
+  );
 });
 
 test("shipment generation is idempotent and preserves separate warehouse shipments", async () => {
@@ -775,6 +1360,7 @@ test("shipment readiness reports allocation count mismatches with expected and a
       "Consumed reservation allocations do not match quoted allocations.",
     expected: "1 allocation group(s), 1 unit(s)",
     actual: "1 allocation group(s), 2 unit(s)",
+    mismatchFields: ["quantity"],
   });
   assert.equal(preview.inventoryReady, true);
   assert.equal(preview.snapshotsReady, false);
@@ -904,6 +1490,159 @@ test("unknown booking must reconcile to confirmed absence before retry", async (
   assert.equal(retried.bookingState, "booked");
   assert.equal(state.createCalls, 2);
   assert.equal(state.reconcileCalls, 1);
+});
+
+test("admin rejection evidence preserves history and payment/inventory, then requires pickup reverification", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider({ id: "delhivery" });
+  state.nextCreateResponse = {
+    outcome: "rejected",
+    failureCode: "CLIENT_WAREHOUSE_NOT_FOUND",
+    awb: null,
+    providerDiagnostic: {
+      httpStatus: 200,
+      response: {
+        success: false,
+        upload_wbn: null,
+        packages: [],
+        rmk: "ClientWarehouse matching query does not exist",
+        error: true,
+        package_count: 1,
+        prepaid_count: 1,
+      },
+    },
+  };
+  provider.validateShipmentInput = () => {};
+  provider.validateRateEstimateInput = () => {};
+  const service = makeService(fixture, provider);
+  const originalPayment = {
+    status: fixture.order.paymentStatus,
+    capturedAt: fixture.order.paymentCapturedAt,
+    paymentId: fixture.order.razorpayPaymentId,
+    inventoryStatus: fixture.order.inventoryStatus,
+    reservationId: fixture.order.inventoryReservation,
+  };
+  const [unresolved] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  assert.equal(unresolved.bookingState, "booking_unknown");
+  assert.equal(unresolved.attempts[0].result, "booking_rejected");
+  assert.equal(unresolved.attempts[0].retryable, false);
+  assert.ok(
+    (await fixture.repository.getWarehouse(unresolved.warehouse.warehouseId))
+      .delhiveryPickupLocationReviewRequiredAt
+  );
+  const blockedPreview = await service.getShipmentReadinessPreview(
+    fixture.order._id
+  );
+  assert.equal(blockedPreview.bookingEnabled, false);
+  assert.equal(blockedPreview.payloadReady, false);
+  assert.equal(blockedPreview.rateEstimateReady, true);
+  assert.equal(
+    blockedPreview.bookingBlockers.some((blocker) =>
+      blocker.includes("Rate-estimation inputs")
+    ),
+    false
+  );
+  assert.ok(
+    blockedPreview.diagnostics.some(
+      (diagnostic) =>
+        diagnostic.code === "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED"
+    )
+  );
+  await assert.rejects(
+    service.generateShipments(fixture.order._id, objectId("a")),
+    { code: "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED" }
+  );
+  assert.equal(state.createCalls, 1);
+
+  const requestedAt = unresolved.attempts[0].requestedAt.toISOString();
+  const evidence = {
+    uploadId: "UPL15318878819825959106",
+    providerOrderReference: unresolved.providerOrderReference,
+    bookingAttemptRequestedAt: requestedAt,
+    successCount: 0,
+    failedCount: 1,
+    providerFailureCode: "CLIENT_WAREHOUSE_NOT_FOUND",
+    failedUploadReportVerified: true,
+    noShipmentCreatedConfirmed: true,
+  };
+  await assert.rejects(
+    service.confirmProviderRejection(
+      fixture.order._id,
+      unresolved._id,
+      { ...evidence, providerOrderReference: "another-order" },
+      objectId("a")
+    ),
+    { code: "SHIPMENT_REJECTION_EVIDENCE_MISMATCH" }
+  );
+  const reconciled = await service.confirmProviderRejection(
+    fixture.order._id,
+    unresolved._id,
+    evidence,
+    objectId("a")
+  );
+  assert.equal(reconciled.bookingState, "booking_failed");
+  assert.equal(reconciled.attempts.length, 2);
+  assert.equal(reconciled.attempts[0].status, "unknown");
+  assert.equal(
+    reconciled.attempts[1].result,
+    "booking_rejection_confirmed"
+  );
+  assert.equal(reconciled.attempts[1].rejectionEvidence.uploadId, evidence.uploadId);
+  assert.deepEqual(
+    {
+      status: fixture.order.paymentStatus,
+      capturedAt: fixture.order.paymentCapturedAt,
+      paymentId: fixture.order.razorpayPaymentId,
+      inventoryStatus: fixture.order.inventoryStatus,
+      reservationId: fixture.order.inventoryReservation,
+    },
+    originalPayment
+  );
+  const warehouse = await fixture.repository.getWarehouse(
+    unresolved.warehouse.warehouseId
+  );
+  assert.equal(
+    warehouse.delhiveryPickupLocationReviewReason,
+    "CLIENT_WAREHOUSE_NOT_FOUND"
+  );
+  let preview = await service.getShipmentReadinessPreview(fixture.order._id);
+  assert.equal(preview.bookingEnabled, false);
+  assert.equal(preview.warehouseReady, false);
+  assert.equal(preview.diagnostics.some(
+    (diagnostic) =>
+      diagnostic.code === "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED"
+  ), false);
+
+  applyPickupLocationVerification(
+    warehouse,
+    { delhiveryPickupLocationVerified: true },
+    warehouse.delhiveryPickupLocationName,
+    objectId("a"),
+    new Date("2026-12-22T00:00:00.000Z")
+  );
+  await fixture.repository.saveWarehouse(warehouse);
+  preview = await service.getShipmentReadinessPreview(fixture.order._id);
+  assert.equal(preview.bookingEnabled, true);
+
+  const retried = await service.retryShipment(
+    fixture.order._id,
+    unresolved._id
+  );
+  assert.equal(retried.bookingState, "booked");
+  assert.equal(state.createCalls, 2);
+  assert.deepEqual(
+    {
+      status: fixture.order.paymentStatus,
+      capturedAt: fixture.order.paymentCapturedAt,
+      paymentId: fixture.order.razorpayPaymentId,
+      inventoryStatus: fixture.order.inventoryStatus,
+      reservationId: fixture.order.inventoryReservation,
+    },
+    originalPayment
+  );
 });
 
 test("timeout after remote booking reconciles to the existing shipment without a retry", async () => {
@@ -1258,6 +1997,33 @@ test("booked shipments can be manually reconciled for external cancellation with
   assert.equal(fixture.order.inventoryStatus, "deducted");
 });
 
+test("confirmed cancellation reconciliation is idempotent and cannot reopen the shipment", async () => {
+  const fixture = makeFixture();
+  const { provider, state } = makeProvider();
+  const service = makeService(fixture, provider);
+  const [shipment] = await service.generateShipments(
+    fixture.order._id,
+    objectId("a")
+  );
+  state.nextCancellationReconciliation = { status: "cancelled" };
+
+  const reconciled = await service.reconcileShipment(
+    fixture.order._id,
+    shipment._id
+  );
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(state.reconcileCalls, 1);
+
+  await assert.rejects(
+    service.reconcileShipment(fixture.order._id, shipment._id),
+    { code: "SHIPMENT_NOT_AMBIGUOUS" }
+  );
+  assert.equal(state.reconcileCalls, 1);
+  assert.equal(reconciled.bookingState, "cancelled");
+  assert.equal(fixture.order.paymentStatus, "paid");
+  assert.equal(fixture.order.inventoryStatus, "deducted");
+});
+
 test("cancellation reconciliation does not interpret progressed shipments as canceled or active", async () => {
   const fixture = makeFixture();
   const { provider, state } = makeProvider();
@@ -1433,6 +2199,29 @@ test("shipment schema validates snapshots and has per-order idempotency indexes"
         status: "started",
         requestedAt: new Date(),
         idempotencyKey: "a".repeat(64),
+      },
+      {
+        operation: "reconcile",
+        reconciliationTarget: "booking",
+        result: "booking_rejection_confirmed",
+        status: "succeeded",
+        requestedAt: new Date(),
+        finishedAt: new Date(),
+        idempotencyKey: "a".repeat(64),
+        retryable: true,
+        rejectionEvidence: {
+          type: "delhivery_failed_upload_report",
+          uploadId: "UPL15318878819825959106",
+          providerOrderReference: "dlv_verified-reference",
+          bookingAttemptRequestedAt: new Date(),
+          successCount: 0,
+          failedCount: 1,
+          providerFailureCode: "CLIENT_WAREHOUSE_NOT_FOUND",
+          failedUploadReportVerified: true,
+          noShipmentCreatedConfirmed: true,
+          verifiedBy: fixture.order.user,
+          verifiedAt: new Date(),
+        },
       },
     ],
     selection: {

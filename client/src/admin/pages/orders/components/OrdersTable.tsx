@@ -3,6 +3,7 @@ import { useState } from "react";
 import OrderRow from "./OrderRow";
 import OrderStatusBadge from "./OrderStatusBadge";
 import OrderActionsMenu from "./OrderActionsMenu";
+import { formatInrAmount, formatStatusLabel } from "../orderFormatters";
 
 import type {
   AdminOrder,
@@ -43,7 +44,22 @@ function OrdersTable({
           orders.map((order) => (
             <article
               key={order._id}
-              className="space-y-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4"
+              onClick={(event) => {
+                const target = event.target;
+                if (target instanceof Element && target.closest("button, a")) return;
+                onView(order._id);
+              }}
+              onKeyDown={(event) => {
+                const target = event.target;
+                if (target instanceof Element && target.closest("button, a")) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onView(order._id);
+                }
+              }}
+              tabIndex={0}
+              role="button"
+              className="space-y-4 rounded-2xl border border-white/10 bg-slate-900/60 p-4 transition hover:border-violet-500/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -69,31 +85,27 @@ function OrdersTable({
                 <div>
                   <p className="text-gray-500">Total</p>
                   <p className="mt-1 text-gray-200">
-                    ₹{order.totalAmount.toLocaleString("en-IN")}
+                    {formatInrAmount(order.totalAmount)}
                   </p>
                 </div>
                 <div>
                   <p className="text-gray-500">Payment</p>
-                  <p className="mt-1 capitalize text-gray-300">
-                    {order.paymentStatus}
-                  </p>
+                  <div className="mt-1">
+                    <OrderStatusBadge status={order.paymentStatus} />
+                  </div>
                 </div>
                 <div>
                   <p className="text-gray-500">Fulfilment</p>
-                  <p className="mt-1 capitalize text-gray-300">
-                    {(order.fulfilmentStatus ?? "not_started").replace(
-                      /_/g,
-                      " "
-                    )}
-                  </p>
+                  <div className="mt-1">
+                    <OrderStatusBadge
+                      status={order.fulfilmentStatus ?? "not_started"}
+                    />
+                  </div>
                 </div>
                 <div>
                   <p className="text-gray-500">Inventory</p>
-                  <p className="mt-1 capitalize text-gray-300">
-                    {(order.inventoryStatus ?? "not_deducted").replace(
-                      /_/g,
-                      " "
-                    )}
+                  <p className="mt-1 text-gray-300">
+                    {formatStatusLabel(order.inventoryStatus ?? "not_deducted")}
                   </p>
                 </div>
               </div>

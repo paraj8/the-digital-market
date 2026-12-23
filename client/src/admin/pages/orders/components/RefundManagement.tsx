@@ -45,8 +45,12 @@ const formatOriginalRupees = (amount: number | null) =>
 const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : "The refund operation failed.";
 
-const statusLabel = (status: AdminRefundSummary["status"]) =>
-  status.replace(/_/g, " ");
+const statusLabel = (
+  status: AdminRefundSummary["status"] | null | undefined
+) =>
+  typeof status === "string"
+    ? status.replace(/_/g, " ")
+    : "Not available";
 
 function RefundManagement({ orderId }: RefundManagementProps) {
   const [loadState, setLoadState] = useState<{
@@ -110,6 +114,11 @@ function RefundManagement({ orderId }: RefundManagementProps) {
     loadState.orderId !== orderId || loadState.loading;
   const error =
     loadState.orderId === orderId ? loadState.error : "";
+  const blockers = Array.isArray(summary?.blockers) ? summary.blockers : [];
+  const refunds = Array.isArray(summary?.refunds) ? summary.refunds : [];
+  const returnCases = Array.isArray(summary?.returnCases)
+    ? summary.returnCases
+    : [];
 
   const forwardPaise = parseRupeesToPaise(forwardDeduction);
   const rtoPaise = parseRupeesToPaise(rtoDeduction);
@@ -334,13 +343,13 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                 {summary.shipmentExpenses.incompleteForwardCostCount} shipment(s).
               </p>
             )}
-            {(!summary.returnCases || summary.returnCases.length === 0) ? (
+            {returnCases.length === 0 ? (
               <p className="mt-1 text-xs text-gray-400">
                 No warehouse return case or verified RTO expense is recorded.
               </p>
             ) : (
               <div className="mt-3 space-y-3">
-                {summary.returnCases?.map((returnCase) => (
+                {returnCases.map((returnCase) => (
                   <div
                     key={returnCase.id}
                     className="rounded-lg border border-white/5 bg-slate-950/50 p-3"
@@ -360,7 +369,8 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                       {returnCase.quantities.missing} · mismatched{" "}
                       {returnCase.quantities.mismatched} sellable unit(s)
                     </p>
-                    {returnCase.rtoExpenses.length === 0 ? (
+                    {(!Array.isArray(returnCase.rtoExpenses) ||
+                      returnCase.rtoExpenses.length === 0) ? (
                       <p className="mt-2 text-xs text-amber-200">
                         No verified RTO courier expense is recorded; do not assume one.
                       </p>
@@ -374,7 +384,8 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                               maximumFractionDigits: 2,
                             })}{" "}
                             {expense.currency} · {expense.description}
-                            {expense.evidenceReferences.length > 0 &&
+                            {(Array.isArray(expense.evidenceReferences) &&
+                              expense.evidenceReferences.length > 0) &&
                               ` · evidence ${expense.evidenceReferences
                                 .map((reference) => reference.reference)
                                 .join(", ")}`}
@@ -388,20 +399,20 @@ function RefundManagement({ orderId }: RefundManagementProps) {
             )}
           </div>
 
-          {summary.blockers.length > 0 && (
+          {blockers.length > 0 && (
             <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
               <h4 className="text-sm font-medium text-amber-100">
                 Refund blockers
               </h4>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-100">
-                {summary.blockers.map((blocker) => (
+                {blockers.map((blocker) => (
                   <li key={blocker}>{blocker}</li>
                 ))}
               </ul>
             </div>
           )}
 
-          {summary.refunds.length > 0 && (
+          {refunds.length > 0 && (
             <div className="overflow-x-auto rounded-lg border border-white/10">
               <table className="min-w-[620px] w-full text-left text-xs">
                 <thead className="bg-white/5 text-gray-400">
@@ -414,7 +425,7 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {summary.refunds.map((refund) => (
+                  {refunds.map((refund) => (
                     <tr key={refund.id} className="border-t border-white/10 text-gray-300">
                       <td className="px-3 py-2">
                         {new Date(refund.createdAt).toLocaleString()}
@@ -444,8 +455,11 @@ function RefundManagement({ orderId }: RefundManagementProps) {
           )}
 
           {summary.refundExecutionEnabled && summary.canSubmitRefund && (
-            <div className="space-y-4 border-t border-white/10 pt-4">
-              <h4 className="font-medium text-white">Prepare administrator-approved refund</h4>
+            <details className="rounded-xl border border-white/10 bg-slate-950/30 p-4">
+              <summary className="cursor-pointer font-medium text-white">
+                Prepare administrator-approved refund
+              </summary>
+              <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
               <p className="text-xs text-gray-400">
                 Enter amounts in rupees. Values are converted to integer paise
                 and revalidated by the server against the current Razorpay balance.
@@ -569,7 +583,8 @@ function RefundManagement({ orderId }: RefundManagementProps) {
                   </button>
                 </div>
               </div>
-            </div>
+              </div>
+            </details>
           )}
         </>
       )}

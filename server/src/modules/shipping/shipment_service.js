@@ -7,8 +7,13 @@ const Shipment = require("./shipment_model");
 const Warehouse = require("../warehouses/warehouse_model");
 const { runMongoTransaction } = require("../../services/mongo_transaction_service");
 const { getShippingConfig } = require("./shipping_config");
+const { normalizeAddressPinCode } = require("./serviceability_evidence");
 const { selectCourier } = require("./courier_selection_service");
 const { ShippingError } = require("./shipping_errors");
+const {
+  toShippingPaise,
+  fromShippingPaise,
+} = require("./shipping_amounts");
 const { assertProviderContract } = require("./shipping_provider_contract");
 const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
 const {
@@ -19,8 +24,10 @@ const {
 const { createTrackingEventService } = require("./tracking_event_service");
 const {
   makeProviderShipmentReference,
+  warehouseMatchesSnapshot,
   prepareShipmentPayload,
 } = require("./shipment_payload");
+const { resolveOrderItemReference } = require("./shipment_item_reference");
 const {
   groupPickupReadiness,
   isValidAwb,
@@ -59,6 +66,61 @@ const idString = (value) => {
 
 const sameReference = (left, right) =>
   idString(left?._id ?? left) === idString(right?._id ?? right);
+
+const hasUnresolvedBooking = (shipments) =>
+  (shipments || []).some((shipment) =>
+    ["booking_unknown", "cancellation_unknown"].includes(
+      shipment.bookingState
+    )
+  );
+
+const assertDispatchWarehouseReady = (warehouse, snapshot) => {
+  if (!warehouse) {
+    throw createShipmentError(
+      "The allocated dispatch warehouse no longer exists.",
+      409,
+      "SHIPMENT_WAREHOUSE_MISSING"
+    );
+  }
+  normalizeAddressPinCode(warehouse);
+  normalizeAddressPinCode(snapshot);
+  if (!warehouseMatchesSnapshot(warehouse, snapshot)) {
+    throw createShipmentError(
+      "The active dispatch warehouse no longer matches the saved allocation.",
+      409,
+      "SHIPMENT_WAREHOUSE_SNAPSHOT_MISMATCH"
+    );
+  }
+  if (warehouse.delhiveryPickupLocationReviewRequiredAt) {
+    throw createShipmentError(
+      "The Delhivery pickup-location mapping requires administrator review and verification.",
+      409,
+      "SHIPMENT_PICKUP_LOCATION_REVIEW_REQUIRED"
+    );
+  }
+  if (
+    typeof warehouse.delhiveryPickupLocationName !== "string" ||
+    !warehouse.delhiveryPickupLocationName.trim() ||
+    !warehouse.delhiveryPickupLocationVerifiedAt ||
+    !warehouse.delhiveryPickupLocationVerifiedBy
+  ) {
+    throw createShipmentError(
+      "An explicitly verified Delhivery pickup location is required.",
+      409,
+      "SHIPMENT_PICKUP_LOCATION_UNVERIFIED"
+    );
+  }
+};
+
+const hasValidAddressPin = (address) => {
+  try {
+    normalizeAddressPinCode(address);
+    return true;
+  } catch (error) {
+    if (error?.code === "SHIPPING_PIN_INVALID") return false;
+    throw error;
+  }
+};
 
 const findStartedAttempt = (shipment, operation) =>
   [...shipment.attempts]
@@ -110,6 +172,10 @@ const createDefaultRepository = ({
   async getWarehouse(warehouseId, session) {
     return queryWithSession(warehouseModel.findById(warehouseId), session);
   },
+  async saveWarehouse(warehouse, session) {
+    await warehouse.save({ session });
+    return warehouse;
+  },
   async createShipment(document, session) {
     const [shipment] = await shipmentModel.create([document], { session });
     return shipment;
@@ -129,8 +195,11 @@ const comparableDestination = (destination) =>
     ID_FIELDS.map((field) => [field, String(destination?.[field] ?? "")])
   );
 
-const comparableWarehouse = (warehouse) => ({
-  warehouseId: idString(warehouse?.warehouseId),
+const comparableWarehouse = (
+  warehouse,
+  warehouseId = warehouse?.warehouseId
+) => ({
+  warehouseId: idString(warehouseId),
   warehouseName: String(warehouse?.warehouseName ?? ""),
   warehouseCode: String(warehouse?.warehouseCode ?? ""),
   city: String(warehouse?.city ?? ""),
@@ -173,6 +242,45 @@ const aggregateAllocations = (allocations, getKey) => {
     totals.set(key, (totals.get(key) || 0) + quantity);
   }
   return totals;
+};
+
+const getAllocationMismatchFields = (expected, actual) => {
+  const fields = [
+    "orderItemIndex",
+    "productId",
+    "variantId",
+    "warehouseId",
+    "quantity",
+  ];
+  const valueFor = (allocation, field) => {
+    if (field === "orderItemIndex") {
+      return String(allocation.orderItemIndex);
+    }
+    if (field === "productId") {
+      return idString(allocation.productId ?? allocation.product);
+    }
+    if (field === "variantId") {
+      return idString(allocation.variantId);
+    }
+    if (field === "warehouseId") {
+      return idString(allocation.warehouseId ?? allocation.warehouse);
+    }
+    return Number(allocation.quantity);
+  };
+  const mismatches = new Set();
+  for (const expectedAllocation of expected) {
+    for (const actualAllocation of actual) {
+      const differingFields = fields.filter(
+        (field) =>
+          valueFor(expectedAllocation, field) !==
+          valueFor(actualAllocation, field)
+      );
+      if (differingFields.length === 1) {
+        mismatches.add(differingFields[0]);
+      }
+    }
+  }
+  return mismatches.size > 0 ? [...mismatches] : ["allocation identity"];
 };
 
 const getReservationReadinessDiagnostics = (order, reservation) => {
@@ -292,7 +400,9 @@ const getSnapshotReadinessDiagnostic = (error) => {
 const getShipmentReadinessPreview = async (
   orderId,
   repository,
-  providerCapabilities = {}
+  providerCapabilities = {},
+  provider = null,
+  configLoader = getShippingConfig
 ) => {
   if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
     throw createShipmentError(
@@ -332,6 +442,14 @@ const getShipmentReadinessPreview = async (
       reservation?.consumedAt
   );
   const diagnostics = getReservationReadinessDiagnostics(order, reservation);
+  const unresolvedBooking = hasUnresolvedBooking(shipments);
+  if (unresolvedBooking) {
+    diagnostics.push({
+      code: "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED",
+      message:
+        "An earlier shipment booking outcome is unresolved; reconcile it before creating another shipment.",
+    });
+  }
   const destination = quote?.destination;
   const addressReady = Boolean(
     destination &&
@@ -346,7 +464,7 @@ const getShipmentReadinessPreview = async (
       ) &&
       typeof destination.phone === "string" &&
       /^\+?[0-9().\s-]{7,24}$/.test(destination.phone) &&
-      /^[1-9]\d{5}$/.test(String(destination.postalCode ?? ""))
+      hasValidAddressPin(destination)
   );
 
   let groups = [];
@@ -389,6 +507,26 @@ const getShipmentReadinessPreview = async (
     }
   }
 
+  let rateEstimateDivisor = null;
+  let rateEstimateConfigurationError = null;
+  if (
+    groups.length > 0 &&
+    typeof provider?.validateRateEstimateInput === "function"
+  ) {
+    try {
+      rateEstimateDivisor =
+        configLoader().volumetricDivisorCm3PerKg;
+    } catch (error) {
+      rateEstimateConfigurationError = error;
+      diagnostics.push({
+        code: error?.code || "SHIPPING_CONFIGURATION_INVALID",
+        message:
+          error?.message ||
+          "The rate-estimation configuration is invalid.",
+      });
+    }
+  }
+
   const preparedGroups = await Promise.all(
     groups.map(async (group) => {
       const warehouse = repository.getWarehouse
@@ -408,6 +546,86 @@ const getShipmentReadinessPreview = async (
         warehouse,
         reservation,
       });
+      const providerInputAvailable = Boolean(
+        prepared.addressReady &&
+          prepared.packageMeasurementsReady &&
+          warehouseMatchesSnapshot(warehouse, group.warehouse) &&
+          typeof warehouse?.delhiveryPickupLocationName === "string" &&
+          warehouse.delhiveryPickupLocationName.trim()
+      );
+      if (
+        providerInputAvailable &&
+        typeof provider?.validateShipmentInput === "function"
+      ) {
+        try {
+          provider.validateShipmentInput(
+            providerRequest(
+              group,
+              destination,
+              shipmentKey,
+              provider.id,
+              { order, dispatchWarehouse: warehouse }
+            )
+          );
+        } catch (error) {
+          diagnostics.push({
+            code: error?.code || "DELHIVERY_SHIPMENT_INPUT_INVALID",
+            message:
+              error?.message ||
+              "The saved shipment payload does not satisfy Delhivery validation.",
+          });
+          prepared.blockers.push(
+            error?.message ||
+              "The saved shipment payload does not satisfy Delhivery validation."
+          );
+          prepared.payloadReady = false;
+          prepared.payload = null;
+        }
+      }
+      let rateEstimateReady = true;
+      if (typeof provider?.validateRateEstimateInput === "function") {
+        rateEstimateReady = false;
+        if (rateEstimateConfigurationError) {
+          prepared.blockers.push(
+            rateEstimateConfigurationError.message ||
+              "Rate-estimation configuration is invalid."
+          );
+        } else if (providerInputAvailable) {
+          try {
+            for (const packageItem of group.packages) {
+              provider.validateRateEstimateInput(
+                providerRequest(
+                  { ...group, packages: [packageItem] },
+                  destination,
+                  "",
+                  provider.id,
+                  {
+                    order,
+                    dispatchWarehouse: warehouse,
+                    volumetricDivisorCm3PerKg: rateEstimateDivisor,
+                  }
+                )
+              );
+            }
+            rateEstimateReady = true;
+          } catch (error) {
+            diagnostics.push({
+              code: error?.code || "DELHIVERY_RATE_INPUT_INVALID",
+              message:
+                error?.message ||
+                "The rate-estimation input does not satisfy provider validation.",
+            });
+            prepared.blockers.push(
+              error?.message ||
+                "The rate-estimation input does not satisfy provider validation."
+            );
+          }
+        }
+        if (!rateEstimateReady) {
+          prepared.payloadReady = false;
+          prepared.payload = null;
+        }
+      }
       if (!paymentReady) {
         prepared.blockers = [
           "Captured prepaid payment readiness is not satisfied.",
@@ -462,6 +680,8 @@ const getShipmentReadinessPreview = async (
               : [
                   {
                     orderItemIndex: packageItem.orderItemIndex,
+                    productId: packageItem.productId,
+                    variantId: packageItem.variantId,
                     quantity: packageItem.quantity,
                     sku: "",
                   },
@@ -476,7 +696,7 @@ const getShipmentReadinessPreview = async (
             widthCm: packageItem.widthCm,
             heightCm: packageItem.heightCm,
             contents: packageContents.map((content) => {
-              const item = order.items?.[content.orderItemIndex];
+              const item = resolveOrderItemReference(order, content)?.item;
               return {
                 title:
                   typeof item?.title === "string" ? item.title : "",
@@ -499,6 +719,7 @@ const getShipmentReadinessPreview = async (
         inventoryReady: prepared.inventoryReady,
         addressReady: prepared.addressReady,
         packageMeasurementsReady: prepared.packageMeasurementsReady,
+        rateEstimateReady,
         payloadReady: prepared.payloadReady,
         blockers: [...new Set(prepared.blockers)],
       };
@@ -535,6 +756,9 @@ const getShipmentReadinessPreview = async (
   const packageMeasurementsReady =
     preparedGroups.length > 0 &&
     preparedGroups.every((group) => group.packageMeasurementsReady);
+  const rateEstimateReady =
+    preparedGroups.length > 0 &&
+    preparedGroups.every((group) => group.rateEstimateReady);
   const blockers = [];
   if (!paymentReady) {
     blockers.push("Captured prepaid payment readiness is not satisfied.");
@@ -559,6 +783,19 @@ const getShipmentReadinessPreview = async (
       "Verified package contents, gross weights, and external dimensions are required."
     );
   }
+  if (!rateEstimateReady) {
+  blockers.push(
+    "Rate-estimation inputs do not satisfy deterministic provider validation."
+  );
+  }
+  if (
+    preparedGroups.length === 0 ||
+    preparedGroups.some((group) => !group.payloadReady)
+  ) {
+    blockers.push(
+      "The shipment payload does not satisfy deterministic provider validation."
+    );
+  }
   if (!orderLifecycleReady) {
     blockers.push("Order lifecycle is not ready for shipment preparation.");
   }
@@ -566,6 +803,11 @@ const getShipmentReadinessPreview = async (
     blockers.push("A valid saved package plan is required.");
   }
   const bookingBlockers = [];
+  if (unresolvedBooking) {
+    bookingBlockers.push(
+      "An earlier shipment booking outcome must be reconciled before creating another shipment."
+    );
+  }
   if (providerCapabilities.serviceability !== true) {
     bookingBlockers.push("Delhivery PIN serviceability is unavailable.");
   }
@@ -592,6 +834,7 @@ const getShipmentReadinessPreview = async (
     addressReady,
     warehouseReady,
     packageMeasurementsReady,
+    rateEstimateReady,
     payloadReady: blockers.length === 0,
     blockers,
     shipmentReference:
@@ -714,19 +957,37 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
     );
   }
 
-  const quotedAllocations = (quote.allocations || []).map((allocation) => ({
-    orderItemIndex: allocation.orderItemIndex,
-    productId: allocation.productId,
-    variantId: allocation.variantId,
-    warehouseId: allocation.warehouse?.warehouseId,
-    quantity: allocation.quantity,
-  }));
+  const quotedAllocations = (quote.allocations || []).map((allocation) => {
+    const itemReference = resolveOrderItemReference(order, allocation);
+    const snapshot = allocation.toObject?.() || allocation;
+    return {
+      ...snapshot,
+      orderItemIndex:
+        itemReference?.orderItemIndex ?? allocation.orderItemIndex,
+      warehouseId: allocation.warehouse?.warehouseId,
+      resolvedItem: itemReference?.item ?? null,
+    };
+  });
+  const reservationAllocations = reservation.allocations.map((allocation) => {
+    const itemReference = resolveOrderItemReference(order, allocation);
+    const snapshot = allocation.toObject?.() || allocation;
+    return {
+      ...snapshot,
+      orderItemIndex:
+        itemReference?.orderItemIndex ?? allocation.orderItemIndex,
+      resolvedItem: itemReference?.item ?? null,
+    };
+  });
   const quoteTotals = aggregateAllocations(quotedAllocations, allocationKey);
   const reservationTotals = aggregateAllocations(
-    reservation.allocations,
+    reservationAllocations,
     allocationKey
   );
+  const unresolvedItemReference =
+    quotedAllocations.some((allocation) => !allocation.resolvedItem) ||
+    reservationAllocations.some((allocation) => !allocation.resolvedItem);
   if (
+    unresolvedItemReference ||
     quoteTotals.size === 0 ||
     quoteTotals.size !== reservationTotals.size ||
     [...quoteTotals].some(
@@ -747,17 +1008,23 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
             0
           )
         } unit(s)`,
+        mismatchFields: unresolvedItemReference
+          ? ["order item identity"]
+          : getAllocationMismatchFields(
+              quotedAllocations,
+              reservationAllocations
+            ),
       }
     );
   }
   const reservationByKey = new Map(
-    reservation.allocations.map((allocation) => [
+    reservationAllocations.map((allocation) => [
       allocationKey(allocation),
       allocation,
     ])
   );
-  for (const allocation of quote.allocations || []) {
-    const item = order.items?.[allocation.orderItemIndex];
+  for (const allocation of quotedAllocations) {
+    const item = allocation.resolvedItem;
     const key = allocationKey({
       orderItemIndex: allocation.orderItemIndex,
       productId: allocation.productId,
@@ -765,14 +1032,11 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       warehouseId: allocation.warehouse?.warehouseId,
     });
     const reserved = reservationByKey.get(key);
-    const quoteWarehouse = comparableWarehouse({
-      warehouseId: allocation.warehouse?.warehouseId,
-      ...allocation.warehouse,
-    });
-    const reservedWarehouse = comparableWarehouse({
-      warehouseId: reserved?.warehouse,
-      ...reserved?.warehouseSnapshot,
-    });
+    const quoteWarehouse = comparableWarehouse(allocation.warehouse);
+    const reservedWarehouse = comparableWarehouse(
+      reserved?.warehouseSnapshot,
+      reserved?.warehouse
+    );
     const mismatchFields = [];
     if (Number(allocation.warehouse?.quantity) !== allocation.quantity) {
       mismatchFields.push("quoted warehouse quantity");
@@ -827,13 +1091,27 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       );
     }
     return (contents.length > 0 ? contents : [packageItem]).map(
-      (content) => ({
-        orderItemIndex: content.orderItemIndex,
-        productId: content.productId,
-        variantId: content.variantId,
-        warehouseId: packageItem.warehouseId,
-        quantity: content.quantity,
-      })
+      (content) => {
+        const itemReference = resolveOrderItemReference(order, content);
+        if (!itemReference) {
+          throw createShipmentError(
+            "The saved package does not match an order item.",
+            409,
+            "SHIPMENT_PACKAGE_ALLOCATION_MISMATCH",
+            {
+              expected: "one matching order item",
+              actual: "package product or variant identity is missing or ambiguous",
+            }
+          );
+        }
+        return {
+          orderItemIndex: itemReference.orderItemIndex,
+          productId: content.productId,
+          variantId: content.variantId,
+          warehouseId: packageItem.warehouseId,
+          quantity: content.quantity,
+        };
+      }
     );
   });
   const packageTotals = aggregateAllocations(
@@ -926,10 +1204,8 @@ const groupQuotePackages = (quote) => {
     }
     groups.push({
       warehouseId,
-      warehouse: {
-        ...allocation.warehouse.toObject?.(),
-        ...allocation.warehouse,
-      },
+      warehouse:
+        allocation.warehouse.toObject?.() || allocation.warehouse,
       packages: [packageItem],
     });
   }
@@ -1040,12 +1316,7 @@ const assertShipmentMatchesQuote = (shipment, quote) => {
     mismatchFields.push("warehouse allocation");
   } else if (
     JSON.stringify(comparableWarehouse(shipment.warehouse)) !==
-    JSON.stringify(
-      comparableWarehouse({
-        warehouseId,
-        ...quoteAllocation.warehouse,
-      })
-    )
+    JSON.stringify(comparableWarehouse(quoteAllocation.warehouse))
   ) {
     mismatchFields.push("warehouse snapshot");
   }
@@ -1111,7 +1382,11 @@ const providerRequest = (
   destination,
   idempotencyKey,
   providerId,
-  { order, dispatchWarehouse } = {}
+  {
+    order,
+    dispatchWarehouse,
+    volumetricDivisorCm3PerKg = null,
+  } = {}
 ) => {
   const warehouseRecord =
     dispatchWarehouse?.toObject?.() || dispatchWarehouse || {};
@@ -1129,7 +1404,8 @@ const providerRequest = (
             },
           ];
     const contents = packageContents.map((content) => {
-      const item = order?.items?.[content.orderItemIndex];
+      const itemReference = resolveOrderItemReference(order, content);
+      const item = itemReference?.item;
       const itemQuantity = Number(item?.quantity);
       const unitValue =
         Number.isFinite(Number(item?.subtotal)) &&
@@ -1138,7 +1414,8 @@ const providerRequest = (
           ? Number(item.subtotal) / itemQuantity
           : NaN;
       return {
-        orderItemIndex: content.orderItemIndex,
+        orderItemIndex:
+          itemReference?.orderItemIndex ?? content.orderItemIndex,
         productId: idString(content.productId),
         variantId: idString(content.variantId),
         quantity: content.quantity,
@@ -1155,7 +1432,9 @@ const providerRequest = (
     });
     return {
       packageNumber: packageItem.packageNumber,
-      orderItemIndex: packageItem.orderItemIndex,
+      orderItemIndex:
+        resolveOrderItemReference(order, packageItem)?.orderItemIndex ??
+        packageItem.orderItemIndex,
       quantity: packageItem.quantity,
       actualWeightKg: packageItem.actualWeightKg,
       volumetricWeightKg: packageItem.volumetricWeightKg,
@@ -1191,6 +1470,7 @@ const providerRequest = (
     .slice(0, 200);
   const warehouse = {
     ...group.warehouse,
+    postalCode: normalizeAddressPinCode(group.warehouse),
     warehouseName:
       group.warehouse?.warehouseName || warehouseRecord.name || "",
     warehouseCode:
@@ -1207,6 +1487,7 @@ const providerRequest = (
       group.warehouse?.pickupLocationName ||
       "",
   };
+  const destinationRecord = destination?.toObject?.() || destination;
   return {
     ...(idempotencyKey
       ? {
@@ -1218,9 +1499,21 @@ const providerRequest = (
           ),
         }
       : {}),
+    origin: {
+      postalCode: normalizeAddressPinCode(warehouse),
+      city: warehouse.city,
+      state: warehouse.state,
+      country: warehouse.country,
+    },
     warehouse,
-    destination,
+    destination: {
+      ...destinationRecord,
+      postalCode: normalizeAddressPinCode(destinationRecord),
+    },
     paymentMode: "prepaid",
+    shippingMode: "S",
+    shipmentStatus: "Delivered",
+    volumetricDivisorCm3PerKg,
     packages,
     declaredAmount,
     productsDescription,
@@ -1228,6 +1521,123 @@ const providerRequest = (
       (total, packageItem) => total + packageItem.quantity,
       0
     ),
+  };
+};
+
+const normalizeProviderRateEstimates = (rates) => {
+  if (!Array.isArray(rates) || rates.length === 0) {
+    throw new ShippingError(
+      "The shipping provider returned no package rate estimates.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+  const normalizedRates = rates.map((rate) => {
+    const currency =
+      typeof rate?.currency === "string"
+        ? rate.currency.trim().toUpperCase()
+        : "";
+    const estimatedCostPaise = toShippingPaise(rate?.estimatedCost, {
+      code: "SHIPPING_PROVIDER_RESPONSE_INVALID",
+      statusCode: 502,
+      message: "The shipping provider returned an invalid rate estimate.",
+    });
+    if (
+      !/^[A-Z]{3}$/.test(currency) ||
+      (rate?.estimatedDeliveryDays != null &&
+        (!Number.isFinite(rate.estimatedDeliveryDays) ||
+          rate.estimatedDeliveryDays < 0)) ||
+      (rate?.historicalPerformance != null &&
+        (!Number.isFinite(rate.historicalPerformance) ||
+          rate.historicalPerformance < 0 ||
+          rate.historicalPerformance > 1))
+    ) {
+      throw new ShippingError(
+        "The shipping provider returned an invalid normalized rate.",
+        502,
+        "SHIPPING_PROVIDER_RESPONSE_INVALID"
+      );
+    }
+    return {
+      estimatedCostPaise,
+      currency,
+      estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
+      historicalPerformance: rate.historicalPerformance ?? null,
+    };
+  });
+  const currencies = new Set(
+    normalizedRates.map((rate) => rate.currency)
+  );
+  const totalPaise = normalizedRates.reduce(
+    (total, rate) => total + rate.estimatedCostPaise,
+    0
+  );
+  if (currencies.size !== 1 || !Number.isSafeInteger(totalPaise)) {
+    throw new ShippingError(
+      "The provider returned inconsistent currencies or an unsupported total rate.",
+      502,
+      "SHIPPING_PROVIDER_RESPONSE_INVALID"
+    );
+  }
+  const deliveryDays = normalizedRates
+    .map((rate) => rate.estimatedDeliveryDays)
+    .filter(Number.isFinite);
+  const performanceRates = normalizedRates
+    .map((rate) => rate.historicalPerformance)
+    .filter(Number.isFinite);
+  return {
+    estimatedCost: fromShippingPaise(totalPaise),
+    currency: normalizedRates[0].currency,
+    estimatedDeliveryDays: deliveryDays.length
+      ? Math.max(...deliveryDays)
+      : null,
+    historicalPerformance: performanceRates.length
+      ? performanceRates.reduce((total, value) => total + value, 0) /
+        performanceRates.length
+      : null,
+  };
+};
+
+const estimateProviderGroupRate = async ({
+  provider,
+  group,
+  destination,
+  volumetricDivisorCm3PerKg,
+}) => {
+  const serviceability = await provider.serviceability(
+    providerRequest(group, destination, "", provider.id, {
+      volumetricDivisorCm3PerKg,
+    })
+  );
+  if (!serviceability.serviceable) {
+    return {
+      serviceable: false,
+      reason: serviceability.reason || "Route is not serviceable.",
+    };
+  }
+  if (!Array.isArray(group.packages) || group.packages.length === 0) {
+    throw new ShippingError(
+      "A shipment group must contain at least one package to estimate rates.",
+      409,
+      "SHIPMENT_PACKAGES_MISSING"
+    );
+  }
+  const rates = await Promise.all(
+    group.packages.map((packageItem) =>
+      provider.rateEstimate(
+        providerRequest(
+          { ...group, packages: [packageItem] },
+          destination,
+          "",
+          provider.id,
+          { volumetricDivisorCm3PerKg }
+        )
+      )
+    )
+  );
+  return {
+    serviceable: true,
+    ...normalizeProviderRateEstimates(rates),
   };
 };
 
@@ -1253,6 +1663,7 @@ const selectProviderForGroup = async ({
   destination,
   scoringWeights,
   override,
+  volumetricDivisorCm3PerKg,
 }) => {
   const supported = providers
     .map((provider) => assertProviderContract(provider))
@@ -1284,7 +1695,14 @@ const selectProviderForGroup = async ({
         "SHIPMENT_PROVIDER_UNAVAILABLE"
       );
     }
-    return selectProvider(provider, group, destination, scoringWeights, override);
+    return selectProvider(
+      provider,
+      group,
+      destination,
+      scoringWeights,
+      override,
+      volumetricDivisorCm3PerKg
+    );
   }
 
   if (supported.length === 0) {
@@ -1303,26 +1721,15 @@ const selectProviderForGroup = async ({
   }
 
   const rates = await Promise.all(
-    supported.map(async (provider) => {
-      const request = providerRequest(group, destination, "");
-      const serviceability = await provider.serviceability(request);
-      if (!serviceability.serviceable) {
-        return {
-          providerId: provider.id,
-          serviceable: false,
-          reason: serviceability.reason || "Route is not serviceable.",
-        };
-      }
-      const rate = await provider.rateEstimate(request);
-      return {
-        providerId: provider.id,
-        serviceable: true,
-        estimatedCost: rate.estimatedCost,
-        currency: rate.currency,
-        estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
-        historicalPerformance: rate.historicalPerformance ?? null,
-      };
-    })
+    supported.map(async (provider) => ({
+      providerId: provider.id,
+      ...(await estimateProviderGroupRate({
+        provider,
+        group,
+        destination,
+        volumetricDivisorCm3PerKg,
+      })),
+    }))
   );
   const selection = selectCourier(rates, scoringWeights);
   const provider = supported.find(
@@ -1348,18 +1755,22 @@ const selectProvider = async (
   group,
   destination,
   _scoringWeights,
-  override
+  override,
+  volumetricDivisorCm3PerKg
 ) => {
-  const request = providerRequest(group, destination, "");
-  const serviceability = await provider.serviceability(request);
-  if (!serviceability.serviceable) {
+  const rate = await estimateProviderGroupRate({
+    provider,
+    group,
+    destination,
+    volumetricDivisorCm3PerKg,
+  });
+  if (!rate.serviceable) {
     throw createShipmentError(
       "The override courier is not serviceable for this warehouse and destination.",
       409,
       "SHIPMENT_OVERRIDE_NOT_SERVICEABLE"
     );
   }
-  const rate = await provider.rateEstimate(request);
   return {
     provider,
     rate: {
@@ -1367,8 +1778,8 @@ const selectProvider = async (
       serviceable: true,
       estimatedCost: rate.estimatedCost,
       currency: rate.currency,
-      estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
-      historicalPerformance: rate.historicalPerformance ?? null,
+      estimatedDeliveryDays: rate.estimatedDeliveryDays,
+      historicalPerformance: rate.historicalPerformance,
       selected: true,
       reason: "Selected by an authorized admin override.",
     },
@@ -1381,8 +1792,8 @@ const selectProvider = async (
           serviceable: true,
           estimatedCost: rate.estimatedCost,
           currency: rate.currency,
-          estimatedDeliveryDays: rate.estimatedDeliveryDays ?? null,
-          historicalPerformance: rate.historicalPerformance ?? null,
+          estimatedDeliveryDays: rate.estimatedDeliveryDays,
+          historicalPerformance: rate.historicalPerformance,
           selected: true,
           reason: "Selected by an authorized admin override.",
         },
@@ -1555,7 +1966,7 @@ const createShipmentService = ({
     orderId,
     shipmentId,
     mutateShipment,
-    { progress = true } = {}
+    { progress = true, mutateContext = null } = {}
   ) =>
     transactionRunner(async (session) => {
       const context = await getContext(orderId, session);
@@ -1569,6 +1980,9 @@ const createShipmentService = ({
       }
       assertShipmentMatchesQuote(shipment, context.quote);
       await mutateShipment(shipment, context, session);
+      if (mutateContext) {
+        await mutateContext(context, shipment, session);
+      }
       await repository.saveShipment(shipment, session);
       if (progress) {
         const allShipments = await repository.listShipments(
@@ -1592,7 +2006,13 @@ const createShipmentService = ({
   }) => {
     try {
       const response = await provider.createShipment(request);
-      if (response?.outcome === "unrecognized") {
+      if (
+        ["rejected", "partial", "unknown", "unrecognized"].includes(
+          response?.outcome
+        )
+      ) {
+        const rejected = response.outcome === "rejected";
+        const partial = response.outcome === "partial";
         return persistShipmentAndOrder(
           orderId,
           shipmentId,
@@ -1602,12 +2022,47 @@ const createShipmentService = ({
             const attempt = shipment.attempts.at(-1);
             attempt.status = "unknown";
             attempt.finishedAt = now();
-            attempt.errorCode = "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
-            attempt.safeMessage =
-              "Delhivery responded, but the shipment result could not be safely interpreted. Reconcile before taking another action.";
+            attempt.result = rejected
+              ? "booking_rejected"
+              : partial
+                ? "booking_partial"
+                : "unknown";
+            attempt.errorCode = rejected
+              ? response.failureCode || "DELHIVERY_SHIPMENT_REJECTED"
+              : partial
+                ? "SHIPPING_PROVIDER_PARTIAL_SUCCESS"
+                : "SHIPPING_PROVIDER_RESPONSE_UNRECOGNIZED";
+            attempt.safeMessage = rejected
+              ? "Delhivery explicitly rejected the shipment request. Verify the carrier upload report before retrying."
+              : partial
+                ? "Delhivery returned mixed shipment evidence. Reconcile the outcome before taking another action."
+                : "Delhivery responded, but the shipment result could not be safely interpreted. Reconcile before taking another action.";
             attempt.providerDiagnostic =
               response.providerDiagnostic || null;
             attempt.retryable = false;
+          },
+          {
+            mutateContext: async (context, shipment, session) => {
+              if (
+                response.failureCode === "CLIENT_WAREHOUSE_NOT_FOUND"
+              ) {
+                const warehouse = await repository.getWarehouse(
+                  shipment.warehouse.warehouseId,
+                  session
+                );
+                if (!warehouse || !repository.saveWarehouse) {
+                  throw createShipmentError(
+                    "The rejected pickup location could not be marked for administrator review.",
+                    503,
+                    "SHIPMENT_PICKUP_LOCATION_REVIEW_FAILED"
+                  );
+                }
+                warehouse.delhiveryPickupLocationReviewRequiredAt = now();
+                warehouse.delhiveryPickupLocationReviewReason =
+                  "CLIENT_WAREHOUSE_NOT_FOUND";
+                await repository.saveWarehouse(warehouse, session);
+              }
+            },
           }
         );
       }
@@ -1670,23 +2125,54 @@ const createShipmentService = ({
     const config = configLoader();
     return Promise.all(
       groups.map(async (group) => {
+          const dispatchWarehouse = repository.getWarehouse
+            ? await repository.getWarehouse(group.warehouseId)
+            : null;
+          if (!dispatchWarehouse) {
+            throw createShipmentError(
+              "The allocated dispatch warehouse no longer exists.",
+              409,
+              "SHIPMENT_WAREHOUSE_MISSING"
+            );
+          }
+          assertDispatchWarehouseReady(
+            dispatchWarehouse,
+            group.warehouse
+          );
         const chosen = await selectProviderForGroup({
           providers,
           group,
           destination: context.quote.destination,
           scoringWeights: config.scoringWeights,
           override,
+          volumetricDivisorCm3PerKg:
+            config.volumetricDivisorCm3PerKg,
         });
         const shipmentKey = makeShipmentKey(
           context.order._id,
           context.quote._id,
           group
         );
+        const request = providerRequest(
+          group,
+          context.quote.destination,
+          shipmentKey,
+          chosen.provider.id,
+          {
+            order: context.order,
+            dispatchWarehouse,
+            volumetricDivisorCm3PerKg:
+              config.volumetricDivisorCm3PerKg,
+          }
+        );
+        chosen.provider.validateShipmentInput?.(request);
         return {
           group,
           provider: chosen.provider,
           rate: chosen.rate,
           selection: chosen.selection,
+          volumetricDivisorCm3PerKg:
+            config.volumetricDivisorCm3PerKg,
           shipmentKey,
           idempotencyKey: shipmentKey,
           providerOrderReference: makeProviderShipmentReference(
@@ -1748,6 +2234,10 @@ const createShipmentService = ({
             "SHIPMENT_WAREHOUSE_MISSING"
           );
         }
+        assertDispatchWarehouseReady(
+          dispatchWarehouse,
+          plan.group.warehouse
+        );
         const warehouseRecord =
           dispatchWarehouse.toObject?.() || dispatchWarehouse;
         const shipmentWarehouse = {
@@ -1765,6 +2255,19 @@ const createShipmentService = ({
           pickupLocationName:
             warehouseRecord.delhiveryPickupLocationName || "",
         };
+        const request = providerRequest(
+          plan.group,
+          context.quote.destination,
+          plan.idempotencyKey,
+          plan.provider.id,
+          {
+            order: context.order,
+            dispatchWarehouse,
+            volumetricDivisorCm3PerKg:
+              plan.volumetricDivisorCm3PerKg,
+          }
+        );
+        plan.provider.validateShipmentInput?.(request);
         const shipment = await repository.createShipment(
           {
             order: context.order._id,
@@ -1805,16 +2308,7 @@ const createShipmentService = ({
           shipment,
           shouldBook: true,
           provider: plan.provider,
-          request: providerRequest(
-            plan.group,
-            context.quote.destination,
-            plan.idempotencyKey,
-            plan.provider.id,
-            {
-              order: context.order,
-              dispatchWarehouse,
-            }
-          ),
+          request,
         });
       }
       if (staged.some((entry) => entry.shouldBook)) {
@@ -1869,6 +2363,7 @@ const createShipmentService = ({
       retryable = false,
       expectedState = null,
       expectedLastAttemptStatus = null,
+      expectedLastAttemptResult = null,
       reconciliationTarget = null,
       rejectDelivered = false,
     } = {}
@@ -1894,7 +2389,9 @@ const createShipmentService = ({
       if (
         (expectedState && shipment.bookingState !== expectedState) ||
         (expectedLastAttemptStatus &&
-          shipment.attempts.at(-1)?.status !== expectedLastAttemptStatus)
+          shipment.attempts.at(-1)?.status !== expectedLastAttemptStatus) ||
+        (expectedLastAttemptResult &&
+          shipment.attempts.at(-1)?.result !== expectedLastAttemptResult)
       ) {
         throw createShipmentError(
           "The shipment state changed before this operation could start.",
@@ -2084,6 +2581,13 @@ const createShipmentService = ({
 
     async generateShipments(orderId, adminUserId, rawOverride = null) {
       const context = await getContext(orderId);
+      if (hasUnresolvedBooking(context.shipments)) {
+        throw createShipmentError(
+          "An earlier shipment booking outcome must be reconciled before creating another shipment.",
+          409,
+          "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED"
+        );
+      }
       if ((context.quote.packagePlan?.packages || []).length === 0) {
         return context.shipments;
       }
@@ -2169,8 +2673,192 @@ const createShipmentService = ({
       return getShipmentReadinessPreview(
         orderId,
         repository,
-        provider?.getCapabilities?.() || {}
+        provider?.getCapabilities?.() || {},
+        provider,
+        configLoader
       );
+    },
+
+    async confirmProviderRejection(
+      orderId,
+      shipmentId,
+      rawEvidence,
+      adminUserId
+    ) {
+      if (
+        !mongoose.Types.ObjectId.isValid(String(orderId)) ||
+        !mongoose.Types.ObjectId.isValid(String(shipmentId)) ||
+        !mongoose.Types.ObjectId.isValid(String(adminUserId))
+      ) {
+        throw createShipmentError(
+          "Shipment, order, or administrator ID is invalid.",
+          400,
+          "SHIPMENT_ID_INVALID"
+        );
+      }
+      const evidence = rawEvidence;
+      const allowedKeys = new Set([
+        "uploadId",
+        "providerOrderReference",
+        "bookingAttemptRequestedAt",
+        "successCount",
+        "failedCount",
+        "providerFailureCode",
+        "failedUploadReportVerified",
+        "noShipmentCreatedConfirmed",
+      ]);
+      if (
+        !evidence ||
+        typeof evidence !== "object" ||
+        Array.isArray(evidence) ||
+        Object.keys(evidence).some((key) => !allowedKeys.has(key)) ||
+        typeof evidence.uploadId !== "string" ||
+        !/^UPL[A-Za-z0-9_-]{6,77}$/i.test(evidence.uploadId) ||
+        typeof evidence.providerOrderReference !== "string" ||
+        !/^[A-Za-z0-9_-]{1,50}$/.test(
+          evidence.providerOrderReference
+        ) ||
+        typeof evidence.bookingAttemptRequestedAt !== "string" ||
+        !Number.isFinite(
+          new Date(evidence.bookingAttemptRequestedAt).getTime()
+        ) ||
+        evidence.successCount !== 0 ||
+        !Number.isInteger(evidence.failedCount) ||
+        evidence.failedCount < 1 ||
+        evidence.providerFailureCode !== "CLIENT_WAREHOUSE_NOT_FOUND" ||
+        evidence.failedUploadReportVerified !== true ||
+        evidence.noShipmentCreatedConfirmed !== true
+      ) {
+        throw createShipmentError(
+          "Verified failed-upload evidence is incomplete or invalid.",
+          400,
+          "SHIPMENT_REJECTION_EVIDENCE_INVALID"
+        );
+      }
+      return transactionRunner(async (session) => {
+        const context = await getContext(orderId, session);
+        const shipment = await repository.getShipment(shipmentId, session);
+        if (
+          !shipment ||
+          !sameReference(shipment.order, context.order._id)
+        ) {
+          throw createShipmentError(
+            "Shipment was not found for this order.",
+            404,
+            "SHIPMENT_NOT_FOUND"
+          );
+        }
+        assertShipmentMatchesQuote(shipment, context.quote);
+        if (
+          shipment.providerId !== "delhivery" ||
+          shipment.bookingState !== "booking_unknown" ||
+          shipment.awb ||
+          shipment.providerShipmentReference ||
+          shipment.providerOrderReference !==
+            evidence.providerOrderReference ||
+          shipment.attempts.some(
+            (attempt) =>
+              attempt.operation === "book" &&
+              (attempt.status === "succeeded" ||
+                attempt.awb ||
+                attempt.providerShipmentReference)
+          )
+        ) {
+          throw createShipmentError(
+            "The saved shipment does not match an unresolved Delhivery rejection.",
+            409,
+            "SHIPMENT_REJECTION_EVIDENCE_MISMATCH"
+          );
+        }
+        const activeAttempt = shipment.attempts.find(
+          (attempt) => attempt.status === "started"
+        );
+        const bookingAttempt = [...shipment.attempts]
+          .reverse()
+          .find((attempt) => attempt.operation === "book");
+        const requestedAt = new Date(
+          evidence.bookingAttemptRequestedAt
+        );
+        if (
+          activeAttempt ||
+          !bookingAttempt ||
+          bookingAttempt.status !== "unknown" ||
+          new Date(bookingAttempt.requestedAt).getTime() !==
+            requestedAt.getTime()
+        ) {
+          throw createShipmentError(
+            "The evidence does not identify the unresolved booking attempt.",
+            409,
+            "SHIPMENT_REJECTION_EVIDENCE_MISMATCH"
+          );
+        }
+        const warehouse = await repository.getWarehouse(
+          shipment.warehouse.warehouseId,
+          session
+        );
+        if (
+          !warehouse ||
+          !repository.saveWarehouse ||
+          !warehouseMatchesSnapshot(warehouse, shipment.warehouse) ||
+          warehouse.delhiveryPickupLocationName !==
+            shipment.warehouse.pickupLocationName
+        ) {
+          throw createShipmentError(
+            "The rejected shipment's saved pickup mapping no longer matches the warehouse record.",
+            409,
+            "SHIPMENT_REJECTION_EVIDENCE_MISMATCH"
+          );
+        }
+        const verifiedAt = now();
+        warehouse.delhiveryPickupLocationReviewRequiredAt = verifiedAt;
+        warehouse.delhiveryPickupLocationReviewReason =
+          "CLIENT_WAREHOUSE_NOT_FOUND";
+        shipment.bookingState = "booking_failed";
+        shipment.attempts.push({
+          operation: "reconcile",
+          reconciliationTarget: "booking",
+          result: "booking_rejection_confirmed",
+          status: "succeeded",
+          requestedAt: verifiedAt,
+          finishedAt: verifiedAt,
+          idempotencyKey: shipment.idempotencyKey,
+          providerShipmentReference: null,
+          awb: null,
+          errorCode: null,
+          safeMessage:
+            "An administrator verified the failed Delhivery upload report and confirmed no shipment was created.",
+          retryable: true,
+          rejectionEvidence: {
+            type: "delhivery_failed_upload_report",
+            uploadId: evidence.uploadId,
+            providerOrderReference: evidence.providerOrderReference,
+            bookingAttemptRequestedAt: requestedAt,
+            successCount: evidence.successCount,
+            failedCount: evidence.failedCount,
+            providerFailureCode: evidence.providerFailureCode,
+            failedUploadReportVerified:
+              evidence.failedUploadReportVerified,
+            noShipmentCreatedConfirmed:
+              evidence.noShipmentCreatedConfirmed,
+            verifiedBy: adminUserId,
+            verifiedAt,
+          },
+        });
+        await repository.saveWarehouse(warehouse, session);
+        await repository.saveShipment(shipment, session);
+        const allShipments = await repository.listShipments(
+          context.order._id,
+          session
+        );
+        const state = summarizeShipmentProgress(
+          allShipments,
+          groupQuotePackages(context.quote).length
+        );
+        context.order.orderStatus = state.orderStatus;
+        context.order.fulfilmentStatus = state.fulfilmentStatus;
+        await repository.saveOrder(context.order, session);
+        return shipment;
+      });
     },
 
     async reconcileShipment(orderId, shipmentId) {
@@ -2368,10 +3056,18 @@ const createShipmentService = ({
     async retryShipment(orderId, shipmentId) {
       const context = await findOrderAndShipment(orderId, shipmentId);
       const lastAttempt = context.shipment.attempts.at(-1);
+      const adminConfirmedRejection =
+        lastAttempt?.operation === "reconcile" &&
+        lastAttempt.result === "booking_rejection_confirmed" &&
+        lastAttempt.status === "succeeded" &&
+        lastAttempt.retryable === true &&
+        lastAttempt.rejectionEvidence?.noShipmentCreatedConfirmed === true;
+      const carrierConfirmedNotFound =
+        lastAttempt?.status === "not_found" &&
+        lastAttempt.retryable === true;
       if (
         context.shipment.bookingState !== "booking_failed" ||
-        lastAttempt?.status !== "not_found" ||
-        lastAttempt.retryable !== true
+        (!adminConfirmedRejection && !carrierConfirmedNotFound)
       ) {
         throw createShipmentError(
           "A shipment can only be retried after reconciliation confirms no booking exists.",
@@ -2386,27 +3082,60 @@ const createShipmentService = ({
           "SHIPPING_OPERATION_UNSUPPORTED"
         );
       }
+      if (
+        hasUnresolvedBooking(
+          context.shipments.filter(
+            (shipment) =>
+              !sameReference(shipment._id, context.shipment._id)
+          )
+        )
+      ) {
+        throw createShipmentError(
+          "Another shipment booking outcome for this order is unresolved.",
+          409,
+          "SHIPMENT_BOOKING_OUTCOME_UNRESOLVED"
+        );
+      }
       const group = {
         warehouseId: idString(context.shipment.warehouse.warehouseId),
         warehouse: context.shipment.warehouse,
         packages: context.shipment.packages,
       };
+      const dispatchWarehouse = await repository.getWarehouse(
+        context.shipment.warehouse.warehouseId
+      );
+      assertDispatchWarehouseReady(
+        dispatchWarehouse,
+        context.shipment.warehouse
+      );
+      const config = configLoader();
       const request = providerRequest(
         group,
         context.shipment.destination,
         context.shipment.idempotencyKey,
         context.provider.id,
-        { order: context.order }
+        {
+          order: context.order,
+          dispatchWarehouse,
+          volumetricDivisorCm3PerKg:
+            config.volumetricDivisorCm3PerKg,
+        }
       );
-      const serviceability = await context.provider.serviceability(request);
-      if (!serviceability.serviceable) {
+      context.provider.validateShipmentInput?.(request);
+      const rate = await estimateProviderGroupRate({
+        provider: context.provider,
+        group,
+        destination: context.shipment.destination,
+        volumetricDivisorCm3PerKg:
+          config.volumetricDivisorCm3PerKg,
+      });
+      if (!rate.serviceable) {
         throw createShipmentError(
           "The route is no longer serviceable for this shipment.",
           409,
           "SHIPMENT_ROUTE_NOT_SERVICEABLE"
         );
       }
-      await context.provider.rateEstimate(request);
       const shipment = await startAttempt(
         orderId,
         shipmentId,
@@ -2415,7 +3144,12 @@ const createShipmentService = ({
           nextState: "booking_unknown",
           retryable: false,
           expectedState: "booking_failed",
-          expectedLastAttemptStatus: "not_found",
+          expectedLastAttemptStatus: adminConfirmedRejection
+            ? "succeeded"
+            : "not_found",
+          expectedLastAttemptResult: adminConfirmedRejection
+            ? "booking_rejection_confirmed"
+            : null,
         }
       );
       return executeBookingAttempt({

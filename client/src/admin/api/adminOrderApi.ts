@@ -317,6 +317,7 @@ export interface AdminShipment {
   quotedCourierCost: { amount: number; currency: string };
   actualCourierCost?: { amount: number | null; currency: string | null };
   providerShipmentReference: string | null;
+  providerOrderReference?: string | null;
   awb: string | null;
   idempotencyKey: string;
   bookingState:
@@ -337,6 +338,19 @@ export interface AdminShipment {
     providerDiagnostic?: {
       httpStatus: number | null;
       response: unknown;
+    } | null;
+    rejectionEvidence?: {
+      type: "delhivery_failed_upload_report";
+      uploadId: string;
+      providerOrderReference: string;
+      bookingAttemptRequestedAt: string;
+      successCount: number;
+      failedCount: number;
+      providerFailureCode: "CLIENT_WAREHOUSE_NOT_FOUND";
+      failedUploadReportVerified: boolean;
+      noShipmentCreatedConfirmed: boolean;
+      verifiedBy: string;
+      verifiedAt: string;
     } | null;
   }[];
   selection: {
@@ -405,7 +419,11 @@ export interface AdminShipmentReadinessGroup {
     name: string;
     code: string;
     status: "ready" | "blocked";
-    pickupLocationStatus: "verified" | "unverified" | "missing";
+    pickupLocationStatus:
+      | "verified"
+      | "unverified"
+      | "missing"
+      | "review_required";
     pickupLocationName: string | null;
   };
   packageCount: number;
@@ -434,7 +452,11 @@ export interface AdminPickupReadinessGroup {
   warehouseName: string;
   warehouseCode: string;
   pickupLocationName: string | null;
-  pickupLocationStatus: "verified" | "unverified" | "missing";
+  pickupLocationStatus:
+    | "verified"
+    | "unverified"
+    | "missing"
+    | "review_required";
   bookedPackageCount: number;
   candidatePackageCount: number;
   blockers: string[];
@@ -528,6 +550,17 @@ export interface AdminShipmentTrackingHistory {
 export interface ShipmentCourierOverride {
   providerId: string;
   reason: string;
+}
+
+export interface AdminShipmentRejectionEvidenceInput {
+  uploadId: string;
+  providerOrderReference: string;
+  bookingAttemptRequestedAt: string;
+  successCount: number;
+  failedCount: number;
+  providerFailureCode: "CLIENT_WAREHOUSE_NOT_FOUND";
+  failedUploadReportVerified: true;
+  noShipmentCreatedConfirmed: true;
 }
 
 export interface AdminCourierCapabilities {
@@ -720,6 +753,18 @@ export const retryShipment = (orderId: string, shipmentId: string) =>
 
 export const reconcileShipment = (orderId: string, shipmentId: string) =>
     shipmentAction(orderId, shipmentId, "reconcile");
+
+export const confirmShipmentRejection = async (
+  orderId: string,
+  shipmentId: string,
+  evidence: AdminShipmentRejectionEvidenceInput
+): Promise<AdminShipmentResponse> => {
+  const response = await API.post<AdminShipmentResponse>(
+    `/admin/orders/${orderId}/shipments/${shipmentId}/reconcile-rejection`,
+    evidence
+  );
+  return response.data;
+};
 
 export const refreshShipmentTracking = (
     orderId: string,

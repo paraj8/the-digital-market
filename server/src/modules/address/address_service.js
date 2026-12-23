@@ -1,12 +1,8 @@
 const Address = require("./address_model");
+const { normalizeIndianPinCode } = require("../shipping/serviceability_evidence");
 
 const normalizePostalCode = (value) => {
-  const postalCode =
-    typeof value === "string" ? value.trim() : "";
-  if (!/^[1-9]\d{5}$/.test(postalCode)) {
-    throw new Error("Please enter a valid six-digit PIN code.");
-  }
-  return postalCode;
+  return normalizeIndianPinCode(value);
 };
 
 // Add New Address

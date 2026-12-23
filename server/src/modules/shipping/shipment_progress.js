@@ -58,6 +58,9 @@ const summarizeShipmentProgress = (shipments, expectedCount) => {
     shipments.every(
       (shipment) => shipment.bookingState === "booking_failed"
     );
+  const activeShipmentCount = shipments.filter(
+    (shipment) => shipment.bookingState === "booked"
+  ).length;
 
   return {
     orderStatus: allDelivered
@@ -80,7 +83,13 @@ const summarizeShipmentProgress = (shipments, expectedCount) => {
       : anyUnknown
         ? "booking_unknown"
         : anyCancelled
-          ? "shipment_cancelled"
+          ? activeShipmentCount > 0
+            ? allHandedOver
+              ? "shipped"
+              : anyHandedOver
+                ? "partially_shipped"
+                : "booking"
+            : "shipment_cancelled"
           : anyTrackingException
             ? "tracking_exception"
             : allHandedOver

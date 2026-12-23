@@ -40,7 +40,7 @@ const destinationSchema = new mongoose.Schema(
     city: { type: String, required: true },
     state: { type: String, required: true },
     country: { type: String, required: true },
-    postalCode: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
     addressType: {
       type: String,
       enum: ["home", "office", "other"],
@@ -75,7 +75,7 @@ const allocationSchema = new mongoose.Schema(
       warehouseCode: { type: String, required: true },
       city: { type: String, required: true },
       state: { type: String, required: true },
-      postalCode: { type: String, required: true },
+      postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
       country: { type: String, required: true },
       quantity: { type: Number, required: true, min: 1 },
     },

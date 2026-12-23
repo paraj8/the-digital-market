@@ -1,6 +1,7 @@
 const { ShippingError, contractNotConfigured } = require(
   "../../shipping_errors"
 );
+const { normalizeAddressPinCode } = require("../../serviceability_evidence");
 
 const isRecord = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -373,10 +374,17 @@ const buildDelhiveryShipmentRequest = (input) => {
     destination?.city,
     destination?.state,
     destination?.country,
+    warehouse?.contactPerson || warehouse?.warehouseName,
+    warehouse?.addressLine1 || warehouse?.warehouseName,
+    warehouse?.city,
+    warehouse?.phone,
+    warehouse?.state,
+    warehouse?.country,
     warehouse?.pickupLocationName,
     providerOrderReference,
   ];
-  const pin = String(destination?.postalCode ?? "");
+  const pin = normalizeAddressPinCode(destination);
+  const returnPin = normalizeAddressPinCode(warehouse);
   const weightGrams = Number(packageItem?.actualWeightKg) * 1000;
   const dimensions = [
     packageItem?.lengthCm,
@@ -389,7 +397,6 @@ const buildDelhiveryShipmentRequest = (input) => {
     requiredText.some(
       (value) => typeof value !== "string" || !value.trim()
     ) ||
-    !/^[1-9]\d{5}$/.test(pin) ||
     !/^\+?[0-9().\s-]{7,24}$/.test(destination.phone) ||
     !/^[a-z0-9_-]{1,50}$/i.test(providerOrderReference) ||
     !Array.isArray(packages) ||
@@ -404,7 +411,7 @@ const buildDelhiveryShipmentRequest = (input) => {
     !description
   ) {
     throw new ShippingError(
-      "A single prepaid package with verified consignee, pickup, measurements, contents, and declared value is required.",
+      "A single prepaid package with verified consignee, return address, pickup, measurements, contents, and declared value is required.",
       422,
       "DELHIVERY_SHIPMENT_INPUT_INVALID"
     );
@@ -442,9 +449,7 @@ const buildDelhiveryShipmentRequest = (input) => {
     return_phone: String(warehouse.phone || "").trim(),
     return_state: String(warehouse.state).trim(),
     return_country: String(warehouse.country).trim(),
-    return_pin: /^\d{6}$/.test(String(warehouse.postalCode ?? ""))
-      ? Number(warehouse.postalCode)
-      : undefined,
+    return_pin: Number(returnPin),
     products_desc: description,
     cod_amount: 0,
     total_amount: totalAmount,
@@ -465,7 +470,7 @@ const buildDelhiveryShipmentRequest = (input) => {
   }
   const payload = {
     shipments: [shipment],
-    pickup_location: { name: warehouse.pickupLocationName.trim() },
+    pickup_location: { name: warehouse.pickupLocationName },
   };
   return {
     method: "POST",
@@ -513,13 +518,36 @@ const mapShipmentResponse = (response, contract, input) => {
     "shipment",
     input
   );
-  if (normalized?.outcome === "unrecognized") {
+  if (
+    ["unknown", "unrecognized", "rejected", "partial"].includes(
+      normalized?.outcome
+    )
+  ) {
+    const awb =
+      typeof normalized.awb === "string" && normalized.awb.trim()
+        ? normalized.awb.trim()
+        : null;
+    if (
+      normalized.awb != null &&
+      (typeof normalized.awb !== "string" || !awb)
+    ) {
+      throw new ShippingError(
+        "Delhivery shipment response did not match the verified normalized contract.",
+        502,
+        "SHIPPING_PROVIDER_RESPONSE_INVALID"
+      );
+    }
     return {
-      outcome: "unrecognized",
-      awb:
-        typeof normalized.awb === "string" && normalized.awb.trim()
-          ? normalized.awb.trim()
-          : null,
+      outcome: normalized.outcome,
+      awb,
+      ...(normalized.outcome === "rejected"
+        ? {
+            failureCode:
+              normalized.failureCode === "CLIENT_WAREHOUSE_NOT_FOUND"
+                ? normalized.failureCode
+                : "DELHIVERY_SHIPMENT_REJECTED",
+          }
+        : {}),
     };
   }
   if (
@@ -722,17 +750,32 @@ const collectProviderRecords = (value, { maxRecords = 500 } = {}) => {
   return records;
 };
 
-const findProviderAwb = (response) => {
-  for (const record of collectProviderRecords(response)) {
-    const value = readField(record, ["waybill", "awb", "wbn"]);
-    if (typeof value === "string" && value.trim() && value.length <= 100) {
-      return value.trim();
-    }
-    if (typeof value === "number" && Number.isSafeInteger(value)) {
-      return String(value);
-    }
+const normalizeProviderAwb = (record) => {
+  const value = readField(record, [
+    "waybill",
+    "Waybill",
+    "WAYBILL",
+    "awb",
+    "AWB",
+    "wbn",
+    "WBN",
+  ]);
+  if (typeof value === "string" && value.trim() && value.trim().length <= 100) {
+    return value.trim();
+  }
+  if (typeof value === "number" && Number.isSafeInteger(value)) {
+    return String(value);
   }
   return null;
+};
+
+const findProviderAwb = (response) => {
+  const awbs = new Set(
+    collectProviderRecords(response)
+      .map(normalizeProviderAwb)
+      .filter(Boolean)
+  );
+  return awbs.size === 1 ? [...awbs][0] : null;
 };
 
 const normalizeDelhiveryShipmentPayload = (
@@ -741,26 +784,86 @@ const normalizeDelhiveryShipmentPayload = (
 ) => {
   const records = collectProviderRecords(response);
   const awb = findProviderAwb(response);
-  const explicitlySuccessful = records.some((record) => {
-    const success = readField(record, ["success", "successful"]);
-    const status = readField(record, ["status", "message"]);
+  const hasRejectedRecord = (record) => {
+    const status = readField(record, ["status"]);
     return (
-      success === true ||
+      record.success === false ||
+      record.successful === false ||
+      (typeof status === "string" &&
+        ["failed", "failure", "rejected", "error", "not_created"].includes(
+          status.trim().toLowerCase()
+        ))
+    );
+  };
+  const hasSuccessfulRecord = (record) => {
+    const status = readField(record, ["status"]);
+    return (
+      record.success === true ||
+      record.successful === true ||
       (typeof status === "string" &&
         ["success", "successful", "created", "manifested"].includes(
           status.trim().toLowerCase()
         ))
     );
-  });
-  if (awb && explicitlySuccessful && typeof shipmentReference === "string") {
+  };
+  const packageRecords = Array.isArray(response?.packages)
+    ? response.packages.filter(isRecord)
+    : [];
+  const successfulPackages = packageRecords.filter(
+    (record) =>
+      hasSuccessfulRecord(record) || Boolean(normalizeProviderAwb(record))
+  );
+  const rejectedPackages = packageRecords.filter(hasRejectedRecord);
+  const hasSuccessEvidence =
+    response?.success === true ||
+    Boolean(awb) ||
+    successfulPackages.length > 0;
+  const hasRejectionEvidence =
+    response?.success === false ||
+    response?.successful === false ||
+    hasRejectedRecord(response) ||
+    response?.error === true ||
+    records.some(hasRejectedRecord) ||
+    rejectedPackages.length > 0;
+  if (hasSuccessEvidence && hasRejectionEvidence) {
+    return { outcome: "partial", awb };
+  }
+  const explicitlyRejected =
+    hasRejectedRecord(response) || records.some(hasRejectedRecord);
+  if (
+    response?.success === false &&
+    response?.error === true &&
+    response?.upload_wbn == null &&
+    Array.isArray(response.packages) &&
+    response.packages.length === 0 &&
+    !awb
+  ) {
+    const rmk =
+      typeof response.rmk === "string" ? response.rmk.trim() : "";
+    return {
+      outcome: "rejected",
+      failureCode: /clientwarehouse matching query does not exist/i.test(rmk)
+        ? "CLIENT_WAREHOUSE_NOT_FOUND"
+        : "DELHIVERY_SHIPMENT_REJECTED",
+      awb: null,
+    };
+  }
+  if (
+    response?.success === true &&
+    awb &&
+    !explicitlyRejected &&
+    response?.error !== true &&
+    typeof shipmentReference === "string" &&
+    shipmentReference.trim()
+  ) {
     return {
       outcome: "confirmed",
-      shipmentReference,
+      shipmentReference: shipmentReference.trim(),
       awb,
       actualCourierCost: null,
     };
   }
-  return { outcome: "unrecognized", awb };
+  return { outcome: "unknown", awb };
 };
 
 const normalizeDelhiveryCancellationPayload = (response) => {
@@ -855,7 +958,20 @@ const normalizeDelhiveryReconciliationPayload = (
   { target, expectedAwb, shipmentReference } = {}
 ) => {
   if (target === "cancellation") {
+    const responseAwb = findProviderAwb(response);
+    const expected = normalizeProviderAwb({ awb: expectedAwb });
+    const awbMatches = (awb) =>
+      !awb || !expected || awb.toLowerCase() === expected.toLowerCase();
+    if (!awbMatches(responseAwb)) {
+      return {
+        status: "unknown",
+        shipmentReference: null,
+        awb: responseAwb,
+      };
+    }
     for (const record of collectProviderRecords(response)) {
+      const recordAwb = normalizeProviderAwb(record);
+      if (!awbMatches(recordAwb)) continue;
       const statusType = readField(record, [
         "StatusType",
         "statusType",
@@ -873,14 +989,14 @@ const normalizeDelhiveryReconciliationPayload = (
         return {
           status: "cancelled",
           shipmentReference: shipmentReference || null,
-          awb: findProviderAwb(response) || expectedAwb || null,
+          awb: responseAwb || expectedAwb || null,
         };
       }
     }
     return {
       status: "unknown",
       shipmentReference: null,
-      awb: findProviderAwb(response) || expectedAwb || null,
+      awb: responseAwb || expectedAwb || null,
     };
   }
   const tracking = normalizeDelhiveryTrackingPayload(response, {

@@ -238,12 +238,7 @@ const getCheckoutItemSignatures = (items) =>
         height: resolvedShipping.height,
         usedVariantMeasurements: resolvedShipping.usedVariantMeasurements,
       };
-    })
-    .sort((left, right) =>
-      `${left.productId}:${left.variantId || ""}:${left.quantity}`.localeCompare(
-        `${right.productId}:${right.variantId || ""}:${right.quantity}`
-      )
-    );
+    });
 
 const assertCheckoutItemsMatchQuote = (checkoutItems, quotedItems) => {
   const checkoutSignatures =
@@ -385,7 +380,9 @@ const createPendingOrder =
       checkoutItems =
         await Cart.find({
           user: userId,
-        }).populate("product");
+        })
+          .sort({ _id: 1 })
+          .populate("product");
 
       if (
         !checkoutItems ||

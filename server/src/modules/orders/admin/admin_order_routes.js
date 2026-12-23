@@ -111,6 +111,14 @@ router.post(
 );
 
 router.post(
+  "/:id/shipments/:shipmentId/reconcile-rejection",
+  authMiddleware,
+  adminMiddleware,
+  courierOperationLimiter,
+  adminOrderController.confirmShipmentProviderRejection
+);
+
+router.post(
   "/:id/shipments/:shipmentId/tracking/refresh",
   authMiddleware,
   adminMiddleware,

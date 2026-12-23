@@ -143,8 +143,9 @@ function WarehouseForm({
               className="mt-1 accent-violet-500"
             />
             <span>
-              I verified this exact pickup location name against the Delhivery
-              account. Do not select this based on the internal warehouse name.
+              I independently checked this exact pickup location name against
+              the Delhivery account. This records my administrator attestation;
+              the system does not perform live provider verification.
             </span>
           </label>
         </div>
@@ -258,12 +259,20 @@ function WarehouseCard({
           {warehouse.delhiveryPickupLocationName || "Not configured"}
         </p>
         <p className="mt-1 text-xs text-gray-400">
-          {warehouse.delhiveryPickupLocationVerifiedAt
-            ? "Verified against carrier account"
+          {warehouse.delhiveryPickupLocationReviewRequiredAt
+            ? "Administrator review required after provider rejection"
+            : warehouse.delhiveryPickupLocationVerifiedAt
+              ? "Administrator-attested; not live provider-verified"
             : warehouse.delhiveryPickupLocationName
               ? "Not verified"
               : "Missing"}
         </p>
+        {warehouse.delhiveryPickupLocationReviewRequiredAt && (
+          <p role="alert" className="mt-2 text-xs text-amber-200">
+            Check the exact pickup name in Delhivery before re-attesting. A
+            saved verification timestamp does not confirm the provider mapping.
+          </p>
+        )}
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2 border-t border-white/5 pt-4">
@@ -511,10 +520,12 @@ function AdminWarehousesPage() {
                   country: editing.country,
                   delhiveryPickupLocationName:
                     editing.delhiveryPickupLocationName ?? "",
-                  delhiveryPickupLocationVerified: Boolean(
-                    editing.delhiveryPickupLocationVerifiedAt &&
-                      editing.delhiveryPickupLocationVerifiedBy
-                  ),
+                  delhiveryPickupLocationVerified:
+                    !editing.delhiveryPickupLocationReviewRequiredAt &&
+                    Boolean(
+                      editing.delhiveryPickupLocationVerifiedAt &&
+                        editing.delhiveryPickupLocationVerifiedBy
+                    ),
                   isActive: editing.isActive,
                 }
               : EMPTY_WAREHOUSE

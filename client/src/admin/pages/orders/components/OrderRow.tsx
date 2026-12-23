@@ -6,6 +6,7 @@ import type {
   AdminOrder,
   AdminOrderStatus,
 } from "../../../api/adminOrderApi";
+import { formatInrAmount, formatStatusLabel } from "../orderFormatters";
 
 interface OrderRowProps {
   order: AdminOrder;
@@ -37,17 +38,30 @@ function OrderRow({
     year: "numeric",
   });
 
-  const paymentLabel =
-    order.paymentStatus
-      .charAt(0)
-      .toUpperCase() +
-    order.paymentStatus.slice(1);
-
   return (
     <tr
+      tabIndex={0}
+      onClick={(event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest("button, a")) return;
+        onView(order._id);
+      }}
+      onKeyDown={(event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest("button, a")) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onView(order._id);
+        }
+      }}
       className="
+        cursor-pointer
         transition
         hover:bg-white/[0.02]
+        focus:outline-none
+        focus-visible:ring-2
+        focus-visible:ring-inset
+        focus-visible:ring-violet-500
       "
     >
       {/* Order */}
@@ -82,31 +96,13 @@ function OrderRow({
       {/* Amount */}
 
       <td className="px-6 py-4 font-medium text-white">
-        ₹
-        {order.totalAmount.toLocaleString(
-          "en-IN"
-        )}
+        {formatInrAmount(order.totalAmount)}
       </td>
 
       {/* Payment */}
 
       <td className="px-6 py-4">
-        <span
-          className={`
-            text-sm
-            ${
-              order.paymentStatus ===
-              "paid"
-                ? "text-green-400"
-                : order.paymentStatus ===
-                  "failed"
-                ? "text-red-400"
-                : "text-gray-300"
-            }
-          `}
-        >
-          {paymentLabel}
-        </span>
+        <OrderStatusBadge status={order.paymentStatus} />
       </td>
 
       {/* Status */}
@@ -117,14 +113,16 @@ function OrderRow({
 
       {/* Fulfilment */}
 
-      <td className="px-6 py-4 text-xs capitalize text-gray-400">
-        {(order.fulfilmentStatus ?? "not_started").replace(/_/g, " ")}
+      <td className="px-6 py-4">
+        <OrderStatusBadge
+          status={order.fulfilmentStatus ?? "not_started"}
+        />
       </td>
 
       {/* Inventory */}
 
       <td className="px-6 py-4 text-xs capitalize text-gray-400">
-        {(order.inventoryStatus ?? "not_deducted").replace(/_/g, " ")}
+        {formatStatusLabel(order.inventoryStatus ?? "not_deducted")}
       </td>
 
       {/* Actions */}

@@ -16,6 +16,8 @@ export interface AdminWarehouse {
   delhiveryPickupLocationName?: string | null;
   delhiveryPickupLocationVerifiedAt?: string | null;
   delhiveryPickupLocationVerifiedBy?: string | null;
+  delhiveryPickupLocationReviewRequiredAt?: string | null;
+  delhiveryPickupLocationReviewReason?: "CLIENT_WAREHOUSE_NOT_FOUND" | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

@@ -45,7 +45,12 @@ const {
 const {
   mapReconciliationResponse,
   mapTrackingResponse,
+  buildDelhiveryShipmentRequest,
 } = require("../src/modules/shipping/providers/delhivery/delhivery_mapper");
+const {
+  normalizeIndianPinCode,
+  normalizeAddressPinCode,
+} = require("../src/modules/shipping/serviceability_evidence");
 const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
 const Order = require("../src/modules/orders/order_model");
 const delhiveryRateFixtures = require("./fixtures/delhivery_rate_responses.json");
@@ -357,6 +362,124 @@ test("shipping request validation rejects client-supplied costs and allocations"
         warehouseId: "bbbbbbbbbbbbbbbbbbbbbbbb",
       }),
     { code: "SHIPPING_REQUEST_INVALID" }
+  );
+});
+
+test("PIN normalization accepts numeric, string, lean, and hydrated address snapshots", () => {
+  assert.equal(normalizeIndianPinCode(816108), "816108");
+  assert.equal(normalizeAddressPinCode({ postalCode: " 816108 " }), "816108");
+  assert.equal(normalizeAddressPinCode({ postalCode: 816108 }), "816108");
+  assert.equal(normalizeAddressPinCode({ pincode: "816108" }), "816108");
+
+  const hydratedQuote = ShippingQuote.hydrate({
+    destination: { postalCode: 816108 },
+    allocations: [
+      {
+        warehouse: { postalCode: 361001 },
+      },
+    ],
+  });
+  assert.equal(
+    normalizeAddressPinCode(hydratedQuote.destination),
+    "816108"
+  );
+  assert.equal(
+    normalizeAddressPinCode(hydratedQuote.allocations[0].warehouse),
+    "361001"
+  );
+
+  for (const invalidPin of [
+    undefined,
+    null,
+    "",
+    "12345",
+    "1234567",
+    "12AB56",
+    12345,
+    12.5,
+  ]) {
+    assert.throws(
+      () => normalizeIndianPinCode(invalidPin),
+      { code: "SHIPPING_PIN_INVALID" }
+    );
+  }
+});
+
+test("Delhivery shipment builder validates and normalizes both destination and origin PINs", () => {
+  const input = {
+    destination: {
+      fullName: "Test Customer",
+      phone: "5550100",
+      addressLine1: "1 Test Road",
+      city: "Destination City",
+      state: "Destination State",
+      country: "India",
+      postalCode: 816108,
+    },
+    warehouse: {
+      warehouseName: "Jamnagar",
+      contactPerson: "Warehouse Contact",
+      phone: "5550101",
+      addressLine1: "10 Depot Road",
+      city: "Jamnagar",
+      state: "Gujarat",
+      country: "India",
+      postalCode: "361001",
+      pickupLocationName: "Jamnagar",
+    },
+    providerOrderReference: "dlv_test_reference",
+    packages: [
+      {
+        actualWeightKg: 0.149,
+        lengthCm: 18,
+        widthCm: 16,
+        heightCm: 4,
+      },
+    ],
+    declaredAmount: 238.07,
+    quantity: 1,
+    productsDescription: "Test product",
+    paymentMode: "prepaid",
+  };
+  const request = buildDelhiveryShipmentRequest(input);
+  const payload = JSON.parse(
+    new URLSearchParams(request.data).get("data")
+  );
+  assert.equal(payload.shipments[0].pin, 816108);
+  assert.equal(payload.shipments[0].return_pin, 361001);
+
+  const mismappedRateInput = {
+    warehouse: { postalCode: "816108" },
+    destination: { postalCode: "816108" },
+    shippingMode: "S",
+    shipmentStatus: "Delivered",
+    paymentMode: "prepaid",
+    packages: [{ chargeableWeightKg: 0.2304 }],
+  };
+  assert.equal(mismappedRateInput.origin?.postalCode, undefined);
+  assert.throws(
+    () =>
+      createDefaultExpressContract({
+        rateCurrency: "INR",
+      }).buildRateEstimateRequest(mismappedRateInput),
+    { code: "SHIPPING_PIN_INVALID" }
+  );
+
+  assert.throws(
+    () =>
+      buildDelhiveryShipmentRequest({
+        ...input,
+        destination: { ...input.destination, postalCode: "12AB56" },
+      }),
+    { code: "SHIPPING_PIN_INVALID" }
+  );
+  assert.throws(
+    () =>
+      buildDelhiveryShipmentRequest({
+        ...input,
+        warehouse: { ...input.warehouse, postalCode: undefined },
+      }),
+    { code: "SHIPPING_PIN_INVALID" }
   );
 });
 
@@ -1303,6 +1426,24 @@ test("checkout order rejects client totals and requires item signatures to match
         },
       ]),
     { code: "SHIPPING_QUOTE_CHECKOUT_MISMATCH" }
+  );
+
+  const secondProductId = "cccccccccccccccccccccccc";
+  const orderedItems = [
+      { product: { _id: product._id }, variantId: null, quantity: 1 },
+      { product: { _id: secondProductId }, variantId: null, quantity: 1 },
+  ];
+  assertCheckoutItemsMatchQuote(orderedItems, [
+      { productId: product._id, variantId: null, quantity: 1 },
+      { productId: secondProductId, variantId: null, quantity: 1 },
+  ]);
+  assert.throws(
+      () =>
+        assertCheckoutItemsMatchQuote(orderedItems, [
+          { productId: secondProductId, variantId: null, quantity: 1 },
+          { productId: product._id, variantId: null, quantity: 1 },
+        ]),
+      { code: "SHIPPING_QUOTE_CHECKOUT_MISMATCH" }
   );
 });
 

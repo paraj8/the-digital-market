@@ -10,7 +10,7 @@ const addressSnapshotSchema = new mongoose.Schema(
     city: { type: String, required: true },
     state: { type: String, required: true },
     country: { type: String, required: true },
-    postalCode: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
     addressType: {
       type: String,
       enum: ["home", "office", "other"],
@@ -37,7 +37,7 @@ const warehouseSnapshotSchema = new mongoose.Schema(
     pickupLocationName: { type: String, default: "" },
     city: { type: String, required: true },
     state: { type: String, required: true },
-    postalCode: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
     country: { type: String, required: true },
   },
   { _id: false }
@@ -167,6 +167,39 @@ const providerDiagnosticSchema = new mongoose.Schema(
   { _id: false, strict: true }
 );
 
+const rejectionEvidenceSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: ["delhivery_failed_upload_report"],
+      required: true,
+    },
+    uploadId: { type: String, required: true, maxlength: 80 },
+    providerOrderReference: {
+      type: String,
+      required: true,
+      maxlength: 50,
+    },
+    bookingAttemptRequestedAt: { type: Date, required: true },
+    successCount: { type: Number, required: true, min: 0 },
+    failedCount: { type: Number, required: true, min: 1 },
+    providerFailureCode: {
+      type: String,
+      enum: ["CLIENT_WAREHOUSE_NOT_FOUND"],
+      required: true,
+    },
+    failedUploadReportVerified: { type: Boolean, required: true },
+    noShipmentCreatedConfirmed: { type: Boolean, required: true },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    verifiedAt: { type: Date, required: true },
+  },
+  { _id: false, strict: true }
+);
+
 const attemptSchema = new mongoose.Schema(
   {
     operation: {
@@ -184,6 +217,9 @@ const attemptSchema = new mongoose.Schema(
       enum: [
         "booking_confirmed",
         "booking_not_found",
+        "booking_rejected",
+        "booking_partial",
+        "booking_rejection_confirmed",
         "cancellation_confirmed",
         "cancellation_rejected",
         "shipment_active",
@@ -207,6 +243,10 @@ const attemptSchema = new mongoose.Schema(
     retryable: { type: Boolean, default: false },
     providerDiagnostic: {
       type: providerDiagnosticSchema,
+      default: null,
+    },
+    rejectionEvidence: {
+      type: rejectionEvidenceSchema,
       default: null,
     },
   },

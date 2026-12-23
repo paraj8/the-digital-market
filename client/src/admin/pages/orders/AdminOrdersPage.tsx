@@ -9,7 +9,7 @@ import type {
 import OrderStats from "./components/OrderStats";
 import OrderFilters from "./components/OrderFilters";
 import OrdersTable from "./components/OrdersTable";
-import OrderViewModal from "./components/OrderViewModal";
+import AdminOrderDetailsPage from "./AdminOrderDetailsPage";
 
 const ORDER_STATUSES: AdminOrderStatus[] = [
   "pending",
@@ -69,7 +69,6 @@ function AdminOrdersPage() {
 
   const selectedOrderFromUrl = searchParams.get("orderId");
   const selectedOrderId = selectedOrderFromUrl;
-  const isOrderModalOpen = Boolean(selectedOrderFromUrl);
 
   // =====================================
   // VIEW ORDER
@@ -84,7 +83,6 @@ function AdminOrdersPage() {
         next.set("orderId", orderId);
         return next;
       },
-      { replace: true }
     );
   };
 
@@ -151,8 +149,21 @@ function AdminOrdersPage() {
   };
 
   // =====================================
-  // RENDER
+  // ORDER DETAILS OR ORDERS LIST
   // =====================================
+
+  if (selectedOrderId) {
+    return (
+      <AdminOrderDetailsPage
+        orderId={selectedOrderId}
+        onBack={handleCloseOrderModal}
+        onUpdateStatus={async (orderId, orderStatus) => {
+          await updateStatus({ orderId, orderStatus });
+        }}
+        updating={updating}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -392,16 +403,6 @@ function AdminOrdersPage() {
             </div>
           </div>
         )}
-
-      {/* =====================================
-          ORDER VIEW MODAL
-      ===================================== */}
-
-      <OrderViewModal
-        isOpen={isOrderModalOpen}
-        orderId={selectedOrderId}
-        onClose={handleCloseOrderModal}
-      />
 
     </div>
   );
