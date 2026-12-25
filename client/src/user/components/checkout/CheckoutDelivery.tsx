@@ -97,8 +97,8 @@ function CheckoutDelivery({
   const shippingMethod =
     quote?.shippingMethod === "charge"
       ? hasFreeShippingPackages
-        ? "Pass-through on chargeable parcels"
-        : "Courier-rate pass-through"
+        ? "Standard delivery"
+        : "Standard delivery"
       : quote?.shippingMethod === "free"
         ? "Configured free shipping"
         : "Not required";
@@ -228,6 +228,11 @@ function CheckoutDelivery({
                     parcels.
                   </p>
                 )}
+                {packageCount === 1 && (
+                  <p className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200">
+                    Your items will arrive together in one package.
+                  </p>
+                )}
 
                 <div className="flex flex-wrap justify-between gap-2">
                   <span className="text-slate-400">Estimated delivery</span>
@@ -235,7 +240,7 @@ function CheckoutDelivery({
                     {estimatedDelivery === null ||
                     estimatedDelivery === undefined
                       ? "Not provided"
-                      : `${estimatedDelivery} business ${
+                      : `${estimatedDelivery} ${
                           estimatedDelivery === 1 ? "day" : "days"
                         }`}
                   </span>

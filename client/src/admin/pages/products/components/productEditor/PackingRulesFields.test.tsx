@@ -27,7 +27,7 @@ const StatefulPackingRulesFields = ({
 };
 
 describe("PackingRulesFields", () => {
-  it("defaults to separate packaging and requires explicit verification", () => {
+  it("defaults to combined packaging and requires explicit verification", () => {
     render(
       <PackingRulesFields
         policy={defaultPackingPolicy}
@@ -42,9 +42,9 @@ describe("PackingRulesFields", () => {
         ) as HTMLSelectElement
       )
         .value
-    ).toBe("separate");
+    ).toBe("combine");
     expect(
-      screen.getByText(/Existing items stay separate/)
+      screen.getByText(/Ordinary eligible products combine/)
     ).toBeTruthy();
     expect(
       (

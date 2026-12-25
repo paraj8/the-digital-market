@@ -29,6 +29,9 @@ const {
 const ProductShippingMeasurementAudit = require(
   "./shipping_measurement_audit_model"
 );
+const ShippingPackagingProfile = require(
+  "./shipping_packaging_profile_model"
+);
 
 const createReadinessError = (message, statusCode, code) => {
   const error = new Error(message);
@@ -693,6 +696,7 @@ const createShippingReadinessService = ({
   ProductModel = Product,
   WarehouseModel = Warehouse,
   AuditModel = ProductShippingMeasurementAudit,
+  ProfileModel = ShippingPackagingProfile,
   auditService = measurementAuditService,
   providerFactory = createDelhiveryAdapter,
 } = {}) => {
@@ -701,7 +705,7 @@ const createShippingReadinessService = ({
     const providerRuntime = getProviderRuntimeStatus(env);
     const provider = providerFactory({ env });
     const capabilities = provider.getCapabilities();
-    const [measurementReadiness, warehouseOrigins, transactions] =
+    const [measurementReadiness, warehouseOrigins, transactions, packagingProfiles] =
       await Promise.all([
         auditService.getMeasurementReadinessSummary(),
         loadWarehouseOrigins(WarehouseModel),
@@ -710,6 +714,12 @@ const createShippingReadinessService = ({
           productCollection: ProductModel.collection.name,
           auditCollection: AuditModel.collection.name,
         }),
+        connection.readyState === 1 &&
+        typeof ProfileModel.find === "function"
+          ? ProfileModel.find({ archivedAt: null })
+              .select("isActive verificationFingerprint verifiedRevision revision")
+              .lean()
+          : Promise.resolve([]),
       ]);
     const rateEstimationStatus =
       providerRuntime.status === "configured" && capabilities.rateEstimation
@@ -718,8 +728,42 @@ const createShippingReadinessService = ({
         ? "awaiting_carrier_confirmation"
         : providerRuntime.status;
 
+    const activePackagingProfiles = packagingProfiles.filter(
+      (profile) =>
+        profile.isActive === true &&
+        Number(profile.verifiedRevision) === Number(profile.revision) &&
+        typeof profile.verificationFingerprint === "string"
+    ).length;
+    const profilesRequiringAttention = packagingProfiles.filter(
+      (profile) =>
+        Number(profile.verifiedRevision) !== Number(profile.revision) ||
+        typeof profile.verificationFingerprint !== "string"
+    ).length;
+    const readyWarehouses = warehouseOrigins.origins.filter(
+      (origin) =>
+        origin.active &&
+        origin.status === "configured" &&
+        origin.pickupLocation.status === "verified"
+    ).length;
+    const totalWarehouses = warehouseOrigins.origins.length;
+
     return {
       configuration,
+      overview: {
+        courierStatus: providerRuntime.status,
+        courierEnvironment: providerRuntime.environment,
+        totalWarehouses,
+        readyWarehouses,
+        totalPhysicalProducts: measurementReadiness.totalPhysicalProducts,
+        shippingReadyProducts:
+          measurementReadiness.totalPhysicalProducts -
+          measurementReadiness.productsBlockedFromQuotePlanning,
+        totalPackagingProfiles: packagingProfiles.length,
+        activePackagingProfiles,
+        productsRequiringAttention:
+          measurementReadiness.productsBlockedFromQuotePlanning,
+        profilesRequiringAttention,
+      },
       provider: {
         id: "delhivery",
         runtime: providerRuntime,

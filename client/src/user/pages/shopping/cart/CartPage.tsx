@@ -322,15 +322,14 @@ function CartPage() {
 
             <div className="border-t border-white/10 pt-4">
               <div className="flex justify-between text-lg font-bold">
-                <span>Total</span>
-
+                <span>Items subtotal</span>
                 <span>
-                  ₹
-                  {Number(
-                    data.totalAmount
-                  ).toLocaleString("en-IN")}
+                  ₹{Number(data.totalAmount).toLocaleString("en-IN")}
                 </span>
               </div>
+              <p className="mt-2 text-xs text-slate-400">
+                Shipping is calculated at checkout.
+              </p>
             </div>
           </div>
 

@@ -1,7 +1,9 @@
 import type { AdminPackingPolicy } from "./types";
 
 const defaultPackingPolicy: AdminPackingPolicy = {
-  consolidationMode: "separate",
+  consolidationMode: "combine",
+  combineWithOthers: true,
+  requiresSeparatePackaging: false,
   compatibilityClass: null,
   rotationPolicy: "fixed",
   stackingAllowed: false,

@@ -274,7 +274,7 @@ function DeliveryPinCheck({
           </p>
 
           <form
-            className="mt-4 flex flex-col gap-3 sm:flex-row"
+            className="mt-4 flex min-w-0 flex-col gap-3 sm:flex-row"
             onSubmit={(event) => {
               event.preventDefault();
               handleCheck();
@@ -302,7 +302,7 @@ function DeliveryPinCheck({
                 setTransitError(null);
               }}
               placeholder="6-digit PIN code"
-              className="min-h-11 flex-1 rounded-lg border border-white/10 bg-[#0b1120] px-3 text-white outline-none transition placeholder:text-slate-500 focus:border-violet-400 disabled:cursor-not-allowed disabled:opacity-60"
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b1120] px-3 text-white outline-none transition placeholder:text-slate-500 focus:border-violet-400 disabled:cursor-not-allowed disabled:opacity-60"
               aria-invalid={Boolean(errorMessage)}
             />
             <button
@@ -310,7 +310,7 @@ function DeliveryPinCheck({
               disabled={
                 checkingServiceability || !/^[1-9]\d{5}$/.test(pinCode)
               }
-              className="min-h-11 rounded-lg bg-violet-600 px-5 font-medium text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="min-h-11 w-full rounded-lg bg-violet-600 px-5 font-medium text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
             >
               {checkingServiceability ? "Checking..." : "Check"}
             </button>

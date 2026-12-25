@@ -99,6 +99,8 @@ test("variant rules override product defaults only when explicitly enabled", () 
   };
   const variantPolicy = {
     consolidationMode: "separate",
+    requiresSeparatePackaging: true,
+    combineWithOthers: false,
     compatibilityClass: null,
   };
   const product = { packingPolicy: productPolicy };

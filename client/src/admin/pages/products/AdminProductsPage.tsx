@@ -38,13 +38,20 @@ function AdminProductsPage() {
   const createRequested = searchParams.get("create") === "true";
   const [isArrangementMode, setIsArrangementMode] =
     useState(false);
+  const requestedSection = searchParams.get("section");
+  const initialSection =
+    requestedSection === "shipping-readiness" ||
+    requestedSection === "shipping-measurements" ||
+    requestedSection === "shipping-packaging"
+      ? requestedSection
+      : "products";
   const [activeSection, setActiveSection] =
     useState<
       | "products"
       | "shipping-readiness"
       | "shipping-measurements"
       | "shipping-packaging"
-    >("products");
+    >(initialSection);
 
   /* ===================================== */
   /* MODAL STATE */
@@ -435,7 +442,7 @@ const [viewProductId, setViewProductId] =
             : "border border-white/10 text-gray-300 hover:bg-white/5"
         }`}
       >
-        Shipping Readiness
+        Shipping Overview
       </button>
       <button
         type="button"

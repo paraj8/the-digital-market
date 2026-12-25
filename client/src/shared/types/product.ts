@@ -10,7 +10,9 @@ export interface ProductVariantAttribute {
 }
 
 export interface ProductPackingPolicy {
-  consolidationMode: "separate" | "compatible_class";
+  consolidationMode: "combine" | "separate" | "compatible_class";
+  combineWithOthers?: boolean;
+  requiresSeparatePackaging?: boolean;
   compatibilityClass: string | null;
   rotationPolicy: "fixed" | "base" | "any_orthogonal";
   stackingAllowed: boolean;
@@ -117,6 +119,9 @@ export interface Product {
   shippingChargeType?: "free" | "charge";
   shippingClass: "light" | "medium" | "heavy";
   packingPolicy?: ProductPackingPolicy;
+  shippingMeasurementVerification?: {
+    status: "verified" | "unverified" | "invalid";
+  };
 
   // Product Type
   isDigital: boolean;

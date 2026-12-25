@@ -248,6 +248,32 @@ function ProductForm({
       const checked = (
         target as HTMLInputElement
       ).checked;
+      if (name === "combineWithOthers" || name === "requiresSeparatePackaging") {
+        setForm((previous) => {
+          const policy = previous.packingPolicy ?? defaultPackingPolicy;
+          if (name === "combineWithOthers") {
+            return {
+              ...previous,
+              packingPolicy: {
+                ...policy,
+                combineWithOthers: checked,
+                consolidationMode: checked ? "combine" : "separate",
+                requiresSeparatePackaging: checked ? false : policy.requiresSeparatePackaging,
+              },
+            };
+          }
+          return {
+            ...previous,
+            packingPolicy: {
+              ...policy,
+              requiresSeparatePackaging: checked,
+              consolidationMode: checked ? "separate" : "combine",
+              combineWithOthers: !checked,
+            },
+          };
+        });
+        return;
+      }
 
       setForm((previous) => ({
         ...previous,
@@ -553,7 +579,7 @@ function ProductForm({
     >
       <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(250px,3fr)]">
         <div className="min-w-0 space-y-5">
-          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
+          <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
             <summary className="cursor-pointer text-sm font-semibold text-white">
               Product media
             </summary>
@@ -649,15 +675,22 @@ function ProductForm({
             </summary>
             <div className="mt-5 space-y-5">
               <ShippingFields form={form} onChange={handleChange} />
-              <PackingRulesFields
-                policy={form.packingPolicy}
-                onChange={(packingPolicy) =>
-                  setForm((previous) => ({
-                    ...previous,
-                    packingPolicy,
-                  }))
-                }
-              />
+              <details className="rounded-lg border border-white/10 bg-slate-950/20 p-3">
+                <summary className="cursor-pointer text-sm font-medium text-gray-200">
+                  Advanced packaging
+                </summary>
+                <div className="mt-3">
+                  <PackingRulesFields
+                    policy={form.packingPolicy}
+                    onChange={(packingPolicy) =>
+                      setForm((previous) => ({
+                        ...previous,
+                        packingPolicy,
+                      }))
+                    }
+                  />
+                </div>
+              </details>
             </div>
           </details>
 

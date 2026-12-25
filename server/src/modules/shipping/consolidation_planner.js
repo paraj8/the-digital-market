@@ -320,6 +320,9 @@ const canUseProfile = (profile, group) => {
   if (group.mode === "separate") {
     return profile.allowSingleItemPacking !== false;
   }
+  if (group.mode === "combine") {
+    return true;
+  }
   return group.classNames.every((className) =>
     profile.compatiblePackingClasses?.includes(className)
   );
@@ -329,7 +332,8 @@ const buildUnitGroups = (units, profiles) => {
   const groups = [];
   const compatibleClassGroups = new Map();
   for (const unit of units) {
-    if (unit.policy.consolidationMode === "separate") {
+    if (unit.policy.consolidationMode === "separate" ||
+        unit.policy.requiresSeparatePackaging === true) {
       groups.push({
         warehouseId: unit.warehouseId,
         warehouseName: unit.warehouseName,
@@ -340,6 +344,21 @@ const buildUnitGroups = (units, profiles) => {
         classNames: [],
         units: [unit],
       });
+      continue;
+    }
+    if (unit.policy.consolidationMode === "combine") {
+      const key = `${unit.warehouseId}:${unit.shippingChargeType}:combine`;
+      if (!compatibleClassGroups.has(key)) {
+        compatibleClassGroups.set(key, {
+          warehouseId: unit.warehouseId,
+          warehouseName: unit.warehouseName,
+          warehouseCode: unit.warehouseCode,
+          shippingChargeType: unit.shippingChargeType,
+          className: "combine",
+          units: [],
+        });
+      }
+      compatibleClassGroups.get(key).units.push(unit);
       continue;
     }
     const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.policy.compatibilityClass}`;
@@ -362,6 +381,14 @@ const buildUnitGroups = (units, profiles) => {
       left.className.localeCompare(right.className)
   );
   for (const classGroup of classGroups) {
+    if (classGroup.className === "combine") {
+      groups.push({
+        ...classGroup,
+        mode: "combine",
+        classNames: [],
+      });
+      continue;
+    }
     const compatibleGroup = groups.find(
       (group) =>
         group.mode === "compatible_class" &&
@@ -492,6 +519,158 @@ const contentsFromPlacements = (placements) => {
     }
   }
   return [...contents.values()];
+};
+
+const buildSafeDefaultPackages = (groups, config, attempts) => {
+  const packages = [];
+  const unpacked = [];
+  const splitReasons = [];
+  const packageLimit =
+    Number.isInteger(config?.maxPackagesPerShipment) &&
+    config.maxPackagesPerShipment > 0
+      ? Math.min(MAX_PACKAGES, config.maxPackagesPerShipment)
+      : MAX_PACKAGES;
+  const overheadCm =
+    Number.isFinite(config?.dimensionOverheadCm)
+      ? Math.max(0, config.dimensionOverheadCm)
+      : 0;
+  const virtualProfile = {
+    internalDimensionsCm: {
+      lengthCm: config?.maxPackageLengthCm,
+      widthCm: config?.maxPackageWidthCm,
+      heightCm: config?.maxPackageHeightCm,
+    },
+    externalDimensionsCm: {
+      lengthCm: config?.maxPackageLengthCm,
+      widthCm: config?.maxPackageWidthCm,
+      heightCm: config?.maxPackageHeightCm,
+    },
+    stackingAllowed: true,
+    rotationPolicy: "any_orthogonal",
+  };
+
+  for (const group of groups) {
+    let remaining = [...group.units];
+    while (remaining.length > 0) {
+      if (packages.length >= packageLimit) {
+        unpacked.push(...remaining.map((unit) => ({
+          orderItemIndex: unit.orderItemIndex,
+          productId: unit.productId,
+          variantId: unit.variantId,
+          quantity: 1,
+          reason: "PACKAGE_LIMIT",
+        })));
+        break;
+      }
+      const placements = [];
+      let payloadWeightKg = 0;
+      for (const unit of sortUnits(remaining)) {
+        const result = findPlacement(
+          unit,
+          placements,
+          virtualProfile,
+          attempts
+        );
+        if (!result.placement) continue;
+        if (
+          payloadWeightKg + unit.weightKg +
+          Number(config?.packagingWeightOverheadKg || 0) >
+          config?.maxPackageWeightKg + 1e-9
+        ) {
+          continue;
+        }
+        placements.push(result.placement);
+        payloadWeightKg += unit.weightKg;
+      }
+      if (placements.length === 0) {
+        const unit = remaining[0];
+        unpacked.push({
+          orderItemIndex: unit.orderItemIndex,
+          productId: unit.productId,
+          variantId: unit.variantId,
+          quantity: 1,
+          reason: "NO_SAFE_DEFAULT_PACKING_FIT",
+        });
+        remaining = remaining.slice(1);
+        continue;
+      }
+
+      const placedKeys = new Set(
+        placements.map((placement) => placement.unit.unitKey)
+      );
+      const lengthCm =
+        Math.max(...placements.map((placement) =>
+          placement.x + placement.lengthCm
+        )) + 2 * overheadCm;
+      const widthCm =
+        Math.max(...placements.map((placement) =>
+          placement.y + placement.widthCm
+        )) + 2 * overheadCm;
+      const heightCm =
+        Math.max(...placements.map((placement) =>
+          placement.z + placement.heightCm
+        )) + 2 * overheadCm;
+      if (
+        lengthCm > config.maxPackageLengthCm ||
+        widthCm > config.maxPackageWidthCm ||
+        heightCm > config.maxPackageHeightCm
+      ) {
+        unpacked.push(...placements.map((placement) => ({
+          orderItemIndex: placement.unit.orderItemIndex,
+          productId: placement.unit.productId,
+          variantId: placement.unit.variantId,
+          quantity: 1,
+          reason: "CARRIER_DIMENSION_LIMIT",
+        })));
+        break;
+      }
+      const tareKg = Number(config?.packagingWeightOverheadKg || 0);
+      const actualWeightKg = payloadWeightKg + tareKg;
+      const volumeCm3 = lengthCm * widthCm * heightCm;
+      const volumetricWeightKg =
+        volumeCm3 / config.volumetricDivisorCm3PerKg;
+      packages.push({
+        packageNumber: packages.length + 1,
+        warehouseId: group.warehouseId,
+        warehouseName: group.warehouseName,
+        warehouseCode: group.warehouseCode,
+        shippingChargeType: group.shippingChargeType,
+        packagingProfileSnapshot: null,
+        contents: contentsFromPlacements(placements),
+        placements: placements.map((placement) => ({
+          orderItemIndex: placement.unit.orderItemIndex,
+          productId: placement.unit.productId,
+          variantId: placement.unit.variantId,
+          xCm: placement.x,
+          yCm: placement.y,
+          zCm: placement.z,
+          lengthCm: placement.lengthCm,
+          widthCm: placement.widthCm,
+          heightCm: placement.heightCm,
+          rotation: placement.rotation,
+        })),
+        productPayloadWeightKg: payloadWeightKg,
+        packagingTareWeightKg: tareKg,
+        actualWeightKg,
+        volumetricWeightKg,
+        chargeableWeightKg: Math.max(actualWeightKg, volumetricWeightKg),
+        lengthCm,
+        widthCm,
+        heightCm,
+        volumeCm3,
+      });
+      if (placements.length < remaining.length) {
+        splitReasons.push({
+          warehouseId: group.warehouseId,
+          reason: "SAFE_DEFAULT_PACKAGE_LIMIT",
+        });
+      }
+      remaining = remaining.filter(
+        (unit) => !placedKeys.has(unit.unitKey)
+      );
+    }
+  }
+  return { packages, unpacked, splitReasons };
 };
 
 const packageSnapshot = (profile) => ({
@@ -634,7 +813,7 @@ const buildConsolidatedPackagePlan = ({
     const policy = resolved.policy;
     if (
       !policy ||
-      !["separate", "compatible_class"].includes(
+      !["combine", "separate", "compatible_class"].includes(
         policy.consolidationMode
       )
     ) {
@@ -728,6 +907,45 @@ const buildConsolidatedPackagePlan = ({
   });
 
   const groups = buildUnitGroups(units, profiles);
+
+  if (!profiles.some(
+    (profile) =>
+      profile &&
+      profile.isActive === true &&
+      isProfileVerified(profile)
+  )) {
+    const attempts = { count: 0, limit: maxPlacementAttempts };
+    const safeDefault = buildSafeDefaultPackages(
+      groups,
+      config,
+      attempts
+    );
+    blockers.push(...safeDefault.unpacked.map((item) => ({
+      code: item.reason,
+      message:
+        item.reason === "CARRIER_DIMENSION_LIMIT"
+          ? "The combined package exceeds configured carrier dimensions."
+          : item.reason === "PACKAGE_LIMIT"
+            ? "The shipment exceeds the configured package limit."
+            : "The item cannot fit a safe default package.",
+    })).filter((blocker, index, list) =>
+      list.findIndex((candidate) => candidate.code === blocker.code) === index
+    ));
+    return {
+      ready:
+        unpacked.length === 0 &&
+        safeDefault.unpacked.length === 0 &&
+        blockers.length === 0,
+      packingMethod: "safe_default_single_warehouse_consolidation",
+      packingNote:
+        "Ordinary eligible products are combined by fulfilment warehouse using one default 50 g packaging allowance (or the configured allowance), conservative orthogonal placement, and external dimension limits. Explicit separate-package and incompatible/oversized handling remain separate.",
+      packages: safeDefault.packages,
+      unpacked: [...unpacked, ...safeDefault.unpacked],
+      splitReasons: safeDefault.splitReasons,
+      blockers,
+      globallyOptimal: false,
+    };
+  }
 
   const attempts = { count: 0, limit: maxPlacementAttempts };
   const packages = [];

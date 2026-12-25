@@ -63,6 +63,12 @@ const shippingPackagingProfileSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    archivedAt: { type: Date, default: null },
+    archivedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   { timestamps: true, autoIndex: false, autoCreate: false }
 );

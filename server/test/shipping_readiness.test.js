@@ -120,6 +120,16 @@ const createService = (overrides = {}) => {
     AuditModel: {
       collection: { name: "productshippingmeasurementaudits" },
     },
+    ProfileModel: {
+      find: () => ({
+        select() {
+          return this;
+        },
+        async lean() {
+          return [];
+        },
+      }),
+    },
     auditService: {
       async getMeasurementReadinessSummary() {
         return {

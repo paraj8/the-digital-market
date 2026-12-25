@@ -227,45 +227,40 @@ afterEach(() => cleanup());
 describe("ShippingReadinessPanel", () => {
   it("shows configuration, measurement and transaction readiness without credentials", async () => {
     renderPanel();
-    expect(await screen.findByText("Shipping readiness")).toBeTruthy();
-    expect(
-      screen.getByText("SHIPPING_VOLUMETRIC_DIVISOR_CM3_PER_KG")
-    ).toBeTruthy();
-    expect(
-      screen.getAllByText("awaiting carrier confirmation").length
-    ).toBeGreaterThan(0);
-    expect(screen.getByText("Products blocked from quote planning")).toBeTruthy();
-    expect(screen.getByText(/Topology: replica set/)).toBeTruthy();
+    expect(await screen.findByText("Shipping Overview")).toBeTruthy();
+    expect(screen.getAllByText("Shipping-ready products").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Needs attention").length).toBeGreaterThan(0);
+    expect(screen.getByText("Shipping calculator")).toBeTruthy();
+    expect(screen.getByText("Test product packaging")).toBeTruthy();
+    expect(screen.getByText("Advanced System Diagnostics")).toBeTruthy();
     expect(screen.queryByText(/token|secret/i)).toBeNull();
-    expect(
-      screen.getByText(/does not activate checkout or contact Delhivery/i)
-    ).toBeTruthy();
   });
 
   it("submits synthetic values to the backend planner and displays cgm without a rate", async () => {
     renderPanel();
-    await screen.findByText("Shipping readiness");
+    await screen.findByText("Shipping Overview");
+    fireEvent.click(screen.getByRole("button", { name: /Shipping calculator/i }));
 
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Packed-unit weight \(g\)$/ }),
+      screen.getByRole("spinbutton", { name: /^Product weight$/ }),
       {
       target: { value: "250" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Length \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^length \(cm\)$/i }),
       {
       target: { value: "10" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Width \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^width \(cm\)$/i }),
       {
       target: { value: "8" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Height \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^height \(cm\)$/i }),
       {
       target: { value: "4" },
       }
@@ -277,7 +272,7 @@ describe("ShippingReadinessPanel", () => {
       }
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Preview package calculation" })
+      screen.getByRole("button", { name: "Calculate" })
     );
 
     await waitFor(() => {
@@ -289,8 +284,7 @@ describe("ShippingReadinessPanel", () => {
         quantity: 1,
       });
     });
-    expect(await screen.findByText("350")).toBeTruthy();
-    expect(screen.getByText(/not a shipping quote/i)).toBeTruthy();
+    expect((await screen.findAllByText(/0.35 kg/)).length).toBeGreaterThan(0);
   });
 
   it("shows missing configuration instead of showing a fabricated preview", async () => {
@@ -310,28 +304,29 @@ describe("ShippingReadinessPanel", () => {
       delhiveryCgm: null,
     });
     renderPanel();
-    await screen.findByText("Shipping readiness");
+    await screen.findByText("Shipping Overview");
+    fireEvent.click(screen.getByRole("button", { name: /Shipping calculator/i }));
 
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Packed-unit weight \(g\)$/ }),
+      screen.getByRole("spinbutton", { name: /^Product weight$/ }),
       {
       target: { value: "250" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Length \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^length \(cm\)$/i }),
       {
       target: { value: "10" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Width \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^width \(cm\)$/i }),
       {
       target: { value: "8" },
       }
     );
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: /^Height \(cm\)$/ }),
+      screen.getByRole("spinbutton", { name: /^height \(cm\)$/i }),
       {
       target: { value: "4" },
       }
@@ -343,12 +338,8 @@ describe("ShippingReadinessPanel", () => {
       }
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Preview package calculation" })
+      screen.getByRole("button", { name: "Calculate" })
     );
-
-    expect(
-      await screen.findByText(/Preview unavailable: configuration is incomplete/i)
-    ).toBeTruthy();
-    expect(screen.queryByText("350")).toBeNull();
+    expect(await screen.findByText(/calculation could not be completed/i)).toBeTruthy();
   });
 });

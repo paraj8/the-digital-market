@@ -449,14 +449,13 @@ test("returns blockers for unverified or stale measurements and packing rules", 
   assert.ok(result.blockers.some((blocker) => blocker.code === "PACKING_POLICY_UNVERIFIED"));
 });
 
-test("requires active verified packaging profiles", () => {
+test("profiles are optional and an unverified profile does not block safe default consolidation", () => {
   const result = plan(
     [makeItem()],
     [makeProfile({ isVerified: false })]
   );
-  assert.equal(result.ready, false);
-  assert.equal(result.packages.length, 0);
-  assert.equal(result.unpacked[0].reason, "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE");
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 1);
 });
 
 test("respects profiles that are not verified for single-unit packages", () => {
@@ -630,6 +629,56 @@ test("returns an explicit computation blocker when placement attempts are exhaus
   );
   assert.equal(result.ready, false);
   assert.ok(result.blockers.some((blocker) => blocker.code === "COMPUTATION_LIMIT"));
+});
+
+test("uses one safe default package for the Jamnagar sample cart without a profile", () => {
+  const sampleConfig = {
+    ...config,
+    packagingWeightOverheadKg: 0.05,
+    dimensionOverheadCm: 0,
+  };
+  const result = buildConsolidatedPackagePlan({
+    allocations: [
+      makeItem({
+        productId: "game-controller",
+        quantity: 1,
+        warehouseId: "jamnagar",
+        measurements: {
+          weightKg: 0.2,
+          lengthCm: 10,
+          widthCm: 10,
+          heightCm: 10,
+        },
+        packingPolicy: makePolicy({ mode: "combine", stackingAllowed: false }),
+      }),
+      makeItem({
+        orderItemIndex: 1,
+        productId: "meesho-100-pack",
+        quantity: 1,
+        warehouseId: "jamnagar",
+        measurements: {
+          weightKg: 0.099,
+          lengthCm: 16,
+          widthCm: 14,
+          heightCm: 2,
+        },
+        packingPolicy: makePolicy({ mode: "combine", stackingAllowed: false }),
+      }),
+    ],
+    profiles: [],
+    config: sampleConfig,
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 1);
+  assert.ok(Math.abs(
+    result.packages[0].productPayloadWeightKg - 0.299
+  ) < 1e-9);
+  assert.ok(Math.abs(
+    result.packages[0].actualWeightKg - 0.349
+  ) < 1e-9);
+  assert.ok(result.packages[0].lengthCm > 0);
+  assert.ok(result.packages[0].widthCm > 0);
+  assert.ok(result.packages[0].heightCm > 0);
 });
 
 test("packing verification fingerprints include sellable-unit measurements", () => {
