@@ -47,7 +47,7 @@ function ReviewOrderItemAction({
           image: productImage,
         })
       }
-      className="mt-3 rounded-lg border border-violet-400/30 bg-violet-500/10 px-3 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
+      className="mt-3 min-h-11 rounded-lg border border-violet-400/30 bg-violet-500/10 px-3 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
     >
       Write a review
     </button>

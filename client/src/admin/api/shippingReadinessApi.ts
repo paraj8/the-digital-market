@@ -248,6 +248,18 @@ export interface ConsolidationPreviewPackage {
     unitWidthCm: number;
     unitHeightCm: number;
   }>;
+  placements?: Array<{
+    orderItemIndex: number;
+    productId: string;
+    variantId: string | null;
+    xCm: number;
+    yCm: number;
+    zCm: number;
+    lengthCm: number;
+    widthCm: number;
+    heightCm: number;
+    rotation: string;
+  }>;
   productPayloadWeightKg: number;
   packagingTareWeightKg: number;
   actualWeightKg: number;

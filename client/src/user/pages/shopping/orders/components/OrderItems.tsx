@@ -4,18 +4,21 @@ interface OrderItemsProps {
   items: OrderItem[];
 }
 
-function OrderItems({
-  items,
-}: OrderItemsProps) {
+const formatCurrency = (value: number) =>
+  `₹${value.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+function OrderItems({ items }: OrderItemsProps) {
   return (
-    <div className="space-y-4">
+    <div className="divide-y divide-white/10">
       {items.map((item, index) => (
         <div
           key={`${item.product}-${index}`}
-          className="flex gap-4"
+          className="flex min-w-0 gap-3 py-3 first:pt-0 last:pb-0 sm:gap-4"
         >
-          {/* Product Image */}
-          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0F19]">
+          <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0F19] sm:h-[72px] sm:w-[72px]">
             {item.image ? (
               <img
                 src={item.image}
@@ -23,51 +26,35 @@ function OrderItems({
                 className="h-full w-full object-cover"
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-xs text-slate-600">
+              <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] text-slate-500">
                 No image
               </div>
             )}
           </div>
 
-          {/* Product Info */}
           <div className="min-w-0 flex-1">
-            <h3 className="line-clamp-2 text-sm font-medium text-white">
+            <h3 className="break-words text-sm font-medium leading-5 text-white">
               {item.title}
             </h3>
             {item.attributes &&
               Object.entries(item.attributes).map(([name, value]) => (
-                <p key={name} className="mt-1 text-xs text-slate-400">
+                <p key={name} className="mt-1 break-words text-xs text-slate-400">
                   {name}: {value}
                 </p>
               ))}
             {item.sku && (
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 break-all text-xs text-slate-500">
                 SKU: {item.sku}
               </p>
             )}
-
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
-              <span>
-                Qty: {item.quantity}
-              </span>
-
-              <span>
-                ₹
-                {item.price.toLocaleString(
-                  "en-IN"
-                )}{" "}
-                each
-              </span>
-            </div>
+            <p className="mt-2 text-xs text-slate-400">
+              Qty {item.quantity} · {formatCurrency(item.price)} each
+            </p>
           </div>
 
-          {/* Subtotal */}
-          <div className="shrink-0 text-right">
-            <p className="text-sm font-semibold text-white">
-              ₹
-              {item.subtotal.toLocaleString(
-                "en-IN"
-              )}
+          <div className="max-w-[88px] shrink-0 pt-0.5 text-right sm:max-w-none">
+            <p className="text-sm font-semibold tabular-nums text-white">
+              {formatCurrency(item.subtotal)}
             </p>
           </div>
         </div>

@@ -6,7 +6,11 @@ import type {
   AdminOrder,
   AdminOrderStatus,
 } from "../../../api/adminOrderApi";
-import { formatInrAmount, formatStatusLabel } from "../orderFormatters";
+import {
+  formatInrAmount,
+  formatOrderReference,
+  formatStatusLabel,
+} from "../orderFormatters";
 
 interface OrderRowProps {
   order: AdminOrder;
@@ -68,7 +72,7 @@ function OrderRow({
 
       <td className="px-6 py-4">
         <span className="font-medium text-violet-400">
-          #{order._id.slice(-8).toUpperCase()}
+          {formatOrderReference(order._id)}
         </span>
       </td>
 

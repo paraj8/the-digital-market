@@ -262,7 +262,7 @@ const findPlacement = (
       (placement) => placement.z + placement.heightCm
     ),
   ])].sort((left, right) => left - right);
-
+  const candidates = [];
   for (const z of zCoordinates) {
     for (const y of yCoordinates) {
       for (const x of xCoordinates) {
@@ -292,17 +292,51 @@ const findPlacement = (
           }
           const support = supportsPlacement(candidate, placements, profile);
           if (support === null) continue;
-          return {
-            placement: {
-              ...candidate,
-              rotation: orientation.key,
-              supportedBy: support.supportedBy,
-              supportedLoadKg: 0,
-            },
+          const placement = {
+            ...candidate,
+            rotation: orientation.key,
+            supportedBy: support.supportedBy,
+            supportedLoadKg: 0,
           };
+          const occupiedLengthCm =
+            Math.max(
+              0,
+              ...placements.map((existing) => existing.x + existing.lengthCm),
+              placement.x + placement.lengthCm
+            );
+          const occupiedWidthCm =
+            Math.max(
+              0,
+              ...placements.map((existing) => existing.y + existing.widthCm),
+              placement.y + placement.widthCm
+            );
+          const occupiedHeightCm =
+            Math.max(
+              0,
+              ...placements.map((existing) => existing.z + existing.heightCm),
+              placement.z + placement.heightCm
+            );
+          candidates.push({
+            placement,
+            occupiedVolumeCm3:
+              occupiedLengthCm * occupiedWidthCm * occupiedHeightCm,
+            occupiedHeightCm,
+          });
         }
       }
     }
+  }
+  if (candidates.length > 0) {
+    const best = candidates.sort(
+      (left, right) =>
+        right.placement.z - left.placement.z ||
+        left.occupiedVolumeCm3 - right.occupiedVolumeCm3 ||
+        left.occupiedHeightCm - right.occupiedHeightCm ||
+        left.placement.x - right.placement.x ||
+        left.placement.y - right.placement.y ||
+        left.placement.rotation.localeCompare(right.placement.rotation)
+    )[0];
+    return { placement: best.placement };
   }
   return { noFit: true };
 };
@@ -314,6 +348,35 @@ const sortUnits = (units) =>
       right.weightKg - left.weightKg ||
       left.unitKey.localeCompare(right.unitKey)
   );
+
+const sortUnitSequences = (units) => {
+  const stable = [...units].sort(
+    (left, right) =>
+      left.unitKey.localeCompare(right.unitKey)
+  );
+  const byVolume = sortUnits(units);
+  const byWeight = [...units].sort(
+    (left, right) =>
+      right.weightKg - left.weightKg ||
+      right.volumeCm3 - left.volumeCm3 ||
+      left.unitKey.localeCompare(right.unitKey)
+  );
+  const byLongestSide = [...units].sort(
+    (left, right) =>
+      Math.max(right.lengthCm, right.widthCm, right.heightCm) -
+        Math.max(left.lengthCm, left.widthCm, left.heightCm) ||
+      right.volumeCm3 - left.volumeCm3 ||
+      left.unitKey.localeCompare(right.unitKey)
+  );
+  return [stable, byVolume, byWeight, byLongestSide].filter(
+    (sequence, index, all) =>
+      all.findIndex(
+        (candidate) =>
+          candidate.map((unit) => unit.unitKey).join("|") ===
+          sequence.map((unit) => unit.unitKey).join("|")
+      ) === index
+  );
+};
 
 const canUseProfile = (profile, group) => {
   if (!isProfileAvailable(profile, group.warehouseId)) return false;
@@ -436,55 +499,98 @@ const packIntoProfile = (units, profile, config, attempts) => {
   if (profileExternalLimitFailure(profile, config)) {
     return { placements: [], reason: "CARRIER_DIMENSION_LIMIT" };
   }
-  const placements = [];
-  let payloadWeightKg = 0;
-  let reason = "NO_GEOMETRIC_FIT";
-  for (const unit of sortUnits(units)) {
-    if (
-      payloadWeightKg + unit.weightKg >
-      Number(profile.maxPayloadWeightKg) + 1e-9
-    ) {
-      reason = "PROFILE_PAYLOAD_LIMIT";
-      continue;
-    }
-    const result = findPlacement(unit, placements, profile, attempts);
-    if (result.computationLimit) {
-      return { placements, reason: "COMPUTATION_LIMIT" };
-    }
-    if (!result.placement) {
-      if (profile.stackingAllowed !== true && placements.length > 0) {
-        reason = "STACKING_RESTRICTION";
+  const candidates = [];
+  for (const sequence of sortUnitSequences(units)) {
+    const placements = [];
+    let payloadWeightKg = 0;
+    let reason = "NO_GEOMETRIC_FIT";
+    for (const unit of sequence) {
+      if (
+        payloadWeightKg + unit.weightKg >
+        Number(profile.maxPayloadWeightKg) + 1e-9
+      ) {
+        reason = "PROFILE_PAYLOAD_LIMIT";
+        continue;
       }
-      continue;
+      const result = findPlacement(unit, placements, profile, attempts);
+      if (result.computationLimit) {
+        return { placements, reason: "COMPUTATION_LIMIT" };
+      }
+      if (!result.placement) {
+        if (profile.stackingAllowed !== true && placements.length > 0) {
+          reason = "STACKING_RESTRICTION";
+        }
+        continue;
+      }
+      if (
+        config &&
+        Number.isFinite(config.maxPackageWeightKg) &&
+        payloadWeightKg +
+          unit.weightKg +
+          Number(profile.emptyPackagingWeightKg) >
+          config.maxPackageWeightKg + 1e-9
+      ) {
+        reason = "CARRIER_WEIGHT_LIMIT";
+        continue;
+      }
+      if (result.placement.supportedBy !== null) {
+        propagateStackLoad(
+          placements,
+          result.placement,
+          result.placement.supportedBy
+        );
+      }
+      placements.push(result.placement);
+      payloadWeightKg += unit.weightKg;
     }
     if (
-      config &&
-      Number.isFinite(config.maxPackageWeightKg) &&
-      payloadWeightKg +
-        unit.weightKg +
-        Number(profile.emptyPackagingWeightKg) >
-        config.maxPackageWeightKg + 1e-9
+      profile.allowSingleItemPacking === false &&
+      placements.length === 1
     ) {
-      reason = "CARRIER_WEIGHT_LIMIT";
       continue;
     }
-    if (result.placement.supportedBy !== null) {
-      propagateStackLoad(
-        placements,
-        result.placement,
-        result.placement.supportedBy
-      );
-    }
-    placements.push(result.placement);
-    payloadWeightKg += unit.weightKg;
+    const external = dimensionsOf(profile.externalDimensionsCm);
+    const externalVolume = external.reduce((total, value) => total * value, 1);
+    const occupiedVolume = placements.reduce(
+      (total, placement) =>
+        total +
+        placement.lengthCm *
+          placement.widthCm *
+          placement.heightCm,
+      0
+    );
+    candidates.push({
+      placements,
+      payloadWeightKg,
+      reason,
+      occupiedVolume,
+      externalVolume,
+      key: placements
+        .map((placement) =>
+          [
+            placement.unit.unitKey,
+            placement.rotation,
+            placement.x,
+            placement.y,
+            placement.z,
+          ].join(":")
+        )
+        .sort()
+        .join("|"),
+    });
   }
-  if (
-    profile.allowSingleItemPacking === false &&
-    placements.length === 1
-  ) {
-    return { placements: [], reason: "SINGLE_ITEM_NOT_ALLOWED" };
-  }
-  return { placements, reason };
+  const deduplicated = candidates.filter(
+    (candidate, index, all) =>
+      all.findIndex((other) => other.key === candidate.key) === index
+  );
+  return deduplicated.sort(
+    (left, right) =>
+      right.placements.length - left.placements.length ||
+      left.externalVolume - right.externalVolume ||
+      right.occupiedVolume - left.occupiedVolume ||
+      left.payloadWeightKg - right.payloadWeightKg ||
+      left.key.localeCompare(right.key)
+  )[0] || { placements: [], reason: "NO_GEOMETRIC_FIT" };
 };
 
 const contentsFromPlacements = (placements) => {
@@ -564,23 +670,97 @@ const buildSafeDefaultPackages = (groups, config, attempts) => {
       }
       const placements = [];
       let payloadWeightKg = 0;
-      for (const unit of sortUnits(remaining)) {
-        const result = findPlacement(
-          unit,
-          placements,
-          virtualProfile,
-          attempts
-        );
-        if (!result.placement) continue;
+      let selectedSequence = null;
+      const safeCandidates = [];
+      for (const sequence of sortUnitSequences(remaining)) {
+        const candidatePlacements = [];
+        let candidatePayloadWeightKg = 0;
+        for (const unit of sequence) {
+          const result = findPlacement(
+            unit,
+            candidatePlacements,
+            virtualProfile,
+            attempts
+          );
+          if (!result.placement) continue;
+          if (
+            candidatePayloadWeightKg + unit.weightKg +
+            Number(config?.packagingWeightOverheadKg || 0) >
+            config?.maxPackageWeightKg + 1e-9
+          ) {
+            continue;
+          }
+          if (result.placement.supportedBy !== null) {
+            propagateStackLoad(
+              candidatePlacements,
+              result.placement,
+              result.placement.supportedBy
+            );
+          }
+          candidatePlacements.push(result.placement);
+          candidatePayloadWeightKg += unit.weightKg;
+        }
+        if (candidatePlacements.length === 0) continue;
+        const lengthCm =
+          Math.max(...candidatePlacements.map((placement) =>
+            placement.x + placement.lengthCm
+          )) + 2 * overheadCm;
+        const widthCm =
+          Math.max(...candidatePlacements.map((placement) =>
+            placement.y + placement.widthCm
+          )) + 2 * overheadCm;
+        const heightCm =
+          Math.max(...candidatePlacements.map((placement) =>
+            placement.z + placement.heightCm
+          )) + 2 * overheadCm;
         if (
-          payloadWeightKg + unit.weightKg +
-          Number(config?.packagingWeightOverheadKg || 0) >
-          config?.maxPackageWeightKg + 1e-9
+          lengthCm > config.maxPackageLengthCm ||
+          widthCm > config.maxPackageWidthCm ||
+          heightCm > config.maxPackageHeightCm
         ) {
           continue;
         }
-        placements.push(result.placement);
-        payloadWeightKg += unit.weightKg;
+        const tareKg = Number(config?.packagingWeightOverheadKg || 0);
+        const actualWeightKg = candidatePayloadWeightKg + tareKg;
+        const volumeCm3 = lengthCm * widthCm * heightCm;
+        const volumetricWeightKg =
+          volumeCm3 / config.volumetricDivisorCm3PerKg;
+        const chargeableWeightKg = Math.max(actualWeightKg, volumetricWeightKg);
+        safeCandidates.push({
+          placements: candidatePlacements,
+          payloadWeightKg: candidatePayloadWeightKg,
+          lengthCm,
+          widthCm,
+          heightCm,
+          volumeCm3,
+          actualWeightKg,
+          chargeableWeightKg,
+        });
+      }
+      const selectedCandidate = safeCandidates.sort(
+        (left, right) =>
+          left.chargeableWeightKg - right.chargeableWeightKg ||
+          left.volumeCm3 - right.volumeCm3 ||
+          left.lengthCm - right.lengthCm ||
+          left.widthCm - right.widthCm ||
+          left.heightCm - right.heightCm ||
+          left.placements
+            .map((placement) => placement.unit.unitKey)
+            .sort()
+            .join("|")
+            .localeCompare(
+              right.placements
+                .map((placement) => placement.unit.unitKey)
+                .sort()
+                .join("|")
+            )
+      )[0];
+      if (selectedCandidate) {
+        selectedSequence = selectedCandidate.placements;
+        payloadWeightKg = selectedCandidate.payloadWeightKg;
+      }
+      if (selectedSequence) {
+        placements.push(...selectedSequence);
       }
       if (placements.length === 0) {
         const unit = remaining[0];
@@ -638,9 +818,23 @@ const buildSafeDefaultPackages = (groups, config, attempts) => {
         packagingProfileSnapshot: null,
         contents: contentsFromPlacements(placements),
         placements: placements.map((placement) => ({
+          placementId: `package-${packages.length + 1}:unit-${placement.unit.unitKey}`,
+          packageId: `package-${packages.length + 1}`,
           orderItemIndex: placement.unit.orderItemIndex,
           productId: placement.unit.productId,
           variantId: placement.unit.variantId,
+          productName: placement.unit.productName,
+          sku: placement.unit.sku,
+          originalDimensionsCm: {
+            lengthCm: placement.unit.lengthCm,
+            widthCm: placement.unit.widthCm,
+            heightCm: placement.unit.heightCm,
+          },
+          orientedDimensionsCm: {
+            lengthCm: placement.lengthCm,
+            widthCm: placement.widthCm,
+            heightCm: placement.heightCm,
+          },
           xCm: placement.x,
           yCm: placement.y,
           zCm: placement.z,
@@ -648,7 +842,34 @@ const buildSafeDefaultPackages = (groups, config, attempts) => {
           widthCm: placement.widthCm,
           heightCm: placement.heightCm,
           rotation: placement.rotation,
+          orientation: placement.rotation,
+          weightKg: placement.unit.weightKg,
         })),
+        internalDimensionsCm: {
+          lengthCm: lengthCm - 2 * overheadCm,
+          widthCm: widthCm - 2 * overheadCm,
+          heightCm: heightCm - 2 * overheadCm,
+        },
+        occupiedProductVolumeCm3: placements.reduce(
+          (total, placement) =>
+            total +
+            placement.lengthCm *
+              placement.widthCm *
+              placement.heightCm,
+          0
+        ),
+        spaceUtilizationPercent:
+          Math.max(0,
+            (placements.reduce(
+              (total, placement) =>
+                total +
+                placement.lengthCm *
+                  placement.widthCm *
+                  placement.heightCm,
+              0
+            ) / volumeCm3) * 100
+          ),
+        packingStrategy: "safe_default_3d",
         productPayloadWeightKg: payloadWeightKg,
         packagingTareWeightKg: tareKg,
         actualWeightKg,
@@ -878,6 +1099,12 @@ const buildConsolidatedPackagePlan = ({
           ? String(allocation.variantId)
           : null,
         sku: String(allocation.sku || ""),
+        productName: String(
+          allocation.productName ||
+          allocation.product?.title ||
+          allocation.name ||
+          ""
+        ),
         warehouseId: String(allocation.warehouseId || ""),
         warehouseName: allocation.warehouseName || "",
         warehouseCode: allocation.warehouseCode || "",
@@ -1040,6 +1267,34 @@ const buildConsolidatedPackagePlan = ({
         .sort(
           (left, right) =>
             right.placements.length - left.placements.length ||
+            (() => {
+              const leftPayload = left.placements.reduce(
+                (total, placement) => total + placement.unit.weightKg,
+                0
+              );
+              const rightPayload = right.placements.reduce(
+                (total, placement) => total + placement.unit.weightKg,
+                0
+              );
+              const leftExternal = dimensionsOf(left.profile.externalDimensionsCm);
+              const rightExternal = dimensionsOf(right.profile.externalDimensionsCm);
+              const leftVolume = leftExternal.reduce((total, value) => total * value, 1);
+              const rightVolume = rightExternal.reduce((total, value) => total * value, 1);
+              const divisor =
+                Number.isFinite(config?.volumetricDivisorCm3PerKg) &&
+                config.volumetricDivisorCm3PerKg > 0
+                  ? config.volumetricDivisorCm3PerKg
+                  : 5000;
+              const leftChargeable = Math.max(
+                leftPayload + Number(left.profile.emptyPackagingWeightKg),
+                leftVolume / divisor
+              );
+              const rightChargeable = Math.max(
+                rightPayload + Number(right.profile.emptyPackagingWeightKg),
+                rightVolume / divisor
+              );
+              return leftChargeable - rightChargeable;
+            })() ||
             dimensionsOf(left.profile.externalDimensionsCm).reduce(
               (a, b) => a * b,
               1
@@ -1091,6 +1346,7 @@ const buildConsolidatedPackagePlan = ({
       const actualWeightKg =
         payloadWeightKg + Number(best.profile.emptyPackagingWeightKg);
       const external = dimensionsOf(best.profile.externalDimensionsCm);
+      const internal = dimensionsOf(best.profile.internalDimensionsCm);
       const volumeCm3 = external.reduce((total, dimension) => total * dimension, 1);
       const volumetricWeightKg =
         Number.isFinite(config?.volumetricDivisorCm3PerKg) &&
@@ -1106,9 +1362,23 @@ const buildConsolidatedPackagePlan = ({
         packagingProfileSnapshot: packageSnapshot(best.profile),
         contents: contentsFromPlacements(best.placements),
         placements: best.placements.map((placement) => ({
+          placementId: `package-${packages.length + 1}:unit-${placement.unit.unitKey}`,
+          packageId: `package-${packages.length + 1}`,
           orderItemIndex: placement.unit.orderItemIndex,
           productId: placement.unit.productId,
           variantId: placement.unit.variantId,
+          productName: placement.unit.productName,
+          sku: placement.unit.sku,
+          originalDimensionsCm: {
+            lengthCm: placement.unit.lengthCm,
+            widthCm: placement.unit.widthCm,
+            heightCm: placement.unit.heightCm,
+          },
+          orientedDimensionsCm: {
+            lengthCm: placement.lengthCm,
+            widthCm: placement.widthCm,
+            heightCm: placement.heightCm,
+          },
           xCm: placement.x,
           yCm: placement.y,
           zCm: placement.z,
@@ -1116,7 +1386,32 @@ const buildConsolidatedPackagePlan = ({
           widthCm: placement.widthCm,
           heightCm: placement.heightCm,
           rotation: placement.rotation,
+          orientation: placement.rotation,
+          weightKg: placement.unit.weightKg,
         })),
+        internalDimensionsCm: {
+          lengthCm: internal[0],
+          widthCm: internal[1],
+          heightCm: internal[2],
+        },
+        occupiedProductVolumeCm3: best.placements.reduce(
+          (total, placement) =>
+            total +
+            placement.lengthCm *
+              placement.widthCm *
+              placement.heightCm,
+          0
+        ),
+        spaceUtilizationPercent:
+          (best.placements.reduce(
+            (total, placement) =>
+              total +
+              placement.lengthCm *
+                placement.widthCm *
+                placement.heightCm,
+            0
+          ) / volumeCm3) * 100,
+        packingStrategy: "verified_profile_3d",
         productPayloadWeightKg: payloadWeightKg,
         packagingTareWeightKg: Number(best.profile.emptyPackagingWeightKg),
         actualWeightKg,

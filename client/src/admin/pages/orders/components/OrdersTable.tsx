@@ -3,7 +3,11 @@ import { useState } from "react";
 import OrderRow from "./OrderRow";
 import OrderStatusBadge from "./OrderStatusBadge";
 import OrderActionsMenu from "./OrderActionsMenu";
-import { formatInrAmount, formatStatusLabel } from "../orderFormatters";
+import {
+  formatInrAmount,
+  formatOrderReference,
+  formatStatusLabel,
+} from "../orderFormatters";
 
 import type {
   AdminOrder,
@@ -64,7 +68,7 @@ function OrdersTable({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-medium text-violet-300">
-                    #{order._id.slice(-8).toUpperCase()}
+                    {formatOrderReference(order._id)}
                   </p>
                   <p className="mt-1 truncate text-sm font-medium text-white">
                     {order.user?.fullName ?? "Unknown Customer"}

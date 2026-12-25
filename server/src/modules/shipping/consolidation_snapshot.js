@@ -172,6 +172,80 @@ const buildConsolidatedPackageSnapshot = ({ plan, allocations }) => {
       heightCm: Number(plannedPackage.heightCm),
       volumeCm3: Number(plannedPackage.volumeCm3),
       contents,
+      ...(Array.isArray(plannedPackage.placements)
+        ? {
+            placements: plannedPackage.placements.map((placement) => ({
+              placementId: String(
+                placement.placementId ||
+                `package-${plannedPackage.packageNumber || packageIndex + 1}:unit-${placement.orderItemIndex}`
+              ),
+              packageId: String(
+                placement.packageId ||
+                `package-${plannedPackage.packageNumber || packageIndex + 1}`
+              ),
+              orderItemIndex: Number(placement.orderItemIndex),
+              productId: placement.productId,
+              variantId: placement.variantId || null,
+              productName: String(placement.productName || ""),
+              sku: String(placement.sku || ""),
+              originalDimensionsCm: {
+                lengthCm: Number(
+                  placement.originalDimensionsCm?.lengthCm ??
+                  placement.unitLengthCm ??
+                  0
+                ),
+                widthCm: Number(
+                  placement.originalDimensionsCm?.widthCm ??
+                  placement.unitWidthCm ??
+                  0
+                ),
+                heightCm: Number(
+                  placement.originalDimensionsCm?.heightCm ??
+                  placement.unitHeightCm ??
+                  0
+                ),
+              },
+              orientedDimensionsCm: {
+                lengthCm: Number(
+                  placement.orientedDimensionsCm?.lengthCm ??
+                  placement.lengthCm
+                ),
+                widthCm: Number(
+                  placement.orientedDimensionsCm?.widthCm ??
+                  placement.widthCm
+                ),
+                heightCm: Number(
+                  placement.orientedDimensionsCm?.heightCm ??
+                  placement.heightCm
+                ),
+              },
+              xCm: Number(placement.xCm ?? 0),
+              yCm: Number(placement.yCm ?? 0),
+              zCm: Number(placement.zCm ?? 0),
+              orientation: String(
+                placement.orientation ||
+                placement.rotation ||
+                "012"
+              ),
+              weightKg: Number(
+                placement.weightKg ??
+                plannedPackage.actualWeightKg
+              ),
+            })),
+          }
+        : {}),
+      ...(plannedPackage.internalDimensionsCm
+        ? { internalDimensionsCm: plannedPackage.internalDimensionsCm }
+        : {}),
+      ...(Number.isFinite(plannedPackage.occupiedProductVolumeCm3)
+        ? { occupiedProductVolumeCm3: plannedPackage.occupiedProductVolumeCm3 }
+        : {}),
+      ...(Number.isFinite(plannedPackage.spaceUtilizationPercent)
+        ? { spaceUtilizationPercent: plannedPackage.spaceUtilizationPercent }
+        : {}),
+      ...(plannedPackage.packingStrategy
+        ? { packingStrategy: plannedPackage.packingStrategy }
+        : {}),
       packagingProfileSnapshot: {
         profileId: profile.profileId || null,
         code: String(profile.code),

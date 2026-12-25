@@ -97,6 +97,75 @@ export interface AdminOrder {
   additionalDiscount?: number;
   shippingCharge: number;
   customerShippingCharge?: number;
+  shippingQuoteSnapshot?: {
+    quotedCourierCost: { amount: number | null; currency: string | null };
+    customerShippingCharge: number;
+    packages: {
+      packageNumber: number;
+      warehouseId: string;
+      shippingChargeType?: "free" | "charge";
+      quantity?: number;
+      actualWeightKg: number;
+      volumetricWeightKg: number;
+      chargeableWeightKg: number;
+      lengthCm: number;
+      widthCm: number;
+      heightCm: number;
+      volumeCm3: number;
+      contents?: {
+        orderItemIndex: number;
+        productId: string;
+        variantId: string | null;
+        sku: string;
+        quantity: number;
+        unitWeightKg: number;
+        unitLengthCm: number;
+        unitWidthCm: number;
+        unitHeightCm: number;
+      }[];
+      placements?: Array<{
+        placementId: string;
+        packageId: string;
+        orderItemIndex: number;
+        productId: string;
+        variantId: string | null;
+        productName: string;
+        sku: string;
+        originalDimensionsCm: {
+          lengthCm: number;
+          widthCm: number;
+          heightCm: number;
+        };
+        orientedDimensionsCm: {
+          lengthCm: number;
+          widthCm: number;
+          heightCm: number;
+        };
+        xCm: number;
+        yCm: number;
+        zCm: number;
+        orientation: string;
+        weightKg: number;
+      }>;
+      packagingProfileSnapshot?: {
+        code: string;
+        name: string;
+        externalDimensionsCm: {
+          lengthCm: number;
+          widthCm: number;
+          heightCm: number;
+        };
+      };
+      internalDimensionsCm?: {
+        lengthCm: number;
+        widthCm: number;
+        heightCm: number;
+      };
+      occupiedProductVolumeCm3?: number;
+      spaceUtilizationPercent?: number;
+      packingStrategy?: string;
+    }[];
+  } | null;
   tax: number;
   totalAmount: number;
 

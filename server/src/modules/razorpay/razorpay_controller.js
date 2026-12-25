@@ -58,6 +58,8 @@ const verifyPayment = async (req, res) => {
         application_order_status: order.orderStatus,
         application_payment_status: order.paymentStatus,
         application_fulfilment_status: order.fulfilmentStatus,
+        order_amount: order.totalAmount,
+        payment_method: "Razorpay",
       },
     });
   } catch (error) {
@@ -126,6 +128,8 @@ const getStatus = async (req, res) => {
         application_fulfilment_status: order.fulfilmentStatus,
         razorpay_order_id: order.razorpayOrderId,
         razorpay_payment_id: order.razorpayPaymentId,
+        order_amount: order.totalAmount,
+        payment_method: "Razorpay",
       },
     });
   } catch (error) {

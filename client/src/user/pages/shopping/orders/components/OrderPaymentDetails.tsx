@@ -22,19 +22,19 @@ function OrderPaymentDetails({
   };
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-[#111827] p-5">
-      <h2 className="text-lg font-semibold text-white">
-        Payment Details
+    <section className="rounded-2xl border border-white/10 bg-[#111827] p-4 sm:p-5">
+      <h2 className="text-base font-semibold text-white sm:text-lg">
+        Payment
       </h2>
 
-      <div className="mt-5 space-y-4">
+      <div className="mt-3 space-y-3">
         {/* Payment Method */}
         <div className="flex items-center justify-between gap-4">
           <span className="text-sm text-slate-400">
             Payment Method
           </span>
 
-          <span className="text-sm font-medium text-white">
+          <span className="text-right text-sm font-medium text-white">
             {order.paymentMethod}
           </span>
         </div>
@@ -56,38 +56,8 @@ function OrderPaymentDetails({
           </span>
         </div>
 
-        {/* Order ID */}
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-sm text-slate-400">
-            Order ID
-          </span>
-
-          <span className="max-w-[200px] truncate font-mono text-xs text-slate-300">
-            #{order._id}
-          </span>
-        </div>
-
-        {/* Order Date */}
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-sm text-slate-400">
-            Order Date
-          </span>
-
-          <span className="text-sm text-slate-300">
-            {new Date(
-              order.createdAt
-            ).toLocaleDateString(
-              "en-IN",
-              {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              }
-            )}
-          </span>
-        </div>
       </div>
-    </div>
+    </section>
   );
 }
 

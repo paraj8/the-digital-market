@@ -31,6 +31,7 @@ interface PaymentStatusCardProps {
     | {
         order_id?: string;
         order_amount?: number;
+        payment_method?: string;
       }
     | null;
 
@@ -99,9 +100,7 @@ function PaymentStatusCard({
   ====================================
   */
 
-  const displayOrderId =
-    payment?.order_id ||
-    orderId;
+  const displayOrderId = orderId;
 
   const displayAmount =
     payment?.order_amount;
@@ -265,6 +264,10 @@ function PaymentStatusCard({
         <PaymentStatusDetails
           orderId={displayOrderId}
           amount={displayAmount}
+          paymentMethod={
+            payment?.payment_method ||
+            (payment?.order_id ? "Razorpay" : "CashFree")
+          }
           status={normalizedStatus}
           reconciliationRequired={reconciliationRequired}
         />

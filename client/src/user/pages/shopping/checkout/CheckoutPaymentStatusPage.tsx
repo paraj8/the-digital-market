@@ -66,9 +66,17 @@ function CheckoutPaymentStatusPage() {
               razorpayStatus.payment.razorpay_order_id ??
               orderId ??
               undefined,
+            order_amount:
+              razorpayStatus.payment.order_amount ??
+              undefined,
+            payment_method:
+              razorpayStatus.payment.payment_method ??
+              "Razorpay",
           }
         : null
-      : payment;
+      : payment
+        ? { ...payment, payment_method: "CashFree" }
+        : null;
   const activePending =
     isRazorpay
       ? razorpayStatus.isPending
@@ -150,8 +158,10 @@ function CheckoutPaymentStatusPage() {
 
   const handleViewOrder =
     useCallback(() => {
-      navigate("/orders");
-    }, [navigate]);
+      if (orderId) {
+        navigate(`/orders/${orderId}`);
+      }
+    }, [navigate, orderId]);
 
   /*
   ====================================

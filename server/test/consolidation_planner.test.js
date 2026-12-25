@@ -611,6 +611,163 @@ test("planner output is deterministic and does not claim global optimality", () 
   assert.equal(first.globallyOptimal, false);
 });
 
+test("profile-free packing selects vertical stacking for controller and polybag", () => {
+  const result = plan(
+    [
+      makeItem({
+        productId: "controller",
+        sku: "CONTROLLER",
+        quantity: 1,
+        measurements: {
+          weightKg: 0.2,
+          lengthCm: 10,
+          widthCm: 10,
+          heightCm: 10,
+        },
+        packingPolicy: makePolicy({
+          rotationPolicy: "fixed",
+          stackingAllowed: true,
+          maxStackLoadKg: 5,
+        }),
+      }),
+      makeItem({
+        orderItemIndex: 1,
+        productId: "meesho-polybag",
+        sku: "MEESHO-6X8",
+        quantity: 1,
+        measurements: {
+          weightKg: 0.099,
+          lengthCm: 16,
+          widthCm: 14,
+          heightCm: 2,
+        },
+        packingPolicy: makePolicy({
+          rotationPolicy: "fixed",
+          stackingAllowed: true,
+          maxStackLoadKg: 5,
+        }),
+      }),
+    ],
+    [],
+    {
+      config: {
+        ...config,
+        dimensionOverheadCm: 1,
+        packagingWeightOverheadKg: 0.05,
+      },
+    }
+  );
+
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 1);
+  assert.deepEqual(
+    [
+      result.packages[0].lengthCm,
+      result.packages[0].widthCm,
+      result.packages[0].heightCm,
+    ],
+    [18, 16, 14]
+  );
+  assert.equal(result.packages[0].volumetricWeightKg, 4032 / 5000);
+});
+
+test("optimizes the game controller and Meesho polybag into a smaller stacked profile", () => {
+  const result = plan(
+    [
+      makeItem({
+        productId: "controller",
+        sku: "CONTROLLER",
+        quantity: 1,
+        measurements: {
+          weightKg: 0.2,
+          lengthCm: 10,
+          widthCm: 10,
+          heightCm: 10,
+        },
+        packingPolicy: makePolicy({
+          rotationPolicy: "any_orthogonal",
+          stackingAllowed: true,
+          maxStackLoadKg: 0.5,
+        }),
+      }),
+      makeItem({
+        orderItemIndex: 1,
+        productId: "meesho-polybag",
+        variantId: "polybag-1",
+        sku: "MEESHO-6X8",
+        quantity: 1,
+        measurements: {
+          weightKg: 0.099,
+          lengthCm: 16,
+          widthCm: 14,
+          heightCm: 2,
+        },
+        packingPolicy: makePolicy({
+          mode: "compatible_class",
+          className: "polybag",
+          rotationPolicy: "any_orthogonal",
+          stackingAllowed: true,
+          maxStackLoadKg: 0.3,
+        }),
+      }),
+    ],
+    [
+      makeProfile({
+        internalDimensionsCm: {
+          lengthCm: 16,
+          widthCm: 14,
+          heightCm: 12,
+        },
+        externalDimensionsCm: {
+          lengthCm: 18,
+          widthCm: 16,
+          heightCm: 14,
+        },
+        emptyPackagingWeightKg: 0.05,
+        rotationPolicy: "any_orthogonal",
+        stackingAllowed: true,
+      }),
+    ]
+  );
+
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 1);
+  assert.deepEqual(
+    [
+      result.packages[0].lengthCm,
+      result.packages[0].widthCm,
+      result.packages[0].heightCm,
+    ],
+    [18, 16, 14]
+  );
+  assert.ok(result.packages[0].placements.length >= 2);
+  assert.ok(
+    result.packages[0].placements.every(
+      (placement) =>
+        placement.xCm >= 0 &&
+        placement.yCm >= 0 &&
+        placement.zCm >= 0 &&
+        placement.xCm + placement.orientedDimensionsCm.lengthCm <= 16 &&
+        placement.yCm + placement.orientedDimensionsCm.widthCm <= 14 &&
+        placement.zCm + placement.orientedDimensionsCm.heightCm <= 12
+    )
+  );
+  const polybag = result.packages[0].placements.find(
+    (placement) => placement.sku === "MEESHO-6X8"
+  );
+  const controller = result.packages[0].placements.find(
+    (placement) => placement.sku === "CONTROLLER"
+  );
+  assert.ok(polybag);
+  assert.ok(controller);
+  assert.ok(
+    polybag.zCm === 0 ||
+    polybag.zCm + polybag.orientedDimensionsCm.heightCm ===
+      controller.zCm
+  );
+  assert.match(result.packages[0].packingStrategy, /profile_3d/);
+});
+
 test("bounds quantity expansion before allocating unit objects", () => {
   const result = plan(
     [makeItem({ quantity: MAX_EXPANDED_UNITS + 1 })],
