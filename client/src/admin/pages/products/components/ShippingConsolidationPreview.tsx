@@ -1,6 +1,10 @@
 import { isAxiosError } from "axios";
 import { useState, type FormEvent } from "react";
+const Package3DViewer = lazy(() =>
+  import("../../../components/Package3DViewer")
+);
 import { useMutation } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import {
   previewShippingConsolidation,
   type ConsolidationPreviewInput,
@@ -225,9 +229,21 @@ const StrategyResult = ({
           productId?: string;
           variantId?: string | null;
           quantity?: number;
+          unitLengthCm?: number;
+          unitWidthCm?: number;
+          unitHeightCm?: number;
         }>;
         orderItemIndex?: number;
         quantity?: number;
+        placements?: Array<{
+          lengthCm: number;
+          widthCm: number;
+          heightCm: number;
+          rotation?: string;
+          xCm: number;
+          yCm: number;
+          zCm: number;
+        }>;
         productPayloadWeightKg?: number;
         packagingTareWeightKg?: number;
         actualWeightKg?: number;
@@ -236,7 +252,35 @@ const StrategyResult = ({
         lengthCm?: number;
         widthCm?: number;
         heightCm?: number;
+        volumeCm3?: number;
       };
+      const combinedProductDimensions = pkg.placements?.length
+        ? {
+            lengthCm: Math.max(...pkg.placements.map((placement) =>
+              placement.xCm + placement.lengthCm
+            )),
+            widthCm: Math.max(...pkg.placements.map((placement) =>
+              placement.yCm + placement.widthCm
+            )),
+            heightCm: Math.max(...pkg.placements.map((placement) =>
+              placement.zCm + placement.heightCm
+            )),
+          }
+        : null;
+      const individualVolume =
+        pkg.contents?.reduce(
+          (total, content) =>
+            total +
+            (content.unitLengthCm ?? 0) *
+            (content.unitWidthCm ?? 0) *
+            (content.unitHeightCm ?? 0) *
+            (content.quantity ?? 1),
+          0
+        ) ?? null;
+      const volumeSavings =
+        individualVolume !== null
+          ? individualVolume - (pkg.volumeCm3 ?? 0)
+          : null;
       return (
         <article
           key={`${pkg.packageNumber ?? index}:${pkg.warehouseId ?? ""}`}
@@ -264,6 +308,27 @@ const StrategyResult = ({
           ) : (
             <p className="text-xs text-gray-300">
               Order item {pkg.orderItemIndex ?? "—"} × {pkg.quantity ?? 1}
+            </p>
+          )}
+          {pkg.contents?.map((content, contentIndex) => (
+            <p
+              key={`dimensions:${content.sku}:${contentIndex}`}
+              className="text-xs text-gray-400"
+            >
+              Original {content.sku || content.productId || "Item"} dimensions:{" "}
+              {content.unitLengthCm ?? "—"} × {content.unitWidthCm ?? "—"} ×{" "}
+              {content.unitHeightCm ?? "—"} cm
+              {pkg.placements?.[contentIndex]?.rotation
+                ? ` · orientation ${pkg.placements[contentIndex].rotation}`
+                : ""}
+            </p>
+          ))}
+          {combinedProductDimensions && (
+            <p className="text-xs text-gray-300">
+              Combined product dimensions:{" "}
+              {combinedProductDimensions.lengthCm} ×{" "}
+              {combinedProductDimensions.widthCm} ×{" "}
+              {combinedProductDimensions.heightCm} cm
             </p>
           )}
           <dl className="grid gap-2 text-xs sm:grid-cols-2">
@@ -298,10 +363,45 @@ const StrategyResult = ({
                 {displayDimensions(pkg)}
               </dd>
             </div>
+            {volumeSavings !== null && (
+              <div className="sm:col-span-2">
+                <dt className="text-gray-500">Volume savings vs individual units</dt>
+                <dd className="mt-0.5 text-gray-200">
+                  {volumeSavings >= 0
+                    ? `${new Intl.NumberFormat(undefined, {
+                        maximumFractionDigits: 2,
+                      }).format(volumeSavings)} cm³`
+                    : "None in this parcel"}
+                </dd>
+              </div>
+            )}
           </dl>
         </article>
       );
     })}
+    {strategy.ready && strategy.packages.length > 0 && (
+      <div className="mt-4">
+        <Suspense
+          fallback={
+            <p className="text-xs text-gray-400">Loading 3D package viewer...</p>
+          }
+        >
+          <Package3DViewer
+            packages={strategy.packages
+              .filter((pkg) => pkg.lengthCm > 0 && pkg.widthCm > 0 && pkg.heightCm > 0)
+              .map((pkg) => ({
+                packageNumber: pkg.packageNumber,
+                lengthCm: pkg.lengthCm,
+                widthCm: pkg.widthCm,
+                heightCm: pkg.heightCm,
+                internalDimensionsCm: pkg.packagingProfileSnapshot?.internalDimensionsCm,
+                placements: pkg.placements,
+                contents: pkg.contents,
+              }))}
+          />
+        </Suspense>
+      </div>
+    )}
     {strategy.splitReasons?.map((reason, index) => (
       <p
         key={`${String(reason.reason)}:${index}`}

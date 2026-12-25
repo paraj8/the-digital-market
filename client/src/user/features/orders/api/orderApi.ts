@@ -37,7 +37,8 @@ export interface OrderSummary {
     | "refunded";
 
   paymentMethod:
-    | "CashFree";
+    | "CashFree"
+    | "Razorpay";
 
   createdAt: string;
 }

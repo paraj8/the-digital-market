@@ -5,10 +5,15 @@ import {
   formatCurrencyAmount,
   formatInrAmount,
   formatPackageWeight,
+  formatOrderReference,
   formatStatusLabel,
 } from "./orderFormatters";
 
 describe("order formatters", () => {
+  it("uses a consistent human-readable order reference", () => {
+    expect(formatOrderReference("695f1234567890abcdef82780fd4"))
+      .toBe("#82780FD4");
+  });
   it("renders readable status labels and INR amounts", () => {
     expect(formatStatusLabel("booking_unknown")).toBe(
       "Shipment confirmation required"

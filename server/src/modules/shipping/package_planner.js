@@ -2,6 +2,108 @@ const { ShippingError } = require("./shipping_errors");
 const {
   isMeasurementVerificationCurrent,
 } = require("./measurement_verification");
+const {
+  getEffectivePackingPolicy,
+  isPackingPolicyVerified,
+} = require("./shipping_packing_policy");
+
+const ROTATIONS = {
+  fixed: [[0, 1, 2]],
+  base: [[0, 1, 2], [1, 0, 2]],
+  any_orthogonal: [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ],
+};
+
+const buildStackedDimensions = (
+  items,
+  {
+    stackingAxis = 2,
+    rotationPolicy = "any_orthogonal",
+  } = {}
+) => {
+  if (!["fixed", "base", "any_orthogonal"].includes(rotationPolicy)) {
+    return null;
+  }
+  if (!Array.isArray(items) || items.length === 0 ||
+      !Number.isInteger(stackingAxis) || stackingAxis < 0 || stackingAxis > 2) {
+    return null;
+  }
+
+  const axes = [...ROTATIONS[rotationPolicy]];
+  let lengthCm = 0;
+  let widthCm = 0;
+  let heightCm = 0;
+  const orientations = [];
+
+  for (const item of items) {
+    const dimensions = [Number(item.lengthCm), Number(item.widthCm), Number(item.heightCm)];
+    if (!dimensions.every((dimension) => Number.isFinite(dimension) && dimension > 0)) {
+      return null;
+    }
+    const unique = new Map();
+    for (const order of axes) {
+      const candidate = order.map((index) => dimensions[index]);
+      unique.set(candidate.join(","), candidate);
+    }
+    const permitted = [...unique.values()];
+    const selected = permitted.sort((left, right) => {
+      if (stackingAxis === 0) {
+        return (
+          left[0] - right[0] ||
+          right[1] - left[1] ||
+          right[2] - left[2] ||
+          left.join(",").localeCompare(right.join(","))
+        );
+      }
+      if (stackingAxis === 1) {
+        return (
+          left[1] - right[1] ||
+          right[0] - left[0] ||
+          right[2] - left[2] ||
+          left.join(",").localeCompare(right.join(","))
+        );
+      }
+      return (
+        left[2] - right[2] ||
+        right[0] - left[0] ||
+        right[1] - left[1] ||
+        left.join(",").localeCompare(right.join(","))
+      );
+    })[0];
+    orientations.push(selected);
+  }
+
+  const stackingIndexValues = orientations.map((orientation) => orientation[stackingAxis]);
+  if (stackingAxis === 0) {
+    lengthCm = stackingIndexValues.reduce((total, value) => total + value, 0);
+    widthCm = Math.max(...orientations.map((orientation) => orientation[1]));
+    heightCm = Math.max(...orientations.map((orientation) => orientation[2]));
+  } else if (stackingAxis === 1) {
+    lengthCm = Math.max(...orientations.map((orientation) => orientation[0]));
+    widthCm = stackingIndexValues.reduce((total, value) => total + value, 0);
+    heightCm = Math.max(...orientations.map((orientation) => orientation[2]));
+  } else {
+    lengthCm = Math.max(...orientations.map((orientation) => orientation[0]));
+    widthCm = Math.max(...orientations.map((orientation) => orientation[1]));
+    heightCm = stackingIndexValues.reduce((total, value) => total + value, 0);
+  }
+  const volumeCm3 = lengthCm * widthCm * heightCm;
+  return {
+    lengthCm,
+    widthCm,
+    heightCm,
+    volumeCm3,
+    stackingAxis:
+      stackingAxis === 0 ? "length" : stackingAxis === 1 ? "width" : "height",
+    orientations,
+  };
+};
 
 const resolveVariantShippingMeasurements = (product, variantId = null) => {
   const variant = variantId
@@ -153,10 +255,7 @@ const buildPackagePlan = (allocations, config) => {
       );
     }
 
-    const maximumQuantityByLength = Math.floor(
-      (config.maxPackageLengthCm - 2 * config.dimensionOverheadCm) /
-        measurements.length
-    );
+    const maximumQuantityByLength = 100;
     const maximumQuantityByWeight = Math.floor(
       (config.maxPackageWeightKg - config.packagingWeightOverheadKg) /
         measurements.weight
@@ -195,16 +294,92 @@ const buildPackagePlan = (allocations, config) => {
         remainingQuantity,
         maximumQuantityPerPackage
       );
-      const dimensions = {
+      const unitItems = Array.from({ length: quantity }, () => ({
+        lengthCm: measurements.length,
+        widthCm: measurements.width,
+        heightCm: measurements.height,
+      }));
+      const policy = getEffectivePackingPolicy(product, allocation.variantId
+        ? resolveVariantShippingMeasurements(product, allocation.variantId).variant
+        : null);
+      const stackingVerified =
+        policy?.stackingAllowed === true &&
+        isPackingPolicyVerified(policy, {
+          weight: measurements.weight,
+          length: measurements.length,
+          width: measurements.width,
+          height: measurements.height,
+        });
+      const candidateDimensions = [];
+      if (stackingVerified) {
+        for (const stackingAxis of [0, 1, 2]) {
+          const candidate = buildStackedDimensions(unitItems, {
+            stackingAxis,
+            rotationPolicy: policy.rotationPolicy || "fixed",
+          });
+          if (candidate) {
+            candidateDimensions.push({
+              lengthCm: candidate.lengthCm + 2 * config.dimensionOverheadCm,
+              widthCm: candidate.widthCm + 2 * config.dimensionOverheadCm,
+              heightCm: candidate.heightCm + 2 * config.dimensionOverheadCm,
+              strategy: `stack_${candidate.stackingAxis}`,
+              selectedOrientations: candidate.orientations,
+            });
+          }
+        }
+      }
+      const fixedRow = {
         lengthCm:
           measurements.length * quantity +
           2 * config.dimensionOverheadCm,
         widthCm: singleUnitDimensions.widthCm,
         heightCm: singleUnitDimensions.heightCm,
+        strategy: "side_by_side_length",
+        selectedOrientations: unitItems.map(() => [
+          measurements.length,
+          measurements.width,
+          measurements.height,
+        ]),
+      };
+      candidateDimensions.push(fixedRow);
+      const carrierValidCandidates = candidateDimensions.filter(
+        (candidate) =>
+          candidate.lengthCm <= config.maxPackageLengthCm &&
+          candidate.widthCm <= config.maxPackageWidthCm &&
+          candidate.heightCm <= config.maxPackageHeightCm
+      );
+      const bestCandidate = (carrierValidCandidates.length
+        ? carrierValidCandidates
+        : candidateDimensions
+      ).sort(
+        (left, right) =>
+          left.lengthCm * left.widthCm * left.heightCm -
+            right.lengthCm * right.widthCm * right.heightCm ||
+          left.lengthCm - right.lengthCm ||
+          left.widthCm - right.widthCm ||
+          left.heightCm - right.heightCm ||
+          left.strategy.localeCompare(right.strategy)
+      )[0];
+      const dimensions = {
+        lengthCm: bestCandidate.lengthCm,
+        widthCm: bestCandidate.widthCm,
+        heightCm: bestCandidate.heightCm,
       };
       const actualWeightKg =
         measurements.weight * quantity +
         config.packagingWeightOverheadKg;
+      if (
+        dimensions.lengthCm > config.maxPackageLengthCm ||
+        dimensions.widthCm > config.maxPackageWidthCm ||
+        dimensions.heightCm > config.maxPackageHeightCm ||
+        actualWeightKg > config.maxPackageWeightKg
+      ) {
+        throw new ShippingError(
+          `A packed unit of ${product.title || "a shippable product"} exceeds configured package limits.`,
+          422,
+          "SHIPPING_PACKAGE_LIMIT_EXCEEDED"
+        );
+      }
       const volumeCm3 =
         dimensions.lengthCm * dimensions.widthCm * dimensions.heightCm;
       const volumetricWeightKg =
@@ -220,6 +395,8 @@ const buildPackagePlan = (allocations, config) => {
         warehouseName: allocation.warehouseName,
         warehouseCode: allocation.warehouseCode,
         quantity,
+        packingStrategy: bestCandidate.strategy,
+        selectedOrientations: bestCandidate.selectedOrientations,
         shippingChargeType:
           product.shippingChargeType === "charge" ? "charge" : "free",
         actualWeightKg,
@@ -236,10 +413,10 @@ const buildPackagePlan = (allocations, config) => {
   }
 
   return {
-    packingPlanVersion: 2,
-    packingMethod: "conservative_single_variant_row",
+    packingPlanVersion: 3,
+    packingMethod: "dimension_optimized_profile_free",
     packingNote:
-      "Each product and variant allocation is split into packages as needed; identical sellable units are placed in a single row along the measured length, without rotation or stacking. Unit weight is multiplied by package quantity, packaging overhead is added once per package, and dimension overhead is added to each outer side. Different allocations remain separate; this plan does not optimize carton packing.",
+      "Verified packing permissions determine permitted rotation and stacking. The bounded planner compares length, width, and height stacking plus side-by-side arrangements and selects the smallest valid occupied volume. Unit weight is multiplied by quantity and packaging tare is added once per parcel.",
     packages,
   };
 };
@@ -248,4 +425,5 @@ module.exports = {
   validateMeasurements,
   resolveVariantShippingMeasurements,
   buildPackagePlan,
+  buildStackedDimensions,
 };

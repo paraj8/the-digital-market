@@ -1,5 +1,11 @@
 import type { Order } from "../../../../features/orders/types/order";
 
+const formatCurrency = (value: number) =>
+  `₹${value.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
 interface OrderSummaryProps {
   order: Order;
 }
@@ -21,10 +27,7 @@ function OrderSummary({
           </span>
 
           <span className="text-slate-200">
-            ₹
-            {order.subtotal.toLocaleString(
-              "en-IN"
-            )}
+            {formatCurrency(order.subtotal)}
           </span>
         </div>
 
@@ -34,10 +37,7 @@ function OrderSummary({
             <span className="text-slate-400">Coupon Discount</span>
 
             <span className="text-emerald-400">
-              - ₹
-              {order.discount.toLocaleString(
-                "en-IN"
-              )}
+              - {formatCurrency(order.discount)}
             </span>
           </div>
         )}
@@ -46,7 +46,7 @@ function OrderSummary({
           <div className="flex items-center justify-between">
             <span className="text-slate-400">Additional Discount</span>
             <span className="text-emerald-400">
-              - ₹{order.additionalDiscount?.toLocaleString("en-IN")}
+              - {formatCurrency(order.additionalDiscount ?? 0)}
             </span>
           </div>
         )}
@@ -66,9 +66,7 @@ function OrderSummary({
           >
             {order.shippingCharge === 0
               ? "Free"
-              : `₹${order.shippingCharge.toLocaleString(
-                  "en-IN"
-                )}`}
+              : formatCurrency(order.shippingCharge)}
           </span>
         </div>
 
@@ -80,10 +78,7 @@ function OrderSummary({
             </span>
 
             <span className="text-slate-200">
-              ₹
-              {order.tax.toLocaleString(
-                "en-IN"
-              )}
+              {formatCurrency(order.tax)}
             </span>
           </div>
         )}
@@ -99,10 +94,7 @@ function OrderSummary({
         </span>
 
         <span className="text-xl font-bold text-white">
-          ₹
-          {order.totalAmount.toLocaleString(
-            "en-IN"
-          )}
+          {formatCurrency(order.totalAmount)}
         </span>
       </div>
     </div>

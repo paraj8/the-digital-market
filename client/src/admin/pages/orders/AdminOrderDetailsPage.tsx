@@ -44,7 +44,11 @@ import ReturnReadinessPanel from "./components/ReturnReadinessPanel";
 import OrderActionsMenu from "./components/OrderActionsMenu";
 import OrderStatusBadge from "./components/OrderStatusBadge";
 import CopyTextButton from "./components/CopyTextButton";
-import { formatInrAmount, formatStatusLabel } from "./orderFormatters";
+import {
+  formatInrAmount,
+  formatOrderReference,
+  formatStatusLabel,
+} from "./orderFormatters";
 
 type OrderTab = "overview" | "shipping" | "payments" | "returns" | "activity";
 
@@ -150,7 +154,7 @@ const headingClass = "text-sm font-semibold text-white";
 const secondaryTextClass = "text-sm text-gray-400";
 const smallLabelClass = "text-xs text-gray-500";
 
-const orderNumber = (id: string) => `#${id.slice(-8).toUpperCase()}`;
+const orderNumber = formatOrderReference;
 
 function formatDate(value: string, includeTime = false) {
   const date = new Date(value);
@@ -1300,6 +1304,7 @@ function AdminOrderDetailsPage({
           )}
           {activeTab === "shipping" && (
             <ShipmentOperations
+              key={order._id}
               order={order}
               showReturns={false}
               onReviewShipment={navigateToShipment}

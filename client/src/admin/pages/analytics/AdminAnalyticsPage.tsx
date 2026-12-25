@@ -48,6 +48,7 @@ import {
 } from "../../hooks/useAdminAnalytics";
 import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 import { useCategories } from "../../../user/features/categories/hooks/useCategories";
+import { formatOrderReference } from "../orders/orderFormatters";
 
 type AnalyticsTab = "overview" | "products" | "customers" | "orders";
 type DatePreset =
@@ -1694,7 +1695,7 @@ function AdminAnalyticsPage() {
                         <tr key={order._id} className="text-gray-300">
                           <td className="px-4 py-3 sm:px-6">
                             <p className="font-medium text-white">
-                              #{order._id.slice(-8).toUpperCase()}
+                              {formatOrderReference(order._id)}
                             </p>
                             <p className="text-xs text-gray-500">
                               {formatDate(order.createdAt)}

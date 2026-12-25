@@ -8,10 +8,14 @@ const {
 } = require("../src/modules/shipping/shipping_config");
 const {
   buildPackagePlan,
+  buildStackedDimensions,
 } = require("../src/modules/shipping/package_planner");
 const {
   buildVerificationFingerprint,
 } = require("../src/modules/shipping/measurement_verification");
+const {
+  buildPackingPolicyFingerprint,
+} = require("../src/modules/shipping/shipping_packing_policy");
 const {
   buildWarehouseAllocationPreview,
 } = require("../src/modules/shipping/warehouse_allocation_preview");
@@ -1005,6 +1009,26 @@ test("package planning requires explicit verification before using product fallb
   );
 });
 
+test("dimension-optimized stacking matches the four-product example", () => {
+  const arrangement = buildStackedDimensions(
+    [
+      { lengthCm: 9, widthCm: 5, heightCm: 6 },
+      { lengthCm: 7, widthCm: 3, heightCm: 2 },
+      { lengthCm: 6, widthCm: 3, heightCm: 3 },
+      { lengthCm: 9, widthCm: 5, heightCm: 4 },
+    ],
+    { stackingAxis: 2, rotationPolicy: "any_orthogonal" }
+  );
+
+  assert.deepEqual(
+    [arrangement.lengthCm, arrangement.widthCm, arrangement.heightCm],
+    [9, 6, 14]
+  );
+  assert.equal(arrangement.volumeCm3, 756);
+  assert.equal(756 / 5000, 0.1512);
+  assert.equal(arrangement.stackingAxis, "height");
+});
+
 test("package planning validates measurements and calculates gross and volumetric weight", () => {
   const plan = buildPackagePlan([allocation(warehouseA, 1)], config);
   assert.equal(plan.packages.length, 1);
@@ -1019,7 +1043,7 @@ test("package planning validates measurements and calculates gross and volumetri
   );
   assert.equal(plan.packages[0].volumetricWeightKg, 12857 / 5000);
   assert.equal(plan.packages[0].chargeableWeightKg, 12857 / 5000);
-  assert.match(plan.packingNote, /does not optimize carton packing/);
+  assert.match(plan.packingNote, /bounded planner/);
 
   assert.throws(
     () =>
@@ -1252,8 +1276,13 @@ test("pending order quote validation checks ownership, expiry, request and curre
     request,
     userId,
   };
+  const quoteConfig = {
+    ...config,
+    dimensionOverheadCm: 1,
+    packagingWeightOverheadKg: 0.05,
+  };
   const fingerprint =
-    prepareShippingInput(baseContext, config).inputFingerprint;
+    prepareShippingInput(baseContext, quoteConfig).inputFingerprint;
   const savedQuote = {
     _id: quoteId,
     user: userId,
@@ -1274,7 +1303,11 @@ test("pending order quote validation checks ownership, expiry, request and curre
         ...context,
         request: currentRequest,
       }),
-      configLoader: () => config,
+      configLoader: () => ({
+        ...config,
+        dimensionOverheadCm: 1,
+        packagingWeightOverheadKg: 0.05,
+      }),
       quoteStore: {
         findOne: async (filter) =>
           filter.user === quote.user && filter._id === quote._id
@@ -1609,7 +1642,11 @@ test("chargeable shipping quote passes through an injected estimate and snapshot
   const service = createShippingService({
     providers: [provider],
     contextLoader: async () => context,
-    configLoader: () => config,
+    configLoader: () => ({
+      ...config,
+      dimensionOverheadCm: 1,
+      packagingWeightOverheadKg: 0.05,
+    }),
     checkoutEnabled: () => true,
     quoteStore: {
       create: async (document) => {
@@ -1640,7 +1677,7 @@ test("chargeable shipping quote passes through an injected estimate and snapshot
   });
   assert.equal(quote.packagePlan.packages.length, 1);
   assert.equal(quote.packagePlan.packages[0].variantId, variantId);
-  assert.equal(quote.packagePlan.packages[0].actualWeightKg, 1.45);
+  assert.equal(quote.packagePlan.packages[0].actualWeightKg, 1.3);
   assert.equal(savedQuote.allocations[0].shippingChargeType, "charge");
 
   const pricing = resolveShippingQuotePricing(savedQuote);
@@ -2138,6 +2175,197 @@ test("free-shipping quote revalidation remains valid without a carrier quote", a
     "eeeeeeeeeeeeeeeeeeeeeeee"
   );
   assert.equal(revalidated.quote.customerShippingCharge, 0);
+});
+
+test("checkout quote uses the optimized controller and polybag stacking plan", async () => {
+  const makeVerifiedProduct = (item) => {
+    const policy = {
+      consolidationMode: "compatible_class",
+      combineWithOthers: true,
+      requiresSeparatePackaging: false,
+      compatibilityClass: "light",
+      rotationPolicy: "fixed",
+      stackingAllowed: true,
+      maxStackLoadKg: 5,
+      measurementBasis: "sellable_unit_excluding_outer_packaging",
+    };
+    policy.verification = {
+      status: "verified",
+      fingerprint: buildPackingPolicyFingerprint({
+        policy,
+        measurements: {
+          weight: item.weight,
+          length: item.length,
+          width: item.width,
+          height: item.height,
+        },
+      }),
+    };
+    const verified = {
+      ...item,
+      weightUnit: "kg",
+      shippingChargeType: "charge",
+      packingPolicy: policy,
+      shippingMeasurementVerification: {
+        status: "verified",
+        source: "product",
+        fingerprint: buildVerificationFingerprint({
+          productId: item._id,
+          source: "product",
+          measurements: {
+            weight: item.weight,
+            length: item.length,
+            width: item.width,
+            height: item.height,
+          },
+          weightUnit: "kg",
+        }),
+      },
+    };
+    return verified;
+  };
+
+  const controller = makeVerifiedProduct({
+    ...product,
+    _id: "dddddddddddddddddddddddd",
+    title: "Game controller",
+    weight: 0.2,
+    length: 10,
+    width: 10,
+    height: 10,
+  });
+  const polybag = makeVerifiedProduct({
+    ...product,
+    _id: "eeeeeeeeeeeeeeeeeeeeeeee",
+    title: "Meesho 6x8 Transparent - Pack Of 100",
+    weight: 0.099,
+    length: 16,
+    width: 14,
+    height: 2,
+  });
+  const mismatchedProfile = {
+    id: "profile-pack01",
+    _id: "profile-pack01",
+    code: "PACK01",
+    name: "Verified carton",
+    type: "carton",
+    revision: 1,
+    verifiedRevision: 1,
+    isActive: true,
+    warehouseIds: [warehouseA._id],
+    compatiblePackingClasses: ["other"],
+    allowSingleItemPacking: true,
+    rotationPolicy: "fixed",
+    stackingAllowed: true,
+    internalDimensionsCm: {
+      lengthCm: 55,
+      widthCm: 55,
+      heightCm: 55,
+    },
+    externalDimensionsCm: {
+      lengthCm: 56,
+      widthCm: 56,
+      heightCm: 56,
+    },
+    emptyPackagingWeightKg: 0.05,
+    maxPayloadWeightKg: 20,
+  };
+  mismatchedProfile.verificationFingerprint =
+    require("../src/modules/shipping/shipping_packaging_profile_service")
+      .buildPackagingProfileFingerprint(mismatchedProfile);
+
+  const context = makeContext();
+  context.items = [
+    {
+      orderItemIndex: 0,
+      product: controller,
+      productId: controller._id,
+      variantId: null,
+      quantity: 1,
+    },
+    {
+      orderItemIndex: 1,
+      product: polybag,
+      productId: polybag._id,
+      variantId: null,
+      quantity: 1,
+    },
+  ];
+  context.inventoryRows = [
+    {
+      product: controller._id,
+      variantId: null,
+      warehouse: warehouseA._id,
+      quantity: 5,
+      reservedQuantity: 0,
+      isActive: true,
+    },
+    {
+      product: polybag._id,
+      variantId: null,
+      warehouse: warehouseA._id,
+      quantity: 5,
+      reservedQuantity: 0,
+      isActive: true,
+    },
+  ];
+  context.packagingProfiles = [mismatchedProfile];
+
+  let requestedWeightKg = null;
+  const provider = makeProvider({
+    id: "delhivery",
+    cost: 72.58,
+  });
+  provider.rateEstimate = async (providerInput) => {
+    requestedWeightKg = Number(
+      providerInput.packages?.[0]?.chargeableWeightKg
+    );
+    return {
+      estimatedCost: 72.58,
+      currency: "INR",
+      estimatedDeliveryDays: null,
+      historicalPerformance: null,
+    };
+  };
+  let savedQuote;
+  const service = createShippingService({
+    providers: [provider],
+    contextLoader: async () => context,
+    configLoader: () => ({
+      ...config,
+      dimensionOverheadCm: 1,
+      packagingWeightOverheadKg: 0.05,
+    }),
+    checkoutEnabled: () => true,
+    quoteStore: {
+      create: async (document) => {
+        savedQuote = { ...document, _id: "eeeeeeeeeeeeeeeeeeeeeeee" };
+        return savedQuote;
+      },
+    },
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+  });
+  const quote = await service.createQuote(
+    "ffffffffffffffffffffffff",
+    { addressId: "dddddddddddddddddddddddd", mode: "cart" }
+  );
+
+  assert.equal(quote.packagePlan.packingPlanVersion, 3);
+  assert.equal(quote.packagePlan.packages.length, 1);
+  assert.deepEqual(
+    [
+      quote.packagePlan.packages[0].lengthCm,
+      quote.packagePlan.packages[0].widthCm,
+      quote.packagePlan.packages[0].heightCm,
+    ],
+    [18, 16, 14]
+  );
+  assert.equal(quote.packagePlan.packages[0].volumetricWeightKg, 4032 / 5000);
+  assert.equal(quote.packagePlan.packages[0].chargeableWeightKg, 4032 / 5000);
+  assert.equal(requestedWeightKg, 4032 / 5000);
+  assert.equal(savedQuote.packagePlan.packages[0].packingStrategy, "safe_default_3d");
+  assert.equal(savedQuote.packagePlan.packages[0].placements.length, 2);
+  assert.equal(savedQuote.packagePlan.packages[0].placements[1].zCm, 2);
 });
 
 test("Delhivery default serviceability uses the verified staging PIN contract", async () => {

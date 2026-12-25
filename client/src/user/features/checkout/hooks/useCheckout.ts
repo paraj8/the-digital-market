@@ -38,6 +38,7 @@ interface CheckoutState {
   quantity?: number;
   paymentMethod?: PaymentMethod;
   selectedAddressId?: string;
+  deliveryPinCode?: string;
 }
 
 export function useCheckout(

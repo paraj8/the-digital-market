@@ -33,5 +33,7 @@ export interface RazorpayPaymentStatusResponse {
       | "reconciliation_required";
     razorpay_order_id: string | null;
     razorpay_payment_id: string | null;
+    order_amount?: number | null;
+    payment_method?: string | null;
   };
 }

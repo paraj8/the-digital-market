@@ -51,3 +51,5 @@ export function formatCentimeters(value: number): string {
     maximumFractionDigits: 2,
   }).format(value);
 }
+export { formatOrderReference } from "../../../shared/orderReference";
+

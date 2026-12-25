@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   Check,
@@ -45,7 +45,12 @@ import {
   formatCurrencyAmount,
   formatPackageWeight,
   formatStatusLabel,
+  formatOrderReference,
 } from "../orderFormatters";
+
+const Package3DViewer = lazy(() =>
+  import("../../../components/Package3DViewer")
+);
 
 interface ShipmentOperationsProps {
   order: AdminOrder;
@@ -1062,6 +1067,7 @@ function ShipmentCard({
         </div>
       </div>
 
+
       {shipment.bookingState === "cancelled" && (
         <section className="rounded-xl border border-red-500/20 bg-red-500/[0.06] p-3 sm:p-4">
           <div className="flex items-start gap-3">
@@ -1977,6 +1983,105 @@ function ShipmentOperations({
         )}
       </div>
 
+      {order.shippingQuoteSnapshot?.packages?.length ? (
+        <section className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-white">Saved package plan</h3>
+              <p className="mt-1 text-xs text-gray-400">
+                Historical quote snapshot · not recalculated
+              </p>
+            </div>
+            <span className="rounded-full border border-violet-500/30 px-3 py-1 text-xs text-violet-200">
+              {order.shippingQuoteSnapshot.packages.length} package(s)
+            </span>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {order.shippingQuoteSnapshot.packages.map((pkg) => (
+              <article
+                key={pkg.packageNumber}
+                className="rounded-xl border border-white/10 bg-slate-950/40 p-3"
+              >
+                <h4 className="text-sm font-medium text-white">
+                  Package {pkg.packageNumber}
+                  {pkg.packagingProfileSnapshot
+                    ? ` · ${pkg.packagingProfileSnapshot.name}`
+                    : " · Profile-free packing"}
+                </h4>
+                <p className="mt-2 text-xs text-gray-300">
+                  {pkg.lengthCm} × {pkg.widthCm} × {pkg.heightCm} cm · Gross{" "}
+                  {formatPackageWeight(pkg.actualWeightKg)} · Volumetric{" "}
+                  {formatPackageWeight(pkg.volumetricWeightKg)} · Chargeable{" "}
+                  {formatPackageWeight(pkg.chargeableWeightKg)}
+                </p>
+                {pkg.contents?.length ? (
+                  <ul className="mt-3 space-y-1 text-xs text-gray-300">
+                    {pkg.contents.map((content, index) => {
+                      const orderItem = order.items.find(
+                        (item) =>
+                          item.product === content.productId &&
+                          (!content.variantId ||
+                            item.variantId === content.variantId)
+                      );
+                      const variantLabel =
+                        content.variantId && orderItem?.attributes
+                          ? Object.entries(orderItem.attributes)
+                              .map(([name, value]) => `${name}: ${value}`)
+                              .join(", ")
+                          : null;
+                      const readableName =
+                        pkg.placements?.find(
+                          (placement) =>
+                            placement.productId === content.productId &&
+                            (placement.variantId || null) ===
+                              (content.variantId || null)
+                        )?.productName ||
+                        orderItem?.title ||
+                        content.sku ||
+                        "Historical item";
+                      return (
+                        <li key={`${content.sku}:${index}`}>
+                          {readableName}
+                          {variantLabel ? ` · ${variantLabel}` : ""}
+                          {" "}× {content.quantity}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </article>
+            ))}
+          </div>
+          {order.shippingQuoteSnapshot.packages.some(
+            (pkg) => Array.isArray(pkg.placements) && pkg.placements.length > 0
+          ) ? (
+            <div className="mt-4">
+              <Suspense
+                fallback={
+                  <p className="text-xs text-gray-400">Loading 3D package plan...</p>
+                }
+              >
+                <Package3DViewer
+                  packages={order.shippingQuoteSnapshot.packages.map((pkg) => ({
+                    packageNumber: pkg.packageNumber,
+                    lengthCm: pkg.lengthCm,
+                    widthCm: pkg.widthCm,
+                    heightCm: pkg.heightCm,
+                    internalDimensionsCm: pkg.internalDimensionsCm,
+                    placements: pkg.placements,
+                    contents: pkg.contents,
+                  }))}
+                />
+              </Suspense>
+            </div>
+          ) : (
+            <p className="mt-4 text-xs text-gray-400">
+              Detailed placement visualization is unavailable for this historical package snapshot.
+            </p>
+          )}
+        </section>
+      ) : null}
+
       {bookingUnknownShipment ? (
         <section
           role="alert"
@@ -2341,7 +2446,10 @@ function ShipmentOperations({
           <dl className="mt-4 grid gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-gray-500">Order reference</dt>
-              <dd className="mt-1 break-all text-gray-200">{order._id}</dd>
+              <dd className="mt-1 flex items-center gap-2 text-gray-200">
+                <span>{formatOrderReference(order._id)}</span>
+                <CopyTextButton value={order._id} label="Full order ID" />
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-gray-500">Payment mode</dt>

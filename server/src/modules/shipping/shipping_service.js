@@ -34,6 +34,11 @@ const {
 } = require("./package_planner");
 const { buildConsolidatedPackagePlan } = require("./consolidation_planner");
 const {
+  getEffectivePackingPolicy,
+  buildPackingPolicyFingerprint,
+  isPackingPolicyVerified,
+} = require("./shipping_packing_policy");
+const {
   buildWarehouseAllocationPreview,
 } = require("./warehouse_allocation_preview");
 const { selectCourier } = require("./courier_selection_service");
@@ -513,13 +518,12 @@ const loadActivePackagingProfiles = async (warehouseIds, session = null) => {
 };
 
 const buildSafePackagePlan = (allocations, config, profiles) => {
-  if (profiles.length > 0) {
-    const consolidated = buildConsolidatedPackagePlan({
-      allocations,
-      profiles,
-      config,
-    });
-    if (consolidated.ready) {
+  const consolidated = buildConsolidatedPackagePlan({
+    allocations,
+    profiles,
+    config,
+  });
+  if (consolidated.ready) {
       const packages = consolidated.packages.map((packageItem) => {
         const contents = packageItem.contents.map((content) => ({
           ...content,
@@ -558,12 +562,77 @@ const buildSafePackagePlan = (allocations, config, profiles) => {
           volumeCm3: packageItem.volumeCm3,
           contents,
           packagingProfileSnapshot: packageItem.packagingProfileSnapshot,
+          placements: packageItem.placements,
+          internalDimensionsCm: packageItem.internalDimensionsCm,
+          occupiedProductVolumeCm3: packageItem.occupiedProductVolumeCm3,
+          spaceUtilizationPercent: packageItem.spaceUtilizationPercent,
+          packingStrategy: packageItem.packingStrategy,
         };
       });
       return {
-        packingPlanVersion: 2,
+        packingPlanVersion: 3,
         packingMethod: consolidated.packingMethod,
         packingNote: consolidated.packingNote,
+        packages,
+      };
+  }
+  if (profiles.length > 0) {
+    const profileFreeFallback = buildConsolidatedPackagePlan({
+      allocations,
+      profiles: [],
+      config,
+    });
+    if (profileFreeFallback.ready) {
+      const packages = profileFreeFallback.packages.map((packageItem) => {
+        const contents = packageItem.contents.map((content) => ({
+          ...content,
+          productId: String(content.productId),
+          variantId: content.variantId
+            ? String(content.variantId)
+            : null,
+        }));
+        const firstContent = contents[0];
+        if (!firstContent) {
+          throw new ShippingError(
+            "The verified package planner returned an empty parcel.",
+            500,
+            "SHIPPING_PACKAGE_PLAN_INVALID"
+          );
+        }
+        return {
+          packageNumber: packageItem.packageNumber,
+          orderItemIndex: firstContent.orderItemIndex,
+          productId: firstContent.productId,
+          variantId: firstContent.variantId,
+          warehouseId: packageItem.warehouseId,
+          warehouseName: packageItem.warehouseName,
+          warehouseCode: packageItem.warehouseCode,
+          quantity: contents.reduce(
+            (total, content) => total + content.quantity,
+            0
+          ),
+          shippingChargeType: packageItem.shippingChargeType,
+          actualWeightKg: packageItem.actualWeightKg,
+          volumetricWeightKg: packageItem.volumetricWeightKg,
+          chargeableWeightKg: packageItem.chargeableWeightKg,
+          lengthCm: packageItem.lengthCm,
+          widthCm: packageItem.widthCm,
+          heightCm: packageItem.heightCm,
+          volumeCm3: packageItem.volumeCm3,
+          contents,
+          packagingProfileSnapshot: null,
+          placements: packageItem.placements,
+          internalDimensionsCm: packageItem.internalDimensionsCm,
+          occupiedProductVolumeCm3: packageItem.occupiedProductVolumeCm3,
+          spaceUtilizationPercent: packageItem.spaceUtilizationPercent,
+          packingStrategy: packageItem.packingStrategy,
+        };
+      });
+      return {
+        packingPlanVersion: 3,
+        packingMethod: profileFreeFallback.packingMethod,
+        packingNote:
+          "No eligible verified packaging profile fit this allocation; the safe profile-free optimizer selected the lowest-chargeable bounded arrangement.",
         packages,
       };
     }
@@ -647,6 +716,42 @@ const prepareShippingInput = (
           item.product,
           item.variantId
         );
+        const policy = getEffectivePackingPolicy(
+          item.product,
+          resolved.variant
+        );
+        return {
+          packingPolicy: policy
+            ? {
+                fingerprint: isPackingPolicyVerified(policy, {
+                  weight: resolved.weight,
+                  length: resolved.length,
+                  width: resolved.width,
+                  height: resolved.height,
+                })
+                  ? buildPackingPolicyFingerprint({
+                      policy,
+                      measurements: {
+                        weight: resolved.weight,
+                        length: resolved.length,
+                        width: resolved.width,
+                        height: resolved.height,
+                      },
+                    })
+                  : null,
+                consolidationMode: policy.consolidationMode,
+                rotationPolicy: policy.rotationPolicy,
+                stackingAllowed: policy.stackingAllowed,
+                maxStackLoadKg: policy.maxStackLoadKg,
+              }
+            : null,
+        };
+      })(),
+      ...(() => {
+        const resolved = resolveVariantShippingMeasurements(
+          item.product,
+          item.variantId
+        );
         return {
           weight: resolved.weight,
           length: resolved.length,
@@ -673,6 +778,18 @@ const prepareShippingInput = (
       city: allocation.warehouseSnapshot.city,
       state: allocation.warehouseSnapshot.state,
       country: allocation.warehouseSnapshot.country,
+    })),
+    packagingProfiles: profiles.map((profile) => ({
+      profileId: String(profile._id || profile.id || ""),
+      revision: Number(profile.revision),
+      verifiedRevision: Number(profile.verifiedRevision),
+      isActive: profile.isActive === true,
+      internalDimensionsCm: profile.internalDimensionsCm,
+      externalDimensionsCm: profile.externalDimensionsCm,
+      emptyPackagingWeightKg: profile.emptyPackagingWeightKg,
+      maxPayloadWeightKg: profile.maxPayloadWeightKg,
+      warehouseIds: (profile.warehouseIds || []).map(String).sort(),
+      compatiblePackingClasses: (profile.compatiblePackingClasses || []).map(String).sort(),
     })),
     packageConfiguration: {
       maxPackageWeightKg: config.maxPackageWeightKg,

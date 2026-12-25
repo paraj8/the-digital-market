@@ -239,6 +239,34 @@ const shippingQuoteSnapshotProfileSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const shippingQuoteSnapshotPlacementSchema = new mongoose.Schema(
+  {
+    placementId: { type: String, required: true },
+    packageId: { type: String, required: true },
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    productName: { type: String, default: "" },
+    sku: { type: String, default: "" },
+    originalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    orientedDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    xCm: { type: Number, required: true, min: 0 },
+    yCm: { type: Number, required: true, min: 0 },
+    zCm: { type: Number, required: true, min: 0 },
+    orientation: { type: String, required: true },
+    weightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
 const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
   {
     packageNumber: { type: Number, required: true, min: 1 },
@@ -271,6 +299,18 @@ const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
       type: shippingQuoteSnapshotProfileSchema,
       default: undefined,
     },
+    placements: {
+      type: [shippingQuoteSnapshotPlacementSchema],
+      default: undefined,
+    },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, default: null },
+      widthCm: { type: Number, default: null },
+      heightCm: { type: Number, default: null },
+    },
+    occupiedProductVolumeCm3: { type: Number, default: null },
+    spaceUtilizationPercent: { type: Number, default: null },
+    packingStrategy: { type: String, default: null },
   },
   { _id: false }
 );

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FiTrash2 } from "react-icons/fi";
 
@@ -7,9 +8,33 @@ import {
   useRemoveCartItem,
   useUpdateCartItem,
 } from "../../../features/cart/hooks/useCartMutations";
-import DeliveryPinCheck from "../../../components/common/DeliveryPinCheck";
+import DeliveryPinCheck, {
+  type DeliveryAvailabilityState,
+} from "../../../components/common/DeliveryPinCheck";
+import { useAuthSession } from "../../../../auth/authSessionContext";
+import { useAddresses } from "../../../features/addresses/hooks/useAddresses";
 
 function CartPage() {
+  const { customerToken, customerUser, customerValidating } = useAuthSession();
+  const isAuthenticated = Boolean(
+    customerToken && customerUser && !customerValidating
+  );
+  const accountKey =
+    customerUser?.id ?? customerUser?._id ?? customerUser?.email ?? "anonymous";
+  const { data: addresses = [] } = useAddresses({
+    enabled: isAuthenticated,
+    accountKey: String(accountKey),
+  });
+  const [deliveryState, setDeliveryState] =
+    useState<DeliveryAvailabilityState>({
+      status: "none",
+      pinCode: null,
+      selectedAddressId: null,
+    });
+  const [deliverySelection, setDeliverySelection] = useState<{
+    selectedAddressId: string | null;
+    pinCode: string;
+  }>({ selectedAddressId: null, pinCode: "" });
   const {
     data,
     isLoading,
@@ -289,6 +314,10 @@ function CartPage() {
             <DeliveryPinCheck
               context={{ mode: "cart" }}
               contextKey={deliveryPinContextKey}
+              addresses={isAuthenticated ? addresses : []}
+              accountKey={String(accountKey)}
+              onStateChange={setDeliveryState}
+              onSelectionChange={setDeliverySelection}
             />
           </div>
           <h2
@@ -316,8 +345,23 @@ function CartPage() {
               <span className="text-slate-400">
                 Shipping
               </span>
-
-              <span>Not available yet</span>
+              <span className={
+                deliveryState.status === "serviceable"
+                  ? "text-emerald-300"
+                  : deliveryState.status === "unserviceable"
+                    ? "text-amber-200"
+                    : "text-slate-300"
+              }>
+                {deliveryState.status === "checking"
+                  ? "Checking delivery availability"
+                  : deliveryState.status === "serviceable"
+                    ? "Delivery available"
+                    : deliveryState.status === "unserviceable"
+                      ? "Delivery unavailable"
+                      : deliveryState.status === "error"
+                        ? "Unable to check delivery"
+                        : "Enter delivery PIN code"}
+              </span>
             </div>
 
             <div className="border-t border-white/10 pt-4">
@@ -327,9 +371,16 @@ function CartPage() {
                   ₹{Number(data.totalAmount).toLocaleString("en-IN")}
                 </span>
               </div>
-              <p className="mt-2 text-xs text-slate-400">
-                Shipping is calculated at checkout.
-              </p>
+              {deliveryState.status === "serviceable" ? (
+                <div className="mt-3 space-y-1 text-xs text-slate-400">
+                  <p>Delivery: Available</p>
+                  <p>Shipping charges: Calculated at checkout</p>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-400">
+                  Shipping charges: Calculated at checkout
+                </p>
+              )}
             </div>
           </div>
 
@@ -341,7 +392,11 @@ function CartPage() {
             onClick={() =>
               navigate("/checkout", {
                 state: {
-                  mode: "cart",    // Slug passing test
+                  mode: "cart",
+                  selectedAddressId:
+                    deliverySelection.selectedAddressId ?? undefined,
+                  deliveryPinCode:
+                    deliverySelection.pinCode || undefined,
                 },
               })
             }

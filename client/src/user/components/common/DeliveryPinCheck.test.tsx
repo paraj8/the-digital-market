@@ -92,18 +92,17 @@ describe("DeliveryPinCheck", () => {
     checkTransit.mockResolvedValue(transitResponse());
   });
 
-  it("shows serviceability, verified Surface method and the handover-based duration", async () => {
+  it("shows serviceability and the dispatch-based transit duration", async () => {
     render(
       <DeliveryPinCheck context={productContext} contextKey="product-variant-1" />
     );
     submitCheck();
 
-    await screen.findByText("Supported shipping method: Surface");
+    await screen.findByText(/Standard delivery/);
+    const transitEstimate = await screen.findByTestId("transit-estimate");
+    expect(transitEstimate.textContent).toContain("6 days after dispatch");
     expect(
-      screen.getByText("Estimated transit: 6 days after handover")
-    ).toBeTruthy();
-    expect(
-      screen.getByText("Prepaid delivery is available for 700012.")
+      screen.getByText("Delivery available")
     ).toBeTruthy();
     expect(checkPinCode).toHaveBeenCalledWith(
       "700012",
@@ -123,12 +122,12 @@ describe("DeliveryPinCheck", () => {
 
     expect(
       await screen.findByText(
-        "Prepaid delivery is available for 700012."
+        "Delivery available"
       )
     ).toBeTruthy();
     expect(
       await screen.findByText(
-        "A transit estimate is unavailable right now."
+        "A transit estimate is unavailable."
       )
     ).toBeTruthy();
   });
@@ -158,7 +157,7 @@ describe("DeliveryPinCheck", () => {
     submitCheck();
     expect(
       await screen.findByText(
-        "A fulfilment warehouse origin could not be resolved."
+        "A fulfilment warehouse could not be resolved."
       )
     ).toBeTruthy();
 
@@ -174,7 +173,7 @@ describe("DeliveryPinCheck", () => {
     );
     expect(
       await screen.findByText(
-        "No verified shipping method is available for this route."
+        "No verified shipping method is available."
       )
     ).toBeTruthy();
   });
@@ -194,7 +193,7 @@ describe("DeliveryPinCheck", () => {
 
     expect(
       await screen.findByText(
-        "A transit estimate is unavailable right now."
+        "A transit estimate is unavailable."
       )
     ).toBeTruthy();
     expect(screen.queryByText(/0 days/)).toBeNull();
@@ -220,7 +219,7 @@ describe("DeliveryPinCheck", () => {
       .toContain("sm:flex-row");
     resolveTransit?.(transitResponse());
     expect(
-      await screen.findByText("Estimated transit: 6 days after handover")
+      await screen.findByText(/6 days after dispatch/)
     ).toBeTruthy();
   });
 
@@ -264,9 +263,9 @@ describe("DeliveryPinCheck", () => {
     resolveSecond?.(transitResponse("700012", 8));
 
     expect(
-      await screen.findByText("Estimated transit: 8 days after handover")
+      await screen.findByText(/8 days after dispatch/)
     ).toBeTruthy();
-    expect(screen.queryByText("Estimated transit: 4 days after handover"))
+    expect(screen.queryByText(/4 days after dispatch/))
       .toBeNull();
     expect(checkPinCode).toHaveBeenCalledTimes(1);
     expect(checkTransit).toHaveBeenLastCalledWith(
@@ -312,7 +311,7 @@ describe("DeliveryPinCheck", () => {
       <DeliveryPinCheck context={productContext} />
     );
     submitCheck();
-    await screen.findByText("Estimated transit: 6 days after handover");
+    await screen.findByText(/6 days after dispatch/);
 
     fireEvent.change(screen.getByLabelText("Delivery PIN code"), {
       target: { value: "110001" },
@@ -334,11 +333,11 @@ describe("DeliveryPinCheck", () => {
     );
     expect(
       await screen.findByText(
-        "Estimated transit: 3 days after handover"
+        "Standard delivery · 3 days after dispatch"
       )
     ).toBeTruthy();
     expect(
-      screen.getByText("Estimated transit: 7 days after handover")
+      screen.getByText("Standard delivery · 7 days after dispatch")
     ).toBeTruthy();
     expect(screen.getAllByTestId("transit-estimate")).toHaveLength(2);
     expect(checkTransit).toHaveBeenLastCalledWith(

@@ -159,6 +159,38 @@ const buildOrderShippingQuoteSnapshot = (quote, pricing) => ({
             packageItem.packagingProfileSnapshot,
         }
       : {}),
+    ...(Array.isArray(packageItem.placements)
+      ? {
+          placements: packageItem.placements.map((placement) => ({
+            placementId: placement.placementId,
+            packageId: placement.packageId,
+            orderItemIndex: placement.orderItemIndex,
+            productId: placement.productId,
+            variantId: placement.variantId ?? null,
+            productName: placement.productName || "",
+            sku: placement.sku || "",
+            originalDimensionsCm: placement.originalDimensionsCm,
+            orientedDimensionsCm: placement.orientedDimensionsCm,
+            xCm: placement.xCm,
+            yCm: placement.yCm,
+            zCm: placement.zCm,
+            orientation: placement.orientation || placement.rotation || "012",
+            weightKg: placement.weightKg,
+          })),
+        }
+      : {}),
+    ...(packageItem.internalDimensionsCm
+      ? { internalDimensionsCm: packageItem.internalDimensionsCm }
+      : {}),
+    ...(Number.isFinite(packageItem.occupiedProductVolumeCm3)
+      ? { occupiedProductVolumeCm3: packageItem.occupiedProductVolumeCm3 }
+      : {}),
+    ...(Number.isFinite(packageItem.spaceUtilizationPercent)
+      ? { spaceUtilizationPercent: packageItem.spaceUtilizationPercent }
+      : {}),
+    ...(packageItem.packingStrategy
+      ? { packingStrategy: packageItem.packingStrategy }
+      : {}),
   })),
   packageRateEstimates: (quote.packageRateEstimates ?? []).map(
     (estimate) => ({
