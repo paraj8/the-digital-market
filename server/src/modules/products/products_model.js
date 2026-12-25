@@ -51,10 +51,12 @@ const packingPolicySchema = new mongoose.Schema(
   {
     consolidationMode: {
       type: String,
-      enum: ["separate", "compatible_class"],
-      default: "separate",
+      enum: ["combine", "separate", "compatible_class"],
+      default: "combine",
       required: true,
     },
+    combineWithOthers: { type: Boolean, default: true },
+    requiresSeparatePackaging: { type: Boolean, default: false },
     compatibilityClass: {
       type: String,
       default: null,

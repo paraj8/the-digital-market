@@ -1,668 +1,401 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
+  Box,
+  Calculator,
+  CheckCircle2,
+  PackageCheck,
+  PackageSearch,
+  Ruler,
+  Truck,
+  Warehouse,
+  X,
+} from "lucide-react";
+import {
   getShippingReadiness,
   previewShippingPackage,
-  type ShippingConfigurationSetting,
-  type ShippingPackageCalculatorInput,
+  previewShippingConsolidation,
+  type ShippingConsolidationPreview as ShippingConsolidationPreviewResult,
 } from "../../../api/shippingReadinessApi";
-import ShippingConsolidationPreview from "./ShippingConsolidationPreview";
+import AdvancedShippingConsolidationPreview from "./ShippingConsolidationPreview";
+import { getCompleteProductArrangement } from "../../../api/adminProductApi";
+import { getShippingPackagingProfiles, type ShippingPackagingProfile } from "../../../api/shippingPackagingProfileApi";
+import { useAllActiveAdminWarehouses } from "../../../hooks/useAdminWarehouses";
 
-const statusClassNames: Record<string, string> = {
-  ready: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  configured: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  supported: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  verified: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  calculated: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  blocked: "border-red-500/30 bg-red-500/10 text-red-300",
-  invalid: "border-red-500/30 bg-red-500/10 text-red-300",
-  missing: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  unsupported: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  awaiting_carrier_confirmation:
-    "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  unknown: "border-slate-500/30 bg-slate-500/10 text-slate-300",
-};
-
-const formatStatus = (status: string) =>
-  status
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/_/g, " ");
-
-const StatusBadge = ({ status }: { status: string }) => (
-  <span
-    className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${
-      statusClassNames[status] ?? statusClassNames.unknown
-    }`}
-  >
-    {formatStatus(status)}
-  </span>
-);
-
-const formatWeight = (weightKg: number) =>
-  `${new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: 4,
-  }).format(weightKg)} kg`;
-
-const configurationValue = (
-  setting: ShippingConfigurationSetting
-) => {
-  if (setting.value === null) return "—";
-  if (typeof setting.value === "boolean") {
-    return setting.value ? "Enabled" : "Disabled";
-  }
-  return String(setting.value);
-};
-
-const settingLabels: Record<string, string> = {
-  weightUnit: "Weight unit",
-  dimensionUnit: "Dimension unit",
-  maxPackageWeight: "Maximum package weight",
-  maxPackageLength: "Maximum package length",
-  maxPackageWidth: "Maximum package width",
-  maxPackageHeight: "Maximum package height",
-  volumetricDivisor: "Volumetric divisor",
-  packagingWeightOverhead: "Packaging weight overhead",
-  dimensionOverhead: "Dimension overhead",
-  maxPackagesPerShipment: "Maximum packages per shipment",
-};
+const formatStatus = (status: string) => status.replace(/_/g, " ");
 
 function ShippingReadinessPanel() {
-  const [form, setForm] = useState({
-    weightGrams: "",
-    lengthCm: "",
-    widthCm: "",
-    heightCm: "",
-    quantity: "",
-  });
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
+  const [testOpen, setTestOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const diagnosticsQuery = useQuery({
     queryKey: ["admin", "shipping-readiness"],
     queryFn: getShippingReadiness,
     retry: false,
   });
-  const previewMutation = useMutation({
-    mutationFn: previewShippingPackage,
-  });
   const diagnostics = diagnosticsQuery.data;
 
-  const updateFormField = (
-    field: keyof typeof form,
-    value: string
-  ) => {
-    setForm((current) => ({ ...current, [field]: value }));
-    previewMutation.reset();
-  };
-
-  const handlePreview = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const input: ShippingPackageCalculatorInput = {
-      weightGrams: Number(form.weightGrams),
-      lengthCm: Number(form.lengthCm),
-      widthCm: Number(form.widthCm),
-      heightCm: Number(form.heightCm),
-      quantity: Number(form.quantity),
-    };
-    previewMutation.mutate(input);
-  };
-
-  const settings = diagnostics
-    ? [
-        ...diagnostics.configuration.packageSettings,
-        {
-          key: "checkoutActivation",
-          envName: diagnostics.configuration.checkoutActivation.envName,
-          value: diagnostics.configuration.checkoutActivation.value,
-          status: diagnostics.configuration.checkoutActivation.status,
-          reason: diagnostics.configuration.checkoutActivation.reason,
-        },
-      ]
-    : [];
+  const navigateSection = (section: string) =>
+    window.location.assign(`/admin/products?section=${section}`);
 
   if (diagnosticsQuery.isLoading) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-6 text-sm text-gray-300">
-        Loading shipping readiness diagnostics...
+      <div className="space-y-5">
+        <div className="h-10 w-64 animate-pulse rounded-lg bg-slate-900/60" />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((item) => (
+            <div key={item} className="h-28 animate-pulse rounded-xl border border-white/10 bg-slate-900/40" />
+          ))}
+        </div>
       </div>
     );
   }
 
   if (diagnosticsQuery.isError || !diagnostics) {
     return (
-      <div className="rounded-2xl border border-red-500/20 bg-red-500/5 p-6">
-        <p className="text-sm text-red-300">
-          {diagnosticsQuery.error instanceof Error
-            ? diagnosticsQuery.error.message
-            : "Shipping readiness diagnostics could not be loaded."}
+      <section role="alert" className="rounded-xl border border-red-500/20 bg-red-500/5 p-5">
+        <h1 className="text-xl font-bold text-white">Shipping Overview</h1>
+        <p className="mt-2 text-sm text-red-300">
+          Shipping health could not be loaded. Try again before continuing shipping operations.
         </p>
-        <button
-          type="button"
-          onClick={() => void diagnosticsQuery.refetch()}
-          className="mt-4 min-h-10 rounded-lg border border-white/10 px-4 text-sm text-gray-200 hover:bg-white/5"
-        >
-          Retry diagnostics
+        <button type="button" onClick={() => void diagnosticsQuery.refetch()} className="mt-4 min-h-10 rounded-lg border border-white/10 px-4 text-sm text-gray-200">
+          Retry
         </button>
-      </div>
+      </section>
     );
   }
 
+  const overview = diagnostics.overview ?? {
+    courierStatus: diagnostics.provider.runtime.status,
+    courierEnvironment: diagnostics.provider.runtime.environment,
+    totalWarehouses: diagnostics.warehouseOrigins.origins.length,
+    readyWarehouses: diagnostics.warehouseOrigins.origins.filter((origin) =>
+      origin.status === "configured" && origin.pickupLocation.status === "verified"
+    ).length,
+    totalPhysicalProducts: diagnostics.measurementReadiness.totalPhysicalProducts,
+    shippingReadyProducts:
+      diagnostics.measurementReadiness.totalPhysicalProducts -
+      diagnostics.measurementReadiness.productsBlockedFromQuotePlanning,
+    totalPackagingProfiles: 0,
+    activePackagingProfiles: 0,
+    productsRequiringAttention: diagnostics.measurementReadiness.productsBlockedFromQuotePlanning,
+    profilesRequiringAttention: 0,
+  };
+
+  const courierReady =
+    overview.courierStatus === "configured" &&
+    diagnostics.provider.supportedModes.some((mode) => mode.enabled);
+
+  const issues: Array<{ title: string; description: string; action: string; section: string }> = [];
+  if (diagnostics.measurementReadiness.unverifiedMeasurements > 0 ||
+      diagnostics.measurementReadiness.staleVerifications > 0 ||
+      diagnostics.measurementReadiness.invalidMeasurements > 0) {
+    issues.push({
+      title: `${diagnostics.measurementReadiness.unverifiedMeasurements + diagnostics.measurementReadiness.staleVerifications + diagnostics.measurementReadiness.invalidMeasurements} products or variants need measurement attention`,
+      description: "Missing, invalid or stale weight and dimension measurements block shipping quotes.",
+      action: "Review measurements",
+      section: "shipping-measurements",
+    });
+  }
+  if (overview.profilesRequiringAttention > 0) {
+    issues.push({
+      title: `${overview.profilesRequiringAttention} packaging profiles need verification`,
+      description: "Verify their dimensions and packing constraints before activation.",
+      action: "Manage packages",
+      section: "shipping-packaging",
+    });
+  }
+  if (overview.readyWarehouses < overview.totalWarehouses) {
+    issues.push({
+      title: "Warehouse pickup setup needs attention",
+      description: "One or more warehouse origins are missing ready pickup configuration.",
+      action: "Open warehouses",
+      section: "warehouses",
+    });
+  }
+  if (!courierReady) {
+    issues.push({
+      title: "Delhivery connection requires attention",
+      description: "The courier connection or enabled shipping mode is not fully configured.",
+      action: "View connection details",
+      section: "advanced",
+    });
+  }
+
+  const summaryCards = [
+    {
+      title: "Delhivery",
+      value: courierReady ? "Ready" : "Needs attention",
+      detail: overview.courierEnvironment ? `${formatStatus(overview.courierEnvironment)} environment` : "Environment not configured",
+      icon: Truck,
+      tone: courierReady ? "emerald" : "amber",
+    },
+    {
+      title: "Warehouses",
+      value: `${overview.readyWarehouses} of ${overview.totalWarehouses}`,
+      detail: "ready for dispatch",
+      icon: Warehouse,
+      tone: overview.readyWarehouses === overview.totalWarehouses && overview.totalWarehouses > 0 ? "emerald" : "amber",
+    },
+    {
+      title: "Shipping-ready products",
+      value: `${overview.shippingReadyProducts} of ${overview.totalPhysicalProducts}`,
+      detail: "verified and quote-ready",
+      icon: PackageCheck,
+      tone: overview.shippingReadyProducts === overview.totalPhysicalProducts ? "emerald" : "amber",
+    },
+    {
+      title: "Active packages",
+      value: String(overview.activePackagingProfiles),
+      detail: `${overview.totalPackagingProfiles} profiles in total`,
+      icon: Box,
+      tone: "violet",
+    },
+    {
+      title: "Needs attention",
+      value: String(overview.productsRequiringAttention + overview.profilesRequiringAttention),
+      detail: "products and package profiles",
+      icon: AlertTriangle,
+      tone: overview.productsRequiringAttention + overview.profilesRequiringAttention > 0 ? "amber" : "emerald",
+    },
+  ];
+
+  const toneClasses: Record<string, string> = {
+    emerald: "border-emerald-500/20 bg-emerald-500/5 text-emerald-300",
+    amber: "border-amber-500/20 bg-amber-500/5 text-amber-200",
+    violet: "border-violet-500/20 bg-violet-500/5 text-violet-200",
+  };
+
   return (
     <div className="space-y-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white">
-            Shipping readiness
-          </h1>
-          <p className="mt-1 text-sm text-gray-400">
-            Read-only configuration and measurement checks. This page does
-            not activate checkout or contact Delhivery.
-          </p>
+          <h1 className="text-2xl font-bold text-white">Shipping Overview</h1>
+          <p className="mt-1 text-sm text-gray-400">Shipping health and the next actions for your store.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => void diagnosticsQuery.refetch()}
-          disabled={diagnosticsQuery.isFetching}
-          className="min-h-11 rounded-lg border border-white/10 px-4 text-sm font-medium text-gray-200 hover:bg-white/5 disabled:opacity-50"
-        >
+        <button type="button" onClick={() => void diagnosticsQuery.refetch()} disabled={diagnosticsQuery.isFetching} className="min-h-10 rounded-lg border border-white/10 px-4 text-sm text-gray-200 disabled:opacity-50">
           {diagnosticsQuery.isFetching ? "Refreshing..." : "Refresh"}
         </button>
       </header>
 
-      <section
-        aria-label="Shipping readiness summary"
-        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
-      >
-        {[
-          ["Package planning", diagnostics.readiness.packagePlanningReady],
-          ["Measurements", diagnostics.readiness.measurementReady],
-          ["MongoDB transactions", diagnostics.readiness.transactionReady],
-          ["Shipping checkout", diagnostics.readiness.checkoutEnabled],
-        ].map(([label, ready]) => (
-          <div
-            key={String(label)}
-            className="rounded-xl border border-white/10 bg-slate-900/60 p-4"
-          >
-            <p className="text-xs uppercase tracking-wide text-gray-400">
-              {label}
-            </p>
-            <div className="mt-2">
-              <StatusBadge
-                status={
-                  label === "Shipping checkout"
-                    ? ready
-                      ? "configured"
-                      : "blocked"
-                    : ready
-                      ? "ready"
-                      : "blocked"
-                }
-              />
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" aria-label="Shipping summary">
+        {summaryCards.map((card) => (
+          <article key={card.title} className={`rounded-xl border p-4 ${toneClasses[card.tone]}`}>
+            <div className="flex items-center justify-between gap-2">
+              <card.icon size={20} />
+              <CheckCircle2 size={16} className={card.tone === "emerald" ? "opacity-100" : "opacity-30"} />
             </div>
-          </div>
+            <p className="mt-3 text-xs text-gray-400">{card.title}</p>
+            <p className="mt-1 text-xl font-semibold text-white">{card.value}</p>
+            <p className="mt-1 text-xs text-gray-400">{card.detail}</p>
+          </article>
         ))}
       </section>
 
-      <section className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-        <div className="mb-4">
-          <h2 className="text-lg font-semibold text-white">
-            Shipping configuration
-          </h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Values are read from the existing shipping configuration service.
-            No environment values are changed or exposed.
-          </p>
-        </div>
-        <div className="grid gap-3 md:grid-cols-2">
-          {settings.map((setting) => (
-            <article
-              key={setting.key}
-              className="min-w-0 rounded-xl border border-white/10 bg-slate-950/40 p-4"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <h3 className="font-medium text-white">
-                  {setting.key === "checkoutActivation"
-                    ? "Shipping checkout activation"
-                    : settingLabels[setting.key] ?? formatStatus(setting.key)}
-                </h3>
-                <StatusBadge status={setting.status} />
-              </div>
-              <p className="mt-2 break-all font-mono text-xs text-violet-200">
-                {setting.envName}
-              </p>
-              <p className="mt-1 text-sm text-gray-300">
-                Current: {configurationValue(setting)}
-                {setting.unit && setting.value !== setting.unit
-                  ? ` ${setting.unit}`
-                  : ""}
-              </p>
-              <p className="mt-2 text-sm leading-6 text-gray-400">
-                {setting.reason}
-              </p>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="grid gap-6 xl:grid-cols-2">
-        <article className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-          <h2 className="text-lg font-semibold text-white">
-            Delhivery capabilities and modes
-          </h2>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-gray-300">
-            <span>Runtime:</span>
-            <StatusBadge status={diagnostics.provider.runtime.status} />
-            {diagnostics.provider.runtime.environment && (
-              <span className="capitalize text-gray-400">
-                {diagnostics.provider.runtime.environment}
-              </span>
-            )}
+      <section className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Needs attention</h2>
+            <p className="mt-1 text-sm text-gray-400">Resolve these items before shipping is blocked.</p>
           </div>
-          <p className="mt-2 text-sm text-gray-400">
-            {diagnostics.provider.runtime.reason}
-          </p>
-          <div className="mt-4 space-y-3">
-            {diagnostics.provider.supportedModes.map((mode) => (
-              <div
-                key={mode.code}
-                className="flex flex-col gap-1 rounded-xl border border-white/10 p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <p className="font-medium text-gray-100">
-                    {mode.name} ({mode.code})
-                  </p>
-                  <p className="mt-1 text-sm text-gray-400">
-                    {mode.reason}
-                  </p>
-                </div>
-                <StatusBadge status={mode.status} />
-              </div>
+          {issues.length === 0 && <span className="rounded-full border border-emerald-500/30 px-2.5 py-1 text-xs text-emerald-300">All clear</span>}
+        </div>
+        {issues.length === 0 ? (
+          <p className="mt-4 text-sm text-gray-300">No immediate shipping issues were found.</p>
+        ) : (
+          <div className="mt-4 grid gap-3 lg:grid-cols-2">
+            {issues.map((issue) => (
+              <article key={issue.title} className="rounded-xl border border-amber-500/20 bg-amber-500/[0.04] p-4">
+                <h3 className="text-sm font-medium text-amber-100">{issue.title}</h3>
+                <p className="mt-1 text-xs leading-5 text-gray-400">{issue.description}</p>
+                <button type="button" onClick={() => issue.section === "advanced" ? setAdvancedOpen(true) : issue.section === "warehouses" ? window.location.assign("/admin/warehouses") : navigateSection(issue.section)} className="mt-3 min-h-9 rounded-lg border border-white/10 px-3 text-xs font-medium text-gray-200 hover:bg-white/5">
+                  {issue.action}
+                </button>
+              </article>
             ))}
           </div>
-          <div className="mt-4 rounded-xl border border-white/10 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-medium text-gray-100">
-                Rate estimation
-              </h3>
-              <StatusBadge
-                status={diagnostics.provider.rateEstimationStatus}
-              />
-            </div>
-            <p className="mt-2 text-sm text-gray-400">
-              {diagnostics.provider.rateEstimationReason}
-            </p>
-          </div>
-          <ul className="mt-4 grid gap-2 text-sm text-gray-300 sm:grid-cols-2">
-            {Object.entries(diagnostics.provider.capabilities)
-              .filter(([key]) => key !== "expectedTatModes")
-              .map(([key, value]) => (
-                <li
-                  key={key}
-                  className="flex items-center justify-between gap-3 rounded-lg bg-slate-950/40 px-3 py-2"
-                >
-                  <span>{formatStatus(key)}</span>
-                  <span className={value ? "text-emerald-300" : "text-gray-500"}>
-                    {value ? "Available" : "Unavailable"}
-                  </span>
-                </li>
-              ))}
-          </ul>
-        </article>
-
-        <article className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-          <h2 className="text-lg font-semibold text-white">
-            Warehouse origins
-          </h2>
-          <div className="mt-3">
-            <StatusBadge status={diagnostics.warehouseOrigins.status} />
-          </div>
-          <p className="mt-2 text-sm text-gray-400">
-            {diagnostics.warehouseOrigins.reason}
-          </p>
-          {diagnostics.warehouseOrigins.origins.length === 0 ? (
-            <p className="mt-4 rounded-lg border border-dashed border-white/10 p-4 text-sm text-gray-400">
-              No warehouse origin PINs are configured.
-            </p>
-          ) : (
-            <div className="mt-4 space-y-2">
-              {diagnostics.warehouseOrigins.origins.map((origin) => (
-                <div
-                  key={origin.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 p-3"
-                >
-                  <div>
-                    <p className="font-medium text-white">
-                      {origin.name}{" "}
-                      <span className="text-xs text-gray-400">
-                        {origin.code}
-                      </span>
-                    </p>
-                    <p className="mt-1 text-sm text-gray-400">
-                      PIN: {origin.pinCode ?? "—"} ·{" "}
-                      {origin.active ? "Active" : "Inactive"}
-                    </p>
-                    <p className="mt-1 text-sm text-gray-400">
-                      Delhivery pickup:{" "}
-                      {origin.pickupLocation.name || "Not configured"} ·{" "}
-                      {formatStatus(origin.pickupLocation.status)}
-                    </p>
-                  </div>
-                  <StatusBadge status={origin.status} />
-                </div>
-              ))}
-            </div>
-          )}
-        </article>
-      </section>
-
-      <section className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-        <h2 className="text-lg font-semibold text-white">
-          Measurement verification readiness
-        </h2>
-        <p className="mt-1 text-sm text-gray-400">
-          Counts are calculated from one raw product scan using the shipping
-          measurement audit classifier.
-        </p>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {[
-            [
-              "Physical products",
-              diagnostics.measurementReadiness.totalPhysicalProducts,
-            ],
-            [
-              "Verified products",
-              diagnostics.measurementReadiness.verifiedProducts,
-            ],
-            [
-              "Variants / verified",
-              `${diagnostics.measurementReadiness.verifiedVariants} / ${diagnostics.measurementReadiness.totalVariants}`,
-            ],
-            [
-              "Unverified measurements",
-              diagnostics.measurementReadiness.unverifiedMeasurements,
-            ],
-            [
-              "Stale verification",
-              diagnostics.measurementReadiness.staleVerifications,
-            ],
-            [
-              "Invalid measurements",
-              diagnostics.measurementReadiness.invalidMeasurements,
-            ],
-            [
-              "Package-limit exceedances",
-              diagnostics.measurementReadiness
-                .measurementsExceedingPackageLimits,
-            ],
-            [
-              "Products blocked from quote planning",
-              diagnostics.measurementReadiness
-                .productsBlockedFromQuotePlanning,
-            ],
-          ].map(([label, value]) => (
-            <div
-              key={String(label)}
-              className="rounded-xl border border-white/10 bg-slate-950/40 p-4"
-            >
-              <p className="text-xs uppercase tracking-wide text-gray-400">
-                {label}
-              </p>
-              <p className="mt-2 text-xl font-semibold text-white">
-                {value}
-              </p>
-            </div>
-          ))}
-        </div>
-        {!diagnostics.measurementReadiness.packageLimitsAvailable && (
-          <p className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200">
-            Package-limit comparisons are unavailable until the required
-            package settings are configured.
-          </p>
         )}
       </section>
 
-      <section className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-        <div>
-          <h2 className="text-lg font-semibold text-white">
-            MongoDB transaction readiness
-          </h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Uses read-only topology and effective-privilege checks. No test
-            records or write probes are used.
-          </p>
+      <section>
+        <h2 className="sr-only">Shipping tools</h2>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <button type="button" onClick={() => setCalculatorOpen(true)} className="min-h-28 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-left hover:border-violet-500/30"><Calculator size={20} className="text-violet-300" /><p className="mt-3 font-medium text-white">Shipping calculator</p><p className="mt-1 text-xs text-gray-400">Calculate package weights</p></button>
+          <button type="button" onClick={() => setTestOpen(true)} className="min-h-28 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-left hover:border-violet-500/30"><PackageSearch size={20} className="text-violet-300" /><p className="mt-3 font-medium text-white">Test product packaging</p><p className="mt-1 text-xs text-gray-400">Preview real product packing</p></button>
+          <button type="button" onClick={() => navigateSection("shipping-packaging")} className="min-h-28 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-left hover:border-violet-500/30"><Box size={20} className="text-violet-300" /><p className="mt-3 font-medium text-white">Manage packages</p><p className="mt-1 text-xs text-gray-400">Edit packaging profiles</p></button>
+          <button type="button" onClick={() => navigateSection("shipping-measurements")} className="min-h-28 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-left hover:border-violet-500/30"><Ruler size={20} className="text-violet-300" /><p className="mt-3 font-medium text-white">Product measurements</p><p className="mt-1 text-xs text-gray-400">Review and verify products</p></button>
+          <button type="button" onClick={() => window.location.assign("/admin/warehouses")} className="min-h-28 rounded-xl border border-white/10 bg-slate-900/60 p-4 text-left hover:border-violet-500/30"><Warehouse size={20} className="text-violet-300" /><p className="mt-3 font-medium text-white">Warehouse settings</p><p className="mt-1 text-xs text-gray-400">Manage origins and pickup</p></button>
         </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <div className="rounded-xl border border-white/10 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-medium text-white">Transaction support</h3>
-              <StatusBadge
-                status={diagnostics.transactions.transactionSupport.status}
-              />
-            </div>
-            <p className="mt-2 text-sm text-gray-300">
-              Topology:{" "}
-              {diagnostics.transactions.transactionSupport.topology
-                ? formatStatus(
-                    diagnostics.transactions.transactionSupport.topology
-                  )
-                : "Unknown"}
-            </p>
-            <p className="mt-2 text-sm text-gray-400">
-              {diagnostics.transactions.transactionSupport.reason}
-            </p>
+      </section>
+
+      <details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)} className="rounded-xl border border-white/10 bg-slate-950/30">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-gray-300">Advanced System Diagnostics</summary>
+        <div className="border-t border-white/10 p-4">
+          <AdvancedShippingConsolidationPreview />
+        </div>
+      </details>
+
+      {calculatorOpen && <ShippingCalculatorModal onClose={() => setCalculatorOpen(false)} />}
+      {testOpen && <TestProductPackagingModal onClose={() => setTestOpen(false)} />}
+    </div>
+  );
+}
+
+function ShippingCalculatorModal({ onClose }: { onClose: () => void }) {
+  const [unit, setUnit] = useState<"grams" | "kilograms">("grams");
+  const [form, setForm] = useState({ weight: "", length: "", width: "", height: "", quantity: "1" });
+  const mutation = useMutation({ mutationFn: previewShippingPackage });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const weight = Number(form.weight);
+    mutation.mutate({
+      weightGrams: unit === "grams" ? weight : weight * 1000,
+      lengthCm: Number(form.length),
+      widthCm: Number(form.width),
+      heightCm: Number(form.height),
+      quantity: Number(form.quantity),
+    });
+  };
+  const preview = mutation.data;
+  return (
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/70 p-3 backdrop-blur-sm sm:p-6">
+      <form onSubmit={submit} className="my-auto w-full max-w-2xl rounded-2xl border border-white/10 bg-slate-950">
+        <header className="flex items-center justify-between border-b border-white/10 px-5 py-4"><div><h2 className="text-lg font-semibold text-white">Shipping calculator</h2><p className="mt-1 text-xs text-gray-400">Calculations use the store's live package configuration.</p></div><button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-2 text-gray-400"><X size={18} /></button></header>
+        <div className="grid gap-3 p-5 sm:grid-cols-2">
+          <label className="text-xs text-gray-400">Product weight
+            <div className="mt-1 flex gap-2"><input aria-label="Product weight" required type="number" min="0.001" step="0.001" value={form.weight} onChange={(event) => setForm({ ...form, weight: event.target.value })} className="product-input" /><select aria-label="Weight unit" value={unit} onChange={(event) => setUnit(event.target.value as "grams" | "kilograms")} className="product-input w-28"><option value="grams">grams</option><option value="kilograms">kg</option></select></div>
+          </label>
+          {(["length", "width", "height"] as const).map((field) => <label key={field} className="text-xs capitalize text-gray-400">{field} (cm)<input aria-label={`${field} (cm)`} required type="number" min="0.01" step="0.01" value={form[field]} onChange={(event) => setForm({ ...form, [field]: event.target.value })} className="product-input mt-1" /></label>)}
+          <label className="text-xs text-gray-400">Quantity<input aria-label="Quantity" required type="number" min="1" step="1" value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} className="product-input mt-1" /></label>
+        </div>
+        {preview?.packagePreview && (
+          <div className="mx-5 mb-5 grid gap-3 rounded-xl border border-white/10 p-4 sm:grid-cols-2">
+            <p className="text-sm text-gray-400">Actual weight <strong className="block text-white">{new Intl.NumberFormat().format(preview.packagePreview.actualWeightKgPerPackage)} kg</strong></p>
+            <p className="text-sm text-gray-400">Packaging overhead <strong className="block text-white">{new Intl.NumberFormat().format(preview.packagePreview.packagingWeightOverheadKg)} kg once</strong></p>
+            <p className="text-sm text-gray-400">Gross weight <strong className="block text-white">{new Intl.NumberFormat().format(preview.packagePreview.actualWeightKgPerPackage)} kg</strong></p>
+            <p className="text-sm text-gray-400">Volumetric weight <strong className="block text-white">{new Intl.NumberFormat().format(preview.packagePreview.volumetricWeightKgPerPackage)} kg</strong></p>
+            <p className="text-sm text-gray-400 sm:col-span-2">Chargeable weight <strong className="block text-emerald-300">{new Intl.NumberFormat().format(preview.packagePreview.chargeableWeightKgPerPackage)} kg</strong><span className="text-xs">Carrier billing weight, if applicable, is rounded separately by the courier.</span></p>
           </div>
-          <div className="rounded-xl border border-white/10 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-medium text-white">Application role</h3>
-              <StatusBadge
-                status={diagnostics.transactions.permissions.status}
-              />
-            </div>
-            <p className="mt-2 text-sm text-gray-400">
-              {diagnostics.transactions.permissions.reason}
-            </p>
-            {diagnostics.transactions.permissions.checks && (
-              <ul className="mt-3 space-y-1 text-sm">
-                {Object.entries(
-                  diagnostics.transactions.permissions.checks
-                ).map(([key, granted]) => (
-                  <li
-                    key={key}
-                    className="flex justify-between gap-3 text-gray-300"
-                  >
-                    <span>{formatStatus(key)}</span>
-                    <span
-                      className={
-                        granted ? "text-emerald-300" : "text-red-300"
-                      }
-                    >
-                      {granted ? "Granted" : "Missing"}
-                    </span>
-                  </li>
+        )}
+        {preview?.ready === false && <p role="alert" className="mx-5 mb-4 text-sm text-red-300">The calculation could not be completed. Check the package configuration.</p>}
+        {mutation.isError && <p role="alert" className="mx-5 mb-4 text-sm text-red-300">The calculation could not be completed. Check the package configuration.</p>}
+        <footer className="flex justify-end gap-2 border-t border-white/10 px-5 py-4"><button type="button" onClick={onClose} className="min-h-10 rounded-lg border border-white/10 px-4 text-sm text-gray-300">Close</button><button type="submit" disabled={mutation.isPending} className="min-h-10 rounded-lg bg-violet-600 px-4 text-sm font-semibold text-white">{mutation.isPending ? "Calculating..." : "Calculate"}</button></footer>
+      </form>
+    </div>
+  );
+}
+
+function TestProductPackagingModal({ onClose }: { onClose: () => void }) {
+  const [search, setSearch] = useState("");
+  const [productId, setProductId] = useState("");
+  const [variantId, setVariantId] = useState("");
+  const [warehouseId, setWarehouseId] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [items, setItems] = useState<Array<{ productId: string; variantId: string; warehouseId: string; quantity: number }>>([]);
+  const arrangement = useQuery({ queryKey: ["shipping-product-preview-products"], queryFn: () => getCompleteProductArrangement("global"), retry: false });
+  const profilesQuery = useQuery({ queryKey: ["shipping-product-preview-profiles"], queryFn: () => getShippingPackagingProfiles({ page: 1, limit: 100, status: "all" }), retry: false });
+  const warehouses = useAllActiveAdminWarehouses();
+  const mutation = useMutation({
+    mutationFn: async () => {
+      const products = arrangement.data?.products ?? [];
+      const profiles: ShippingPackagingProfile[] = profilesQuery.data?.records ?? [];
+      const previewItems = items.map((item) => {
+        const product = products.find((candidate) => candidate._id === item.productId);
+        if (!product) throw new Error("The selected product could not be loaded.");
+        const variant = item.variantId ? product.variants?.find((candidate) => String(candidate._id) === item.variantId) : undefined;
+        const weightKg = variant?.weight ?? product.weight;
+        const length = variant?.length ?? product.length;
+        const width = variant?.width ?? product.width;
+        const height = variant?.height ?? product.height;
+        const packing = variant?.packingPolicyOverride ? variant.packingPolicy : product.packingPolicy;
+        return {
+          name: product.title,
+          sku: variant?.sku ?? product.sku,
+          productId: product._id,
+          variantId: item.variantId || undefined,
+          warehouseId: item.warehouseId,
+          quantity: item.quantity,
+          weightGrams: Math.round(weightKg * 1000),
+          lengthCm: length,
+          widthCm: width,
+          heightCm: height,
+          consolidationMode: (packing?.consolidationMode === "separate"
+            ? "separate"
+            : "compatible_class") as "separate" | "compatible_class",
+          compatibilityClass: packing?.compatibilityClass ?? "",
+          rotationPolicy: packing?.rotationPolicy ?? "fixed",
+          stackingAllowed: packing?.stackingAllowed === true,
+          maxStackLoadGrams: Math.round(Number(packing?.maxStackLoadKg ?? 0) * 1000),
+          measurementConfirmed: true,
+          packingRulesConfirmed: packing?.verification?.status === "verified",
+        };
+      });
+      return previewShippingConsolidation({
+        items: previewItems,
+        profiles: profiles.map((profile) => ({
+          code: profile.code,
+          name: profile.name,
+          type: profile.type,
+          warehouseIds: profile.warehouseIds,
+          internalDimensionsCm: profile.internalDimensionsCm,
+          externalDimensionsCm: profile.externalDimensionsCm,
+          emptyPackagingWeightGrams: Math.round(profile.emptyPackagingWeightKg * 1000),
+          maxPayloadWeightGrams: Math.round(profile.maxPayloadWeightKg * 1000),
+          compatiblePackingClasses: profile.compatiblePackingClasses,
+          allowSingleItemPacking: profile.allowSingleItemPacking,
+          rotationPolicy: profile.rotationPolicy,
+          stackingAllowed: profile.stackingAllowed,
+          active: profile.isActive,
+          verificationConfirmed: profile.verificationStatus === "verified",
+        })),
+      });
+    },
+  });
+
+  const products = arrangement.data?.products ?? [];
+  const selectedProduct = products.find((product) => product._id === productId);
+  const filtered = products.filter((product) => `${product.title} ${product.sku}`.toLowerCase().includes(search.toLowerCase()));
+  const preview = mutation.data as ShippingConsolidationPreviewResult | undefined;
+  const addItem = () => {
+    if (!productId || !warehouseId || Number(quantity) < 1) return;
+    setItems((current) => [...current, { productId, variantId, warehouseId, quantity: Number(quantity) }]);
+  };
+
+  return (
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/70 p-3 backdrop-blur-sm sm:p-6">
+      <div className="my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-5xl overflow-y-auto rounded-2xl border border-white/10 bg-slate-950">
+        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-slate-950 px-5 py-4"><div><h2 className="text-lg font-semibold text-white">Test product packaging</h2><p className="mt-1 text-xs text-gray-400">Read-only preview using checkout's package-planning engine.</p></div><button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-2 text-gray-400"><X size={18} /></button></header>
+        <div className="grid gap-4 p-5 lg:grid-cols-[1fr_1fr]">
+          <div className="space-y-3">
+            <label className="text-xs text-gray-400">Search products<input aria-label="Search products" type="search" value={search} onChange={(event) => setSearch(event.target.value)} className="product-input mt-1" /></label>
+            <label className="text-xs text-gray-400">Product<select aria-label="Product" value={productId} onChange={(event) => { setProductId(event.target.value); setVariantId(""); }} className="product-input mt-1"><option value="">Select product</option>{filtered.map((product) => <option key={product._id} value={product._id}>{product.title}</option>)}</select></label>
+            {selectedProduct?.hasVariants && <label className="text-xs text-gray-400">Variant<select aria-label="Variant" value={variantId} onChange={(event) => setVariantId(event.target.value)} className="product-input mt-1"><option value="">Select variant</option>{selectedProduct.variants?.map((variant) => <option key={variant._id} value={variant._id}>{variant.sku}</option>)}</select></label>}
+            <label className="text-xs text-gray-400">Warehouse<select aria-label="Warehouse" value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)} className="product-input mt-1"><option value="">Select warehouse</option>{(warehouses.data ?? []).map((warehouse) => <option key={warehouse._id} value={warehouse._id}>{warehouse.name}</option>)}</select></label>
+            <label className="text-xs text-gray-400">Quantity<input aria-label="Quantity" type="number" min="1" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} className="product-input mt-1" /></label>
+            <button type="button" onClick={addItem} disabled={!productId || !warehouseId} className="min-h-10 w-full rounded-lg border border-violet-500/30 text-sm text-violet-200 disabled:opacity-40">Add to preview</button>
+            {items.length > 0 && <div className="space-y-2">{items.map((item, index) => { const product = products.find((candidate) => candidate._id === item.productId); return <div key={`${item.productId}-${item.variantId}-${index}`} className="flex items-center justify-between rounded-lg border border-white/10 p-3 text-sm text-gray-300"><span>{product?.title} × {item.quantity}</span><button type="button" aria-label={`Remove item ${index + 1}`} onClick={() => setItems((current) => current.filter((_, candidateIndex) => candidateIndex !== index))} className="text-gray-500"><X size={16} /></button></div>; })}<button type="button" onClick={() => mutation.mutate()} disabled={mutation.isPending} className="min-h-11 w-full rounded-lg bg-violet-600 text-sm font-semibold text-white disabled:opacity-50">{mutation.isPending ? "Planning..." : "Preview packages"}</button></div>}
+          </div>
+          <div className="min-w-0">
+            {mutation.isError && <p role="alert" className="rounded-lg border border-red-500/20 p-4 text-sm text-red-300">The package preview could not be calculated. Review the selected products and measurements.</p>}
+            {preview && (
+              <div className="space-y-3">
+                <h3 className="font-semibold text-white">{preview.consolidatedStrategy.packages.length} package{preview.consolidatedStrategy.packages.length === 1 ? "" : "s"} required</h3>
+                {preview.consolidatedStrategy.packages.map((pack) => (
+                  <article key={pack.packageNumber} className="rounded-xl border border-white/10 p-4">
+                    <div className="flex items-center gap-2 text-sm font-medium text-white"><Box size={17} /> Package {pack.packageNumber}</div>
+                    <p className="mt-2 text-xs text-gray-400">{pack.packagingProfileSnapshot ? `${pack.packagingProfileSnapshot.name} profile` : "Profile-free safe packaging strategy"}</p>
+                    <p className="mt-2 text-sm text-gray-300">Gross: {new Intl.NumberFormat().format(pack.actualWeightKg)} kg · Chargeable: {pack.chargeableWeightKg == null ? "Unavailable" : `${new Intl.NumberFormat().format(pack.chargeableWeightKg)} kg`}</p>
+                    <p className="mt-1 text-xs text-gray-400">{pack.lengthCm} × {pack.widthCm} × {pack.heightCm} cm</p>
+                    {pack.contents?.map((content) => <p key={`${content.productId}-${content.variantId}-${content.orderItemIndex}`} className="mt-1 text-xs text-gray-300">{content.sku || "Product"} × {content.quantity}</p>)}
+                  </article>
                 ))}
-              </ul>
+                {preview.consolidatedStrategy.blockers.length > 0 && <p className="text-xs text-amber-200">{preview.consolidatedStrategy.blockers.map((blocker) => blocker.message).join(" ")}</p>}
+              </div>
             )}
           </div>
         </div>
-      </section>
-
-      <section className="rounded-2xl border border-white/10 bg-slate-900/60 p-4 sm:p-6">
-        <div className="mb-4">
-          <h2 className="text-lg font-semibold text-white">
-            Package calculation preview
-          </h2>
-          <p className="mt-1 text-sm text-gray-400">
-            Uses synthetic values and the backend package planner. Enter one
-            packed unit's base shipping weight; configured packaging overhead
-            is added. No Delhivery request or shipping price is generated.
-          </p>
-        </div>
-        <form
-          onSubmit={handlePreview}
-          className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"
-        >
-          {(
-            [
-              ["weightGrams", "Packed-unit weight (g)", "1"],
-              ["lengthCm", "Length (cm)", "0.1"],
-              ["widthCm", "Width (cm)", "0.1"],
-              ["heightCm", "Height (cm)", "0.1"],
-              ["quantity", "Quantity", "1"],
-            ] as const
-          ).map(([field, label, step]) => (
-            <label key={field} className="block">
-              <span className="mb-1 block text-sm text-gray-300">
-                {label}
-              </span>
-              <input
-                aria-label={label}
-                type="number"
-                min={step}
-                step={step}
-                required
-                value={form[field]}
-                onChange={(event) =>
-                  updateFormField(field, event.target.value)
-                }
-                className="min-h-11 w-full rounded-lg border border-white/10 bg-slate-950 px-3 text-white outline-none focus:border-violet-500"
-              />
-            </label>
-          ))}
-          <div className="sm:col-span-2 xl:col-span-5">
-            <button
-              type="submit"
-              disabled={previewMutation.isPending}
-              className="min-h-11 rounded-lg bg-violet-600 px-5 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
-            >
-              {previewMutation.isPending
-                ? "Calculating..."
-                : "Preview package calculation"}
-            </button>
-          </div>
-        </form>
-
-        {previewMutation.isError && (
-          <p role="alert" className="mt-4 text-sm text-red-300">
-            {previewMutation.error instanceof Error
-              ? previewMutation.error.message
-              : "Package preview could not be calculated."}
-          </p>
-        )}
-        {previewMutation.data && !previewMutation.data.ready && (
-          <div className="mt-4 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
-            <h3 className="font-medium text-amber-200">
-              Preview unavailable: configuration is incomplete
-            </h3>
-            <ul className="mt-2 space-y-2 text-sm text-gray-300">
-              {previewMutation.data.blockers.map((blocker) => (
-                <li key={blocker.envName}>
-                  <code className="font-mono text-amber-100">
-                    {blocker.envName}
-                  </code>{" "}
-                  — {blocker.reason}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {previewMutation.data?.ready &&
-          previewMutation.data.packagePreview && (
-            <div className="mt-4 rounded-xl border border-white/10 bg-slate-950/40 p-4">
-              <h3 className="font-semibold text-white">
-                Synthetic planner result
-              </h3>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {[
-                  [
-                    "Package count",
-                    previewMutation.data.packagePreview.packageCount,
-                  ],
-                  [
-                    "Actual weight / package",
-                    formatWeight(
-                      previewMutation.data.packagePreview
-                        .actualWeightKgPerPackage
-                    ),
-                  ],
-                  [
-                    "Volumetric weight / package",
-                    formatWeight(
-                      previewMutation.data.packagePreview
-                        .volumetricWeightKgPerPackage
-                    ),
-                  ],
-                  [
-                    "Chargeable weight / package",
-                    formatWeight(
-                      previewMutation.data.packagePreview
-                        .chargeableWeightKgPerPackage
-                    ),
-                  ],
-                  [
-                    "Packaging overhead / package",
-                    formatWeight(
-                      previewMutation.data.packagePreview
-                        .packagingWeightOverheadKg
-                    ),
-                  ],
-                  [
-                    "Total actual weight",
-                    formatWeight(
-                      previewMutation.data.packagePreview.totalActualWeightKg
-                    ),
-                  ],
-                  [
-                    "Measured dimensions",
-                    `${previewMutation.data.packagePreview.baseLengthCm} × ${previewMutation.data.packagePreview.baseWidthCm} × ${previewMutation.data.packagePreview.baseHeightCm} cm`,
-                  ],
-                  [
-                    "Final dimensions",
-                    `${previewMutation.data.packagePreview.lengthCm} × ${previewMutation.data.packagePreview.widthCm} × ${previewMutation.data.packagePreview.heightCm} cm`,
-                  ],
-                  [
-                    "Dimension overhead",
-                    `${previewMutation.data.packagePreview.dimensionOverheadCm} cm per side`,
-                  ],
-                ].map(([label, value]) => (
-                  <div
-                    key={String(label)}
-                    className="rounded-lg border border-white/10 p-3"
-                  >
-                    <p className="text-xs uppercase tracking-wide text-gray-400">
-                      {label}
-                    </p>
-                    <p className="mt-2 text-sm font-medium text-white">
-                      {value}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 rounded-lg border border-white/10 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="font-medium text-white">
-                    Delhivery cgm (grams)
-                  </h4>
-                  <StatusBadge
-                    status={previewMutation.data.delhiveryCgm?.status ?? "unknown"}
-                  />
-                </div>
-                <p className="mt-2 text-sm text-gray-300">
-                  {previewMutation.data.delhiveryCgm?.value ?? "—"}
-                </p>
-                <p className="mt-1 text-sm text-gray-400">
-                  {previewMutation.data.delhiveryCgm?.reason}
-                </p>
-                {!previewMutation.data.delhiveryCgm?.rateEstimationEnabled && (
-                  <p className="mt-2 text-sm text-amber-200">
-                    Carrier rate estimation remains disabled; this is not a
-                    shipping quote.
-                  </p>
-                )}
-              </div>
-              <p className="mt-3 text-sm text-gray-400">
-                {previewMutation.data.packagePreview.packingNote}
-              </p>
-            </div>
-          )}
-      </section>
-      <ShippingConsolidationPreview />
+      </div>
     </div>
   );
 }

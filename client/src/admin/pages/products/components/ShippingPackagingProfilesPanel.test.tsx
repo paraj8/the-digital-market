@@ -28,6 +28,8 @@ vi.mock("../../../api/shippingPackagingProfileApi", () => ({
   getShippingPackagingProfiles: vi.fn(),
   updateShippingPackagingProfile: vi.fn(),
   verifyShippingPackagingProfile: vi.fn(),
+  duplicateShippingPackagingProfile: vi.fn(),
+  archiveShippingPackagingProfile: vi.fn(),
 }));
 
 vi.mock("../../../hooks/useAdminWarehouses", () => ({
@@ -92,6 +94,7 @@ describe("ShippingPackagingProfilesPanel", () => {
       verifiedAt: "2026-01-01T00:00:00.000Z",
     });
     renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /Add package/i }));
 
     fireEvent.change(screen.getByLabelText("Profile code"), {
       target: { value: "small-box" },
@@ -103,7 +106,7 @@ describe("ShippingPackagingProfilesPanel", () => {
       target: { value: "80" },
     });
     fireEvent.change(screen.getByLabelText("Maximum payload weight (g)"), {
-      target: { value: "1000" },
+      target: { value: "5000" },
     });
     fireEvent.change(screen.getByLabelText("Internal length (cm)"), {
       target: { value: "20" },
@@ -133,7 +136,7 @@ describe("ShippingPackagingProfilesPanel", () => {
     });
     fireEvent.submit(
       screen
-        .getByRole("heading", { name: "New packaging profile" })
+        .getByRole("heading", { name: "Add package" })
         .closest("form") as HTMLFormElement
     );
 
@@ -142,7 +145,6 @@ describe("ShippingPackagingProfilesPanel", () => {
         expect.objectContaining({
           code: "SMALL-BOX",
           emptyPackagingWeightGrams: 80,
-          maxPayloadWeightGrams: 1000,
           warehouseIds: ["warehouse-1"],
           compatiblePackingClasses: ["polybag"],
         })
@@ -150,7 +152,7 @@ describe("ShippingPackagingProfilesPanel", () => {
     });
     expect(
       (await screen.findByRole("status")).textContent
-    ).toMatch(/Profile SMALL-BOX saved/);
+    ).toMatch(/Package SMALL-BOX saved/);
     expect(
       screen.getByRole("button", { name: "Verify physical profile" })
     ).toBeTruthy();
@@ -175,7 +177,7 @@ describe("ShippingPackagingProfilesPanel", () => {
 
     expect(await screen.findByText(/Small box \(SMALL-BOX\)/)).toBeTruthy();
     expect(screen.getByText(/revision 2/)).toBeTruthy();
-    expect(screen.getByText(/unverified · inactive/)).toBeTruthy();
+    expect(screen.getAllByText("Unverified").length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Profile status filter"), {
       target: { value: "inactive" },

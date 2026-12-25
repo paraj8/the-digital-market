@@ -18,7 +18,7 @@ function ShippingFields({
     <section className="space-y-4">
       <div>
         <h3 className="text-sm font-semibold text-white">
-          Shipping
+          Shipping and dimensions
         </h3>
 
         <p className="mt-1 text-xs text-gray-400">
@@ -27,9 +27,8 @@ function ShippingFields({
           overhead is added by the shipping planner.
         </p>
         <p className="mt-2 text-xs text-amber-200">
-          Saving measurements does not verify them.                               After saving, open Admin &gt; Products &gt; Shipping Measurements,
-          search this product, then review and confirm
-          its physical measurements before dynamic checkout can use them.
+          Saving measurements does not verify them. Use the verification
+          review below before shipping is enabled for this product.
         </p>
       </div>
 
@@ -152,6 +151,65 @@ function ShippingFields({
           This product requires shipping
         </span>
       </label>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="flex cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            checked={
+              form.packingPolicy?.combineWithOthers !== false &&
+              form.packingPolicy?.consolidationMode !== "separate"
+            }
+            onChange={(event) =>
+              onChange({
+                target: {
+                  name: "combineWithOthers",
+                  value: event.target.checked ? "true" : "false",
+                  type: "checkbox",
+                  checked: event.target.checked,
+                },
+              } as ChangeEvent<HTMLInputElement>)
+            }
+            className="mt-0.5 h-4 w-4 accent-violet-600"
+          />
+          <span className="text-sm text-gray-300">
+            Combine with other eligible products
+          </span>
+        </label>
+
+        <label className="flex cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            checked={
+              form.packingPolicy?.requiresSeparatePackaging === true ||
+              form.packingPolicy?.consolidationMode === "separate"
+            }
+            onChange={(event) =>
+              onChange({
+                target: {
+                  name: "requiresSeparatePackaging",
+                  value: event.target.checked ? "true" : "false",
+                  type: "checkbox",
+                  checked: event.target.checked,
+                },
+              } as ChangeEvent<HTMLInputElement>)
+            }
+            className="mt-0.5 h-4 w-4 accent-violet-600"
+          />
+          <span className="text-sm text-gray-300">
+            Requires separate packaging
+          </span>
+        </label>
+      </div>
+
+      <p className="text-xs text-slate-400">
+        Measurement verification:{" "}
+        <span className="font-medium text-amber-200">
+          {form.shippingMeasurementVerification?.status === "verified"
+            ? "Verified"
+            : "Not verified"}
+        </span>
+      </p>
     </section>
   );
 }

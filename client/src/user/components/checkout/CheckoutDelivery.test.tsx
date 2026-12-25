@@ -84,9 +84,9 @@ describe("CheckoutDelivery", () => {
     );
 
     expect(screen.getByText("Shipping method")).toBeTruthy();
-    expect(screen.getByText("Courier-rate pass-through")).toBeTruthy();
+    expect(screen.getByText("Standard delivery")).toBeTruthy();
     expect(screen.getByText("Estimated delivery")).toBeTruthy();
-    expect(screen.getByText("2 business days")).toBeTruthy();
+    expect(screen.getByText("2 days")).toBeTruthy();
     expect(screen.getByText("₹125.25")).toBeTruthy();
   });
 

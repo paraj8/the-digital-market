@@ -30,6 +30,8 @@ export interface ShippingPackagingProfile {
   revision: number;
   verificationStatus: "verified" | "unverified";
   verifiedAt: string | null;
+  archivedAt?: string | null;
+  status?: "active" | "verified_inactive" | "unverified" | "needs_reverification" | "archived";
 }
 
 export interface ShippingPackagingProfileInput {
@@ -69,7 +71,7 @@ export const getShippingPackagingProfiles = async (params: {
   search?: string;
   type?: PackagingProfileType | "";
   warehouseId?: string;
-  status?: "all" | "active" | "inactive" | "verified" | "unverified";
+  status?: "all" | "active" | "inactive" | "verified" | "unverified" | "needs_reverification" | "archived";
 } = {}): Promise<PackagingProfilePage> => {
   const response = await api.get<ApiResponse<PackagingProfilePage>>(
     "/admin/products/shipping-packaging-profiles",
@@ -106,6 +108,24 @@ export const verifyShippingPackagingProfile = async (
   const response = await api.post<ApiResponse<ShippingPackagingProfile>>(
     `/admin/products/shipping-packaging-profiles/${id}/verify`,
     { expectedRevision, confirmation: true }
+  );
+  return response.data.data;
+};
+
+export const duplicateShippingPackagingProfile = async (
+  id: string
+): Promise<ShippingPackagingProfile> => {
+  const response = await api.post<ApiResponse<ShippingPackagingProfile>>(
+    `/admin/products/shipping-packaging-profiles/${id}/duplicate`
+  );
+  return response.data.data;
+};
+
+export const archiveShippingPackagingProfile = async (
+  id: string
+): Promise<ShippingPackagingProfile> => {
+  const response = await api.post<ApiResponse<ShippingPackagingProfile>>(
+    `/admin/products/shipping-packaging-profiles/${id}/archive`
   );
   return response.data.data;
 };

@@ -54,6 +54,14 @@ router.post(
   "/shipping-packaging-profiles/:id/verify",
   shippingPackagingProfileController.verifyProfile
 );
+router.post(
+  "/shipping-packaging-profiles/:id/duplicate",
+  shippingPackagingProfileController.duplicateProfile
+);
+router.post(
+  "/shipping-packaging-profiles/:id/archive",
+  shippingPackagingProfileController.archiveProfile
+);
 
 router.get(
   "/arrangements",

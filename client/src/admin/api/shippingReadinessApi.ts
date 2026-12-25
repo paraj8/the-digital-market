@@ -22,6 +22,18 @@ export interface ShippingConfigurationSetting {
 }
 
 export interface ShippingReadinessDiagnostics {
+  overview?: {
+    courierStatus: "configured" | "missing" | "invalid";
+    courierEnvironment: "staging" | "production" | null;
+    totalWarehouses: number;
+    readyWarehouses: number;
+    totalPhysicalProducts: number;
+    shippingReadyProducts: number;
+    totalPackagingProfiles: number;
+    activePackagingProfiles: number;
+    productsRequiringAttention: number;
+    profilesRequiringAttention: number;
+  };
   configuration: {
     packageSettings: ShippingConfigurationSetting[];
     packagePlanning: {

@@ -43,6 +43,29 @@ test("normalizes packaging tare grams into kilogram storage", () => {
   assert.deepEqual(normalized.compatiblePackingClasses, ["polybag"]);
 });
 
+test("accepts exactly 5000 grams and preserves decimal milligram precision", () => {
+  const whole = normalizeProfileInput({
+    ...validInput(),
+    emptyPackagingWeightGrams: 500,
+    maxPayloadWeightGrams: 5000,
+  });
+  assert.equal(whole.maxPayloadWeightKg, 5);
+
+  const decimal = normalizeProfileInput({
+    ...validInput(),
+    maxPayloadWeightGrams: 5000.001,
+  });
+  assert.equal(decimal.maxPayloadWeightKg, 5.000001);
+
+  assert.throws(
+    () => normalizeProfileInput({
+      ...validInput(),
+      maxPayloadWeightGrams: 5000.0001,
+    }),
+    /up to 3 decimal/
+  );
+});
+
 test("rejects profile internal dimensions larger than its external dimensions", () => {
   const input = validInput();
   input.internalDimensionsCm.lengthCm = 23;

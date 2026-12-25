@@ -33,6 +33,29 @@ const parsePositive = (value, label) => {
   return parsed;
 };
 
+const normalizeWeightGrams = (value, label) => {
+  if (
+    typeof value !== "number" &&
+    typeof value !== "string"
+  ) {
+    throw createProfileError(`${label} must be a positive number.`);
+  }
+  const text = String(value).trim();
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,3})?$/.test(text)) {
+    throw createProfileError(
+      `${label} must be a positive whole gram or decimal with up to 3 decimal places.`
+    );
+  }
+  const grams = Number(text);
+  if (!Number.isFinite(grams) || grams <= 0) {
+    throw createProfileError(`${label} must be a positive number.`);
+  }
+  return grams;
+};
+
+const gramsToKg = (grams) =>
+  Number((grams / 1000).toFixed(6));
+
 const normalizeDimensions = (value, label) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw createProfileError(`${label} are required.`);
@@ -97,18 +120,20 @@ const normalizeProfileInput = (input) => {
         );
   const emptyPackagingWeightKg =
     input.emptyPackagingWeightGrams !== undefined
-      ? parsePositive(
+      ? gramsToKg(normalizeWeightGrams(
           input.emptyPackagingWeightGrams,
           "Empty packaging weight"
-        ) / 1000
+        ))
       : parsePositive(
           input.emptyPackagingWeightKg,
           "Empty packaging weight"
         );
   const maxPayloadWeightKg =
     input.maxPayloadWeightGrams !== undefined
-      ? parsePositive(input.maxPayloadWeightGrams, "Maximum payload weight") /
-        1000
+      ? gramsToKg(normalizeWeightGrams(
+          input.maxPayloadWeightGrams,
+          "Maximum payload weight"
+        ))
       : parsePositive(input.maxPayloadWeightKg, "Maximum payload weight");
   if (emptyPackagingWeightKg > 1000 || maxPayloadWeightKg > 100000) {
     throw createProfileError("Packaging weights exceed supported limits.");
@@ -207,6 +232,13 @@ const shapeProfile = (profile) => {
   const value = profile?.toObject ? profile.toObject() : profile;
   return {
     ...value,
+    status: value.archivedAt
+      ? "archived"
+      : isPackagingProfileVerified(value)
+        ? value.isActive
+          ? "active"
+          : "verified_inactive"
+        : "unverified",
     verificationStatus: isPackagingProfileVerified(value)
       ? "verified"
       : "unverified",
@@ -251,6 +283,7 @@ const createShippingPackagingProfileService = ({
     const search = String(query.search ?? "").trim();
     if (search) {
       const expression = new RegExp(escapeRegex(search), "i");
+      filter.archivedAt = null;
       conditions.push({ $or: [
         { code: expression },
         { name: expression },
@@ -271,14 +304,31 @@ const createShippingPackagingProfileService = ({
         String(query.warehouseId)
       );
     }
-    if (query.status === "active") filter.isActive = true;
-    else if (query.status === "inactive") filter.isActive = false;
+    if (query.status === "active") {
+      filter.isActive = true;
+      filter.archivedAt = null;
+    } else if (query.status === "inactive") {
+      filter.isActive = false;
+      filter.archivedAt = null;
+    } else if (query.status === "archived") {
+      filter.archivedAt = { $ne: null };
+    } else if (query.status === "needs_reverification") {
+      filter.archivedAt = null;
+      conditions.push({
+        $or: [
+          { verifiedRevision: null },
+          { $expr: { $ne: ["$verifiedRevision", "$revision"] } },
+          { verificationFingerprint: null },
+        ],
+      });
+    }
     else if (query.status === "verified") {
       conditions.push({
         $expr: { $eq: ["$verifiedRevision", "$revision"] },
         verificationFingerprint: { $type: "string" },
       });
     } else if (query.status === "unverified") {
+      filter.archivedAt = null;
       conditions.push({
         $or: [
           { verifiedRevision: null },
@@ -466,7 +516,92 @@ const createShippingPackagingProfileService = ({
     return shapeProfile(updated);
   };
 
-  return { listProfiles, createProfile, updateProfile, verifyProfile };
+  const duplicateProfile = async (id, adminUserId) => {
+    if (!mongoose.isValidObjectId(String(id))) {
+      throw createProfileError("Packaging profile ID is invalid.");
+    }
+    if (!mongoose.isValidObjectId(String(adminUserId))) {
+      throw createProfileError(
+        "An authenticated administrator is required to duplicate a profile.",
+        401,
+        "SHIPPING_PACKAGING_ADMIN_REQUIRED"
+      );
+    }
+    const current = await ProfileModel.findById(id).lean();
+    if (!current) {
+      throw createProfileError("Packaging profile was not found.", 404);
+    }
+    const base = `${current.code}-COPY`.slice(0, 48);
+    let code = base;
+    let suffix = 2;
+    while (await ProfileModel.exists({ code })) {
+      code = `${base.slice(0, 43)}-${suffix}`.slice(0, 48);
+      suffix += 1;
+      if (suffix > 1000) {
+        throw createProfileError("A unique duplicate code could not be generated.");
+      }
+    }
+    const duplicated = await ProfileModel.create({
+      code,
+      name: `${current.name} copy`.slice(0, 120),
+      type: current.type,
+      internalDimensionsCm: current.internalDimensionsCm,
+      externalDimensionsCm: current.externalDimensionsCm,
+      emptyPackagingWeightKg: current.emptyPackagingWeightKg,
+      maxPayloadWeightKg: current.maxPayloadWeightKg,
+      warehouseIds: current.warehouseIds,
+      compatiblePackingClasses: current.compatiblePackingClasses,
+      allowSingleItemPacking: current.allowSingleItemPacking,
+      rotationPolicy: current.rotationPolicy,
+      stackingAllowed: current.stackingAllowed,
+      isActive: false,
+      revision: 1,
+      verificationFingerprint: null,
+      verifiedRevision: null,
+      verifiedAt: null,
+      verifiedBy: null,
+      archivedAt: null,
+      archivedBy: null,
+    });
+    return shapeProfile(duplicated);
+  };
+
+  const archiveProfile = async (id, adminUserId) => {
+    if (!mongoose.isValidObjectId(String(id))) {
+      throw createProfileError("Packaging profile ID is invalid.");
+    }
+    if (!mongoose.isValidObjectId(String(adminUserId))) {
+      throw createProfileError(
+        "An authenticated administrator is required to archive a profile.",
+        401,
+        "SHIPPING_PACKAGING_ADMIN_REQUIRED"
+      );
+    }
+    const updated = await ProfileModel.findOneAndUpdate(
+      { _id: id, archivedAt: null },
+      {
+        $set: {
+          isActive: false,
+          archivedAt: now(),
+          archivedBy: new mongoose.Types.ObjectId(String(adminUserId)),
+        },
+      },
+      { new: true, runValidators: true }
+    );
+    if (!updated) {
+      throw createProfileError("Packaging profile was not found or is already archived.", 404);
+    }
+    return shapeProfile(updated);
+  };
+
+  return {
+    listProfiles,
+    createProfile,
+    updateProfile,
+    verifyProfile,
+    duplicateProfile,
+    archiveProfile,
+  };
 };
 
 const defaultService = createShippingPackagingProfileService();

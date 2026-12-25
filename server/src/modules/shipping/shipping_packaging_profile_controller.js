@@ -67,9 +67,33 @@ const verifyProfile = async (req, res) => {
   }
 };
 
+const duplicateProfile = async (req, res) => {
+  try {
+    return res.status(201).json({
+      success: true,
+      data: await service.duplicateProfile(req.params.id, req.user?._id),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const archiveProfile = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.archiveProfile(req.params.id, req.user?._id),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 module.exports = {
   listProfiles,
   createProfile,
   updateProfile,
   verifyProfile,
+  duplicateProfile,
+  archiveProfile,
 };

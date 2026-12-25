@@ -39,9 +39,19 @@ const normalizePackingPolicy = (
     throw new Error("Invalid packing policy data.");
   }
 
-  const consolidationMode =
-    input.consolidationMode ?? previous?.consolidationMode ?? "separate";
-  if (!["separate", "compatible_class"].includes(consolidationMode)) {
+  let consolidationMode =
+    input.consolidationMode ??
+    previous?.consolidationMode ??
+    "combine";
+  if (input.requiresSeparatePackaging === true) {
+    consolidationMode = "separate";
+  } else if (
+    input.combineWithOthers === true &&
+    consolidationMode === "separate"
+  ) {
+    consolidationMode = "combine";
+  }
+  if (!["combine", "separate", "compatible_class"].includes(consolidationMode)) {
     throw new Error("Invalid packing consolidation mode.");
   }
   const compatibilityClass = normalizeCompatibilityClass(
@@ -105,6 +115,10 @@ const normalizePackingPolicy = (
 
   const policy = {
     consolidationMode,
+    combineWithOthers:
+      consolidationMode !== "separate",
+    requiresSeparatePackaging:
+      consolidationMode === "separate",
     compatibilityClass:
       consolidationMode === "compatible_class"
         ? compatibilityClass
@@ -167,7 +181,12 @@ const measurementsAreValid = (measurements) =>
 const buildPackingPolicyFingerprint = ({ policy, measurements }) => {
   const input = {
     policy: {
-      consolidationMode: policy?.consolidationMode ?? "separate",
+      consolidationMode: policy?.consolidationMode ?? "combine",
+      combineWithOthers: policy?.combineWithOthers !== false &&
+        policy?.consolidationMode !== "separate",
+      requiresSeparatePackaging:
+        policy?.requiresSeparatePackaging === true ||
+        policy?.consolidationMode === "separate",
       compatibilityClass: policy?.compatibilityClass ?? null,
       rotationPolicy: policy?.rotationPolicy ?? "fixed",
       stackingAllowed: policy?.stackingAllowed === true,
@@ -197,16 +216,31 @@ const isPackingPolicyVerified = (policy, measurements) =>
   policy.verification.fingerprint ===
     buildPackingPolicyFingerprint({ policy, measurements });
 
-const getEffectivePackingPolicy = (product, variant = null) =>
-  variant?.packingPolicyOverride === true && variant.packingPolicy
-    ? variant.packingPolicy
-    : product?.packingPolicy || {
-        consolidationMode: "separate",
+const getEffectivePackingPolicy = (product, variant = null) => {
+  const policy =
+    variant?.packingPolicyOverride === true && variant.packingPolicy
+      ? variant.packingPolicy
+      : product?.packingPolicy;
+  if (policy?.consolidationMode === "separate" &&
+      policy.requiresSeparatePackaging !== true &&
+      !policy.compatibilityClass) {
+    return {
+      ...policy,
+      consolidationMode: "combine",
+      combineWithOthers: true,
+      requiresSeparatePackaging: false,
+    };
+  }
+  return policy || {
+        consolidationMode: "combine",
+        combineWithOthers: true,
+        requiresSeparatePackaging: false,
         compatibilityClass: null,
         rotationPolicy: "fixed",
         stackingAllowed: false,
         maxStackLoadKg: null,
       };
+};
 
 module.exports = {
   ROTATION_POLICIES,

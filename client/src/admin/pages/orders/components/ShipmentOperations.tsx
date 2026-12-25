@@ -1664,7 +1664,6 @@ function ShipmentOperations({
   onReviewShipment,
 }: ShipmentOperationsProps) {
   const queryClient = useQueryClient();
-  const [overrideOpen, setOverrideOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
   const [readinessDetailsOpen, setReadinessDetailsOpen] = useState(false);
@@ -2072,28 +2071,7 @@ function ShipmentOperations({
           </button>
         </section>
       ) : canGenerate ? (
-        <section className="flex flex-col gap-3 rounded-xl border border-violet-400/25 bg-violet-400/[0.07] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-start gap-3">
-            <PackagePlus size={19} className="mt-0.5 shrink-0 text-violet-200" aria-hidden="true" />
-            <div>
-              <h3 className="font-semibold text-violet-100">
-                Ready to create a shipment
-              </h3>
-              <p className="mt-1 text-sm leading-5 text-gray-300">
-                Preparation and courier checks passed. Review the shipment
-                details and confirm before booking.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={mutation.isPending}
-            className="min-h-11 shrink-0 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
-            onClick={() => setBookingConfirmation({ type: "generate" })}
-          >
-            Create shipment
-          </button>
-        </section>
+        null
       ) : orderReadyForGeneration &&
         (readinessQuery.isError || courierCapabilitiesQuery.isError) ? (
         <section role="alert" className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
@@ -2165,16 +2143,20 @@ function ShipmentOperations({
           <button
             type="button"
             disabled={mutation.isPending}
-            className={`${buttonClass} min-h-11`}
-            onClick={() => setOverrideOpen((open) => !open)}
+            className="min-h-11 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+            onClick={() => setBookingConfirmation({ type: "generate" })}
           >
-            {overrideOpen ? "Close courier options" : "Other courier options"}
+            {mutation.isPending ? "Creating shipment..." : "Create shipment"}
           </button>
         )}
       </div>
 
-      {overrideOpen && canGenerate && (
-        <form
+      {canGenerate && (
+        <details className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+          <summary className="cursor-pointer text-sm font-medium text-gray-300">
+            Advanced courier diagnostics
+          </summary>
+          <form
           className="grid gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4 sm:grid-cols-3"
           onSubmit={(event) => {
             event.preventDefault();
@@ -2213,6 +2195,7 @@ function ShipmentOperations({
             Generate with audited override
           </button>
         </form>
+        </details>
       )}
 
       {shipmentsQuery.isLoading && (

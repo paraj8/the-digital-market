@@ -30,8 +30,8 @@ function PackingRulesFields({
       <div>
         <h4 className="text-sm font-medium text-white">Packing rules</h4>
         <p className="mt-1 text-xs text-gray-400">
-          Existing items stay separate unless an administrator explicitly
-          verifies a compatible packing class.
+          Ordinary eligible products combine by warehouse. Use separate or
+          compatibility rules only for special handling.
         </p>
       </div>
 
@@ -44,6 +44,7 @@ function PackingRulesFields({
             onChange={(event) =>
               update({
                 consolidationMode: event.target.value as
+                  | "combine"
                   | "separate"
                   | "compatible_class",
                 compatibilityClass:
@@ -58,6 +59,7 @@ function PackingRulesFields({
             }
             className="product-input mt-1"
           >
+            <option value="combine">Combine with eligible products</option>
             <option value="separate">Ship as separate package</option>
             <option value="compatible_class">
               Consolidate with compatible class
