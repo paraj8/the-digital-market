@@ -2,7 +2,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import ProductTagInput from "./ProductTagInput";
-import { parseTags } from "./tagUtils";
+import { normalizeTags, parseTags } from "./tagUtils";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
@@ -27,6 +27,18 @@ describe("parseTags", () => {
 
   it("preserves existing tags and ignores empty values", () => {
     expect(parseTags(",,,", ["Existing"])).toEqual(["Existing"]);
+  });
+
+  it("recovers nested serialized arrays but preserves legitimate punctuation", () => {
+    expect(
+      normalizeTags([
+        '["gaming","controller"]',
+        '"[\\"accessories\\"]"',
+        "C++ & #1",
+        " gaming ",
+        "",
+      ])
+    ).toEqual(["gaming", "controller", "accessories", "C++ & #1"]);
   });
 });
 
@@ -69,5 +81,17 @@ describe("ProductTagInput", () => {
       "computer",
       "packaging materials",
     ]);
+  });
+
+  it("renders normalized legacy values as clean tag chips", () => {
+    render(
+      <ProductTagInput
+        tags={['["gaming","controller"]']}
+        onChange={vi.fn()}
+      />
+    );
+    expect(screen.getByText("gaming")).toBeTruthy();
+    expect(screen.getByText("controller")).toBeTruthy();
+    expect(screen.queryByText(/^\[/)).toBeNull();
   });
 });

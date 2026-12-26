@@ -42,6 +42,14 @@ router.get(
   "/shipping-packaging-profiles",
   shippingPackagingProfileController.listProfiles
 );
+router.get(
+  "/shipping-packaging-profiles/polybag-presets",
+  shippingPackagingProfileController.listReusablePolybagPresetMeasurements
+);
+router.get(
+  "/shipping-packaging-profiles/verified-specifications",
+  shippingPackagingProfileController.listVerifiedSpecifications
+);
 router.post(
   "/shipping-packaging-profiles",
   shippingPackagingProfileController.createProfile
@@ -49,6 +57,22 @@ router.post(
 router.put(
   "/shipping-packaging-profiles/:id",
   shippingPackagingProfileController.updateProfile
+);
+router.get(
+  "/shipping-packaging-profiles/:id/assigned-products",
+  shippingPackagingProfileController.listAssignedProducts
+);
+router.post(
+  "/shipping-packaging-profiles/:id/reassign",
+  shippingPackagingProfileController.reassignProduct
+);
+router.post(
+  "/shipping-packaging-profiles/:id/default",
+  shippingPackagingProfileController.setDefaultProfile
+);
+router.delete(
+  "/shipping-packaging-profiles/:id",
+  shippingPackagingProfileController.deleteProfile
 );
 router.post(
   "/shipping-packaging-profiles/:id/verify",

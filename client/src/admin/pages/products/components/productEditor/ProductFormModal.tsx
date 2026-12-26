@@ -24,7 +24,8 @@ interface ProductFormModalProps {
   onSubmit: (
     data: Partial<AdminProduct>,
     files: File[],
-    remainingExistingImages: Product["images"]
+    remainingExistingImages: Product["images"],
+    imageOrder?: string[]
   ) => void;
 }
 

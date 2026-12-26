@@ -48,9 +48,7 @@ function PackingRulesFields({
                   | "separate"
                   | "compatible_class",
                 compatibilityClass:
-                  event.target.value === "separate"
-                    ? null
-                    : value.compatibilityClass,
+                    value.compatibilityClass,
                 measurementBasisConfirmed:
                   event.target.value === "separate"
                     ? false
@@ -87,22 +85,20 @@ function PackingRulesFields({
           </select>
         </label>
 
-        {value.consolidationMode === "compatible_class" && (
-          <label className="text-xs text-gray-400 sm:col-span-2">
-            Compatibility class
-            <input
-              aria-label="Compatibility class"
-              type="text"
-              maxLength={64}
-              value={value.compatibilityClass ?? ""}
-              onChange={(event) =>
-                update({ compatibilityClass: event.target.value })
-              }
-              placeholder="For example: flexible-flat-packs"
-              className="product-input mt-1"
-            />
-          </label>
-        )}
+        <label className="text-xs text-gray-400 sm:col-span-2">
+          Required packaging compatibility class (optional)
+          <input
+            aria-label="Compatibility class"
+            type="text"
+            maxLength={64}
+            value={value.compatibilityClass ?? ""}
+            onChange={(event) =>
+              update({ compatibilityClass: event.target.value })
+            }
+            placeholder="For example: fragile or polybag"
+            className="product-input mt-1"
+          />
+        </label>
 
         <label className="flex items-center gap-2 text-sm text-gray-300 sm:col-span-2">
           <input
@@ -129,7 +125,7 @@ function PackingRulesFields({
               type="number"
               min="1"
               step="1"
-              value={value.maxStackLoadGrams ?? ""}
+              value={value.maxStackLoadGrams || ""}
               onChange={(event) =>
                 update({
                   maxStackLoadGrams:

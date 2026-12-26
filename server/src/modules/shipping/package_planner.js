@@ -255,14 +255,35 @@ const buildPackagePlan = (allocations, config) => {
       );
     }
 
-    const maximumQuantityByLength = 100;
+    const policy = getEffectivePackingPolicy(product, allocation.variantId
+      ? resolveVariantShippingMeasurements(product, allocation.variantId).variant
+      : null);
+    const stackingVerified =
+      policy?.stackingAllowed === true &&
+      isPackingPolicyVerified(policy, {
+        weight: measurements.weight,
+        length: measurements.length,
+        width: measurements.width,
+        height: measurements.height,
+      });
+    const maxStackLoadKg = stackingVerified
+      ? Number(policy.maxStackLoadKg)
+      : 0;
+    const maximumQuantityByStackLoad = stackingVerified
+      ? Math.floor(maxStackLoadKg / measurements.weight) + 1
+      : 1;
+    const maximumQuantityByLength = policy?.requiresSeparatePackaging === true ||
+      policy?.consolidationMode === "separate"
+      ? 1
+      : 100;
     const maximumQuantityByWeight = Math.floor(
       (config.maxPackageWeightKg - config.packagingWeightOverheadKg) /
         measurements.weight
     );
     const maximumQuantityPerPackage = Math.min(
       maximumQuantityByLength,
-      maximumQuantityByWeight
+      maximumQuantityByWeight,
+      maximumQuantityByStackLoad
     );
     const singleUnitDimensions = {
       lengthCm: measurements.length + 2 * config.dimensionOverheadCm,
@@ -299,17 +320,6 @@ const buildPackagePlan = (allocations, config) => {
         widthCm: measurements.width,
         heightCm: measurements.height,
       }));
-      const policy = getEffectivePackingPolicy(product, allocation.variantId
-        ? resolveVariantShippingMeasurements(product, allocation.variantId).variant
-        : null);
-      const stackingVerified =
-        policy?.stackingAllowed === true &&
-        isPackingPolicyVerified(policy, {
-          weight: measurements.weight,
-          length: measurements.length,
-          width: measurements.width,
-          height: measurements.height,
-        });
       const candidateDimensions = [];
       if (stackingVerified) {
         for (const stackingAxis of [0, 1, 2]) {

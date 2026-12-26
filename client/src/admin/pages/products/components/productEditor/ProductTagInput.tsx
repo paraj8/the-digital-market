@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useState } from "react";
-import { parseTags } from "./tagUtils";
+import { normalizeTags, parseTags } from "./tagUtils";
 
 export interface ProductTagInputHandle {
   commitPendingTag: () => string[];
@@ -13,11 +13,12 @@ interface ProductTagInputProps {
 const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
   ({ tags, onChange }, ref) => {
     const [draft, setDraft] = useState("");
+    const normalizedTags = normalizeTags(tags);
 
     const commitDraft = (rawValue = draft) => {
-      const nextTags = parseTags(rawValue, tags);
-      if (nextTags.length !== tags.length ||
-          nextTags.some((tag, index) => tag !== tags[index])) {
+      const nextTags = parseTags(rawValue, normalizedTags);
+      if (nextTags.length !== normalizedTags.length ||
+          nextTags.some((tag, index) => tag !== normalizedTags[index])) {
         onChange(nextTags);
       }
       setDraft("");
@@ -25,7 +26,7 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
 
     useImperativeHandle(ref, () => ({
       commitPendingTag: () => {
-        const nextTags = parseTags(draft, tags);
+        const nextTags = parseTags(draft, normalizedTags);
         if (draft.trim()) onChange(nextTags);
         setDraft("");
         return nextTags;
@@ -33,7 +34,7 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
     }));
 
     const removeTag = (tagToRemove: string) => {
-      onChange(tags.filter((tag) => tag !== tagToRemove));
+      onChange(normalizedTags.filter((tag) => tag !== tagToRemove));
     };
 
     return (
@@ -43,7 +44,7 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
         </label>
 
         <div className="flex min-h-11 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] p-2 focus-within:border-violet-500">
-          {tags.map((tag) => (
+          {normalizedTags.map((tag) => (
             <span
               key={tag}
               className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-200"
@@ -66,7 +67,7 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
             onChange={(event) => {
               const value = event.target.value;
               if (value.includes(",")) {
-                const nextTags = parseTags(value, tags);
+                const nextTags = parseTags(value, normalizedTags);
                 onChange(nextTags);
                 setDraft("");
                 return;
@@ -81,16 +82,16 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
               } else if (event.key === "," || event.key === "NumpadComma") {
                 event.preventDefault();
                 commitDraft();
-              } else if (event.key === "Backspace" && draft === "" && tags.length > 0) {
+              } else if (event.key === "Backspace" && draft === "" && normalizedTags.length > 0) {
                 event.preventDefault();
-                removeTag(tags[tags.length - 1]);
+                removeTag(normalizedTags[normalizedTags.length - 1]);
               }
             }}
             onPaste={(event) => {
               const pasted = event.clipboardData.getData("text");
               if (/[,\n\r]/.test(pasted)) {
                 event.preventDefault();
-                onChange(parseTags(`${draft}${pasted}`, tags));
+                onChange(parseTags(`${draft}${pasted}`, normalizedTags));
                 setDraft("");
               }
             }}

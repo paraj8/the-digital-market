@@ -43,7 +43,11 @@ interface ReviewFormState {
   reason: string;
 }
 
-function ShippingMeasurementsPanel() {
+function ShippingMeasurementsPanel({
+  onOpenProductEditor,
+}: {
+  onOpenProductEditor?: (productId: string) => void;
+}) {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<ShippingMeasurementStatus>("needs_review");
@@ -276,6 +280,15 @@ function ShippingMeasurementsPanel() {
       </div>
 
       <div className="flex flex-wrap gap-2 md:justify-end">
+        {onOpenProductEditor && (
+          <button
+            type="button"
+            onClick={() => onOpenProductEditor(record.productId)}
+            className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200 hover:bg-white/5"
+          >
+            Edit product
+          </button>
+        )}
         <button
           type="button"
           onClick={() => openReview(record)}

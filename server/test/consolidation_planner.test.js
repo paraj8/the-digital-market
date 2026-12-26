@@ -11,6 +11,9 @@ const {
 const {
   buildVerificationFingerprint,
 } = require("../src/modules/shipping/measurement_verification");
+const {
+  buildPackagingProfileFingerprint,
+} = require("../src/modules/shipping/shipping_packaging_profile_verification");
 
 const config = {
   weightUnit: "kg",
@@ -58,33 +61,40 @@ const makeItem = (overrides = {}) => ({
   ...overrides,
 });
 
-const makeProfile = (overrides = {}) => ({
-  id: "profile-small",
-  code: "SMALL",
-  name: "Small carton",
-  type: "carton",
-  revision: 1,
-  warehouseIds: ["warehouse-a"],
-  internalDimensionsCm: {
-    lengthCm: 22,
-    widthCm: 17,
-    heightCm: 10,
-  },
-  externalDimensionsCm: {
-    lengthCm: 24,
-    widthCm: 19,
-    heightCm: 12,
-  },
-  emptyPackagingWeightKg: 0.08,
-  maxPayloadWeightKg: 5,
-  compatiblePackingClasses: ["polybag"],
-  allowSingleItemPacking: true,
-  rotationPolicy: "fixed",
-  stackingAllowed: true,
-  isActive: true,
-  isVerified: true,
-  ...overrides,
-});
+const makeProfile = (overrides = {}) => {
+  const profile = {
+    id: "profile-small",
+    code: "SMALL",
+    name: "Small carton",
+    type: "carton",
+    geometry: "rigid",
+    revision: 1,
+    warehouseIds: ["warehouse-a"],
+    internalDimensionsCm: {
+      lengthCm: 22,
+      widthCm: 17,
+      heightCm: 10,
+    },
+    externalDimensionsCm: {
+      lengthCm: 24,
+      widthCm: 19,
+      heightCm: 12,
+    },
+    emptyPackagingWeightKg: 0.08,
+    maxPayloadWeightKg: 5,
+    compatiblePackingClasses: ["polybag"],
+    allowSingleItemPacking: true,
+    rotationPolicy: "fixed",
+    stackingAllowed: true,
+    isActive: true,
+    isDefault: true,
+    ...overrides,
+  };
+  if (overrides.isVerified === false) return profile;
+  profile.verifiedRevision = profile.revision;
+  profile.verificationFingerprint = buildPackagingProfileFingerprint(profile);
+  return profile;
+};
 
 const plan = (allocations, profiles = [makeProfile()], options = {}) =>
   buildConsolidatedPackagePlan({
@@ -93,6 +103,164 @@ const plan = (allocations, profiles = [makeProfile()], options = {}) =>
     config,
     ...options,
   });
+
+const makeEnvelopeProfile = (overrides = {}) =>
+  makeProfile({
+    id: "profile-envelope",
+    code: "ENVELOPE",
+    name: "Flexible envelope",
+    type: "courier_bag",
+    geometry: "flexible_bag",
+    isDefault: false,
+    internalDimensionsCm: {
+      lengthCm: 30,
+      widthCm: 20,
+      heightCm: 4,
+    },
+    externalDimensionsCm: {
+      lengthCm: 30,
+      widthCm: 20,
+      heightCm: 5,
+    },
+    flexibleBagConstraints: {
+      usableOpeningWidthCm: 20,
+      usableBagLengthCm: 30,
+      sealingAllowanceCm: 3,
+      maximumFillThicknessCm: 4,
+      maximumGirthCm: 100,
+      externalDimensionAllowanceCm: {
+        lengthCm: 2,
+        widthCm: 2,
+        heightCm: 1,
+      },
+    },
+    emptyPackagingWeightKg: 0.005,
+    ...overrides,
+  });
+
+test("typed products select a compatible verified envelope without requiring a global default", () => {
+  const carton = makeProfile({ isDefault: true });
+  const envelope = makeEnvelopeProfile();
+  const result = plan(
+    [makeItem({ packagingType: "envelope" })],
+    [carton, envelope]
+  );
+
+  assert.equal(result.ready, true);
+  assert.equal(result.packages.length, 1);
+  assert.equal(result.packages[0].packagingProfileSnapshot.type, "courier_bag");
+  assert.equal(result.packages[0].actualWeightKg, 0.255);
+});
+
+test("shipping class restrictions exclude unsuitable profiles before choosing a package", () => {
+  const lightProfile = makeEnvelopeProfile({
+    id: "profile-light",
+    code: "BAG-LIGHT",
+    compatiblePackingClasses: ["polybag", "light"],
+  });
+  const heavyProfile = makeEnvelopeProfile({
+    id: "profile-heavy",
+    code: "BAG-HEAVY",
+    internalDimensionsCm: { lengthCm: 40, widthCm: 30, heightCm: 10 },
+    externalDimensionsCm: { lengthCm: 42, widthCm: 32, heightCm: 11 },
+    compatiblePackingClasses: ["polybag", "heavy"],
+  });
+  const result = plan(
+    [
+      makeItem({
+        packagingType: "envelope",
+        product: { shippingClass: "heavy" },
+      }),
+    ],
+    [lightProfile, heavyProfile]
+  );
+
+  assert.equal(result.ready, true);
+  assert.equal(
+    result.packages[0].packagingProfileSnapshot.profileId,
+    "profile-heavy"
+  );
+});
+
+test("legacy flexible-bag rigid height does not affect planned dimensions or snapshots", () => {
+  const allocation = [makeItem({ packagingType: "envelope" })];
+  const normal = plan(allocation, [makeEnvelopeProfile()]);
+  const staleHeight = plan(allocation, [
+    makeEnvelopeProfile({
+      externalDimensionsCm: {
+        lengthCm: 30,
+        widthCm: 20,
+        heightCm: 56,
+      },
+    }),
+  ]);
+
+  assert.equal(normal.ready, true);
+  assert.equal(staleHeight.ready, true);
+  assert.deepEqual(
+    [
+      staleHeight.packages[0].lengthCm,
+      staleHeight.packages[0].widthCm,
+      staleHeight.packages[0].heightCm,
+      staleHeight.packages[0].volumetricWeightKg,
+    ],
+    [
+      normal.packages[0].lengthCm,
+      normal.packages[0].widthCm,
+      normal.packages[0].heightCm,
+      normal.packages[0].volumetricWeightKg,
+    ]
+  );
+  assert.equal(
+    staleHeight.packages[0].packagingProfileSnapshot.externalDimensionsCm.heightCm,
+    5
+  );
+});
+
+test("flexible-bag planning retains a smaller configured external limit", () => {
+  const result = plan(
+    [makeItem({ packagingType: "envelope" })],
+    [
+      makeEnvelopeProfile({
+        externalDimensionsCm: {
+          lengthCm: 21,
+          widthCm: 20,
+          heightCm: 5,
+        },
+      }),
+    ]
+  );
+  assert.equal(result.ready, false);
+  assert.equal(result.packages.length, 0);
+});
+
+test("envelope products do not fall back to a carton when no verified envelope exists", () => {
+  const result = plan(
+    [makeItem({ packagingType: "envelope" })],
+    [makeProfile({ isDefault: true })]
+  );
+
+  assert.equal(result.ready, false);
+  assert.equal(
+    result.blockers.some(
+      (blocker) => blocker.code === "NO_COMPATIBLE_PACKAGING_PROFILE"
+    ),
+    true
+  );
+});
+
+test("carton products only use rigid carton profiles", () => {
+  const carton = makeProfile({ isDefault: true });
+  const envelope = makeEnvelopeProfile();
+  const result = plan(
+    [makeItem({ packagingType: "carton" })],
+    [carton, envelope]
+  );
+
+  assert.equal(result.ready, true);
+  assert.equal(result.packages[0].packagingProfileSnapshot.type, "carton");
+  assert.equal(result.packages[0].packagingProfileSnapshot.geometry, "rigid");
+});
 
 test("consolidates quantities of an identical verified polybag sellable unit", () => {
   const result = plan([
@@ -270,7 +438,8 @@ test("resolves verified variant measurements and packing overrides from product 
           height: 30,
           weightUnit: "kg",
           packingPolicy: makePolicy({
-            mode: "separate",
+            mode: "combine",
+            className: null,
             stackingAllowed: false,
           }),
           variants: [variant],
@@ -303,7 +472,8 @@ test("allows a verified product measurement fallback only when both records rema
     height: measurements.height,
     weightUnit: "kg",
     packingPolicy: makePolicy({
-      mode: "separate",
+      mode: "combine",
+      className: null,
       stackingAllowed: false,
     }),
     variants: [
@@ -449,10 +619,17 @@ test("returns blockers for unverified or stale measurements and packing rules", 
   assert.ok(result.blockers.some((blocker) => blocker.code === "PACKING_POLICY_UNVERIFIED"));
 });
 
-test("profiles are optional and an unverified profile does not block safe default consolidation", () => {
+test("an unverified profile is ignored when a verified default profile is available", () => {
   const result = plan(
     [makeItem()],
-    [makeProfile({ isVerified: false })]
+    [
+      makeProfile(),
+      makeProfile({
+        id: "profile-unverified",
+        isDefault: false,
+        isVerified: false,
+      }),
+    ]
   );
   assert.equal(result.ready, true);
   assert.equal(result.packages.length, 1);
@@ -611,7 +788,7 @@ test("planner output is deterministic and does not claim global optimality", () 
   assert.equal(first.globallyOptimal, false);
 });
 
-test("profile-free packing selects vertical stacking for controller and polybag", () => {
+test("profile-free packing is blocked instead of estimating unverified packaging", () => {
   const result = plan(
     [
       makeItem({
@@ -658,17 +835,13 @@ test("profile-free packing selects vertical stacking for controller and polybag"
     }
   );
 
-  assert.equal(result.ready, true);
-  assert.equal(result.packages.length, 1);
-  assert.deepEqual(
-    [
-      result.packages[0].lengthCm,
-      result.packages[0].widthCm,
-      result.packages[0].heightCm,
-    ],
-    [18, 16, 14]
+  assert.equal(result.ready, false);
+  assert.equal(result.packages.length, 0);
+  assert.ok(
+    result.blockers.some(
+      (blocker) => blocker.code === "GLOBAL_DEFAULT_PROFILE_REQUIRED"
+    )
   );
-  assert.equal(result.packages[0].volumetricWeightKg, 4032 / 5000);
 });
 
 test("optimizes the game controller and Meesho polybag into a smaller stacked profile", () => {
@@ -788,7 +961,7 @@ test("returns an explicit computation blocker when placement attempts are exhaus
   assert.ok(result.blockers.some((blocker) => blocker.code === "COMPUTATION_LIMIT"));
 });
 
-test("uses one safe default package for the Jamnagar sample cart without a profile", () => {
+test("blocks the Jamnagar sample cart when no verified profile exists", () => {
   const sampleConfig = {
     ...config,
     packagingWeightOverheadKg: 0.05,
@@ -825,17 +998,13 @@ test("uses one safe default package for the Jamnagar sample cart without a profi
     profiles: [],
     config: sampleConfig,
   });
-  assert.equal(result.ready, true);
-  assert.equal(result.packages.length, 1);
-  assert.ok(Math.abs(
-    result.packages[0].productPayloadWeightKg - 0.299
-  ) < 1e-9);
-  assert.ok(Math.abs(
-    result.packages[0].actualWeightKg - 0.349
-  ) < 1e-9);
-  assert.ok(result.packages[0].lengthCm > 0);
-  assert.ok(result.packages[0].widthCm > 0);
-  assert.ok(result.packages[0].heightCm > 0);
+  assert.equal(result.ready, false);
+  assert.equal(result.packages.length, 0);
+  assert.ok(
+    result.blockers.some(
+      (blocker) => blocker.code === "GLOBAL_DEFAULT_PROFILE_REQUIRED"
+    )
+  );
 });
 
 test("packing verification fingerprints include sellable-unit measurements", () => {

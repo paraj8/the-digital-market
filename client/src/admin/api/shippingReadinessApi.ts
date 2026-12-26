@@ -208,6 +208,7 @@ export interface ConsolidationPreviewProfileInput {
   stackingAllowed: boolean;
   active: boolean;
   verificationConfirmed: boolean;
+  isDefault: boolean;
 }
 
 export interface ConsolidationPreviewInput {

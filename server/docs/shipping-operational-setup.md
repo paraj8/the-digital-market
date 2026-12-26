@@ -53,15 +53,27 @@ use the shipping tabs at the top of the page.
 
 ### Packaging profiles
 
-1. Select **Packaging Profiles**, then **Create profile**.
-2. Enter a unique profile code and name, choose carton/courier bag/other, and
-   measure internal and external dimensions in **cm**.
-3. Enter empty packaging tare and maximum payload in **g**. The interface
-   converts these weights to kg for storage.
-4. Select every applicable active warehouse. Enter compatible packing classes
+1. Select **Packaging Profiles**, then **Add package**. Choose **Carton** or
+   **Envelope**; legacy `other` records remain editable but are not offered for
+   new profiles.
+2. For an Envelope, choose a standard nominal size or **Custom size**. Standard
+   sizes populate nominal flat dimensions in cm. A verified profile saved for
+   the same size can provide measured opening, bag-length, fill, girth,
+   allowance, tare, and payload values as a starting point. Without such a
+   profile, those unknown safety-critical measurements stay blank. Nominal
+   width does not imply opening orientation, and nominal dimensions are not
+   used as rigid capacity.
+3. For a Carton, measure internal and external length, width, and height in
+   cm. For an Envelope, enter the measured flexible-bag limits and allowances
+   in **Advanced Configuration**; the system derives the maximum external
+   parcel bounds from those measurements. Empty envelopes do not have a rigid
+   box height.
+4. Enter empty packaging tare and maximum payload in **g**. The interface
+   stores these weights in kg.
+5. Select every applicable active warehouse. Enter compatible packing classes
    as comma-separated values; leave the list empty for single-item-only use.
-5. Set the profile's allowed rotation, stacking, and single-item packing
-   options. Save the profile.
+   Set allowed rotation, stacking, and single-item packing in advanced
+   configuration. Save the profile.
 6. Physically check the packaging, its dimensions, tare, payload, warehouse
    applicability, and packing limits, then choose **Verify** (or **Verify
    physical profile** in the form) and confirm. Newly created or edited
@@ -73,10 +85,16 @@ use the shipping tabs at the top of the page.
 7. Use **Edit** to update a profile. **Deactivate** removes it from active use
    without deleting it; **Activate** is available for an eligible verified
    profile. Confirm the profile's verification status after every edit.
+8. Use **Set as default** only to provide a legacy fallback. Products with an
+   explicit Envelope or Carton type are planned against all eligible profiles
+   of that type; the default does not pin them to one package size.
+9. **View assigned products** distinguishes direct assignments, variant
+   overrides, and products inheriting the default. Reassignment and deletion
+   are checked on the server and preserve historical order/shipment snapshots.
 
 This is configuration only; it does not track packaging inventory.
 
-### Product measurements and packing rules
+### Product measurements and packaging type
 
 Use **Shipping Measurements** to find products needing review. Search or filter
 the list, select an individual row, and compare the stored value/unit with a
@@ -89,29 +107,41 @@ product-level fallback only when it was already measured and verified and is
 the correct physical basis. Every correction is individual and audited; stale
 snapshots must be reviewed again.
 
-After measurement verification, open **Products**, edit the product, and
-expand **Shipping and dimensions**. In **Packing rules**, choose separate
-packages unless physical evidence supports consolidation; otherwise set the
-compatibility class. Set the measured sellable-unit basis, allowed rotation,
-and stacking. When stacking is allowed, enter the verified maximum stack load
-in **g**. Confirm the packing-rules verification checkbox and save.
+In **Products**, add or edit a product and expand **Shipping and dimensions**.
+Enter product weight in **g**, dimensions in **cm**, select **Envelope** or
+**Carton**, and enable **Pack each product unit separately** only when separate
+protection is required. Variants inherit this product packaging type and use
+their own verified measurements where available. Profile size, profile
+assignment, stacking, rotation, and packing-rule controls are not part of the
+normal listing form. Existing legacy overrides are retained; use
+**Packaging Profiles → View assigned products** for profile reassignment.
 
-The measurement and packing-rule confirmations are distinct because they
-verify different facts. Do them once in this order; unchanged measurements and
-policy retain a current fingerprint, so an unchanged rule does not need
-re-verification. Changing a measurement or packing rule invalidates the
-relevant verification and requires checking the changed facts again.
+Saving measurements or choosing a packaging type does not verify physical
+measurements. Use **Admin > Products > Shipping Measurements** to confirm the
+sellable-unit basis. An unverified measurement or absent compatible profile
+blocks a shipping quote. Do not select or verify a profile based on nominal
+dimensions alone; its physical constraints and tare must have been measured.
 
-The product editor accepts weight in **g** and dimensions in **cm**. Saving
-those values does not verify them: use **Admin > Products > Shipping Measurements**
-after saving to review and confirm the physical basis. Complete variant
-measurements take precedence; otherwise, the product fallback must be
-explicitly verified for that variant. The current conservative checkout plan
-does not combine or rotate allocations: it calculates one linear package per
-product/variant/warehouse allocation and multiplies unit weight and length by
-quantity. Packing compatibility, rotation, and stacking remain separate
-verified rules for the existing packing/consolidation workflows; they do not
-silently alter this conservative rate package calculation.
+### Package planning and checkout
+
+The bounded consolidation planner groups products by warehouse, shipping
+policy, packaging type, and verified compatibility constraints. It tests safe
+placements, permitted rotations, profile payload limits, stack-load limits,
+and carrier limits. It can split items across multiple packages. For Envelope
+products it checks flexible-bag opening, sealing allowance, fill thickness,
+girth, measured external allowances, and tare; it does not treat the bag's
+nominal flat size as a rigid box. Cartons use verified internal fit and
+external profile dimensions. Only active, verified, compatible profiles can
+be selected; an Envelope plan does not fall back to a Carton.
+
+Checkout compares the available safe package-plan candidates using configured
+Delhivery rate estimation and selects the lowest-cost candidate among those
+evaluated. This bounded heuristic does not guarantee a globally optimal
+packing or courier rate. Package weight includes product weight plus selected
+profile tare once. Dimensions, volumetric divisor, chargeable weight, and
+provider-bound measurements come from the same package plan. Shipment booking
+is not automatic: an administrator must review and explicitly confirm shipment
+creation.
 
 Finally return to **Shipping Readiness** to review measurement readiness and
 package-limit blockers. Use the synthetic package calculation and

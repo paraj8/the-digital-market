@@ -52,6 +52,7 @@ interface ProfileDraft {
   stackingAllowed: boolean;
   active: boolean;
   verificationConfirmed: boolean;
+  isDefault: boolean;
 }
 
 const emptyItem = (): ItemDraft => ({
@@ -91,6 +92,7 @@ const emptyProfile = (): ProfileDraft => ({
   stackingAllowed: false,
   active: false,
   verificationConfirmed: false,
+  isDefault: false,
 });
 
 const getErrorMessage = (error: unknown) =>
@@ -174,6 +176,7 @@ const toPreviewInput = (
       stackingAllowed: profile.stackingAllowed,
       active: profile.active,
       verificationConfirmed: profile.verificationConfirmed,
+      isDefault: profile.isDefault,
     })
   ),
 });
@@ -470,7 +473,9 @@ function ShippingConsolidationPreview() {
                 ? { verificationConfirmed: false }
                 : {}),
             }
-          : profile
+          : key === "isDefault" && value === true
+            ? { ...profile, isDefault: false }
+            : profile
       )
     );
     mutation.reset();
@@ -863,6 +868,7 @@ function ShippingConsolidationPreview() {
                     ["stackingAllowed", "Allow stacking inside profile"],
                     ["active", "Profile active for preview"],
                     ["verificationConfirmed", "Confirm profile measurements and rules"],
+                    ["isDefault", "Use as global default for inherited products"],
                   ] as const
                 ).map(([key, label]) => (
                   <label

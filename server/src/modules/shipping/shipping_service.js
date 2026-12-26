@@ -7,6 +7,9 @@ const Product = require("../products/products_model");
 const Warehouse = require("../warehouses/warehouse_model");
 const ShippingQuote = require("./shipping_quote_model");
 const ShippingPackagingProfile = require("./shipping_packaging_profile_model");
+const {
+  isPackagingProfileVerified,
+} = require("./shipping_packaging_profile_verification");
 const ShippingServiceabilityEvidence = require(
   "./serviceability_evidence_model"
 );
@@ -33,6 +36,9 @@ const {
   resolveVariantShippingMeasurements,
 } = require("./package_planner");
 const { buildConsolidatedPackagePlan } = require("./consolidation_planner");
+const {
+  resolveEffectivePackagingConfiguration,
+} = require("./effective_packaging_configuration");
 const {
   getEffectivePackingPolicy,
   buildPackingPolicyFingerprint,
@@ -517,11 +523,17 @@ const loadActivePackagingProfiles = async (warehouseIds, session = null) => {
   return query;
 };
 
-const buildSafePackagePlan = (allocations, config, profiles) => {
+const buildSafePackagePlan = (
+  allocations,
+  config,
+  profiles,
+  preferredProfileId = null
+) => {
   const consolidated = buildConsolidatedPackagePlan({
     allocations,
     profiles,
     config,
+    preferredProfileId,
   });
   if (consolidated.ready) {
       const packages = consolidated.packages.map((packageItem) => {
@@ -576,68 +588,13 @@ const buildSafePackagePlan = (allocations, config, profiles) => {
         packages,
       };
   }
-  if (profiles.length > 0) {
-    const profileFreeFallback = buildConsolidatedPackagePlan({
-      allocations,
-      profiles: [],
-      config,
-    });
-    if (profileFreeFallback.ready) {
-      const packages = profileFreeFallback.packages.map((packageItem) => {
-        const contents = packageItem.contents.map((content) => ({
-          ...content,
-          productId: String(content.productId),
-          variantId: content.variantId
-            ? String(content.variantId)
-            : null,
-        }));
-        const firstContent = contents[0];
-        if (!firstContent) {
-          throw new ShippingError(
-            "The verified package planner returned an empty parcel.",
-            500,
-            "SHIPPING_PACKAGE_PLAN_INVALID"
-          );
-        }
-        return {
-          packageNumber: packageItem.packageNumber,
-          orderItemIndex: firstContent.orderItemIndex,
-          productId: firstContent.productId,
-          variantId: firstContent.variantId,
-          warehouseId: packageItem.warehouseId,
-          warehouseName: packageItem.warehouseName,
-          warehouseCode: packageItem.warehouseCode,
-          quantity: contents.reduce(
-            (total, content) => total + content.quantity,
-            0
-          ),
-          shippingChargeType: packageItem.shippingChargeType,
-          actualWeightKg: packageItem.actualWeightKg,
-          volumetricWeightKg: packageItem.volumetricWeightKg,
-          chargeableWeightKg: packageItem.chargeableWeightKg,
-          lengthCm: packageItem.lengthCm,
-          widthCm: packageItem.widthCm,
-          heightCm: packageItem.heightCm,
-          volumeCm3: packageItem.volumeCm3,
-          contents,
-          packagingProfileSnapshot: null,
-          placements: packageItem.placements,
-          internalDimensionsCm: packageItem.internalDimensionsCm,
-          occupiedProductVolumeCm3: packageItem.occupiedProductVolumeCm3,
-          spaceUtilizationPercent: packageItem.spaceUtilizationPercent,
-          packingStrategy: packageItem.packingStrategy,
-        };
-      });
-      return {
-        packingPlanVersion: 3,
-        packingMethod: profileFreeFallback.packingMethod,
-        packingNote:
-          "No eligible verified packaging profile fit this allocation; the safe profile-free optimizer selected the lowest-chargeable bounded arrangement.",
-        packages,
-      };
-    }
-  }
-  return buildPackagePlan(allocations, config);
+  const blocker = consolidated.blockers[0];
+  throw new ShippingError(
+    blocker?.message ||
+      "No physically verified and compatible packaging arrangement is available.",
+    422,
+    blocker?.code || "NO_COMPATIBLE_PACKAGING_PROFILE"
+  );
 };
 
 const prepareShippingInput = (
@@ -657,48 +614,109 @@ const prepareShippingInput = (
   : Array.isArray(context.packagingProfiles)
     ? context.packagingProfiles
     : [];
-  const packagePlan = buildSafePackagePlan(
-    allocations,
-    config,
-    profiles
-  );
+  const resolvedAllocations = allocations.map((allocation) => {
+    const variant =
+      allocation.variant ||
+      allocation.product?.variants?.find?.(
+        (candidate) =>
+          String(candidate._id) === String(allocation.variantId)
+      ) ||
+      null;
+    const effective = resolveEffectivePackagingConfiguration({
+      product: allocation.product,
+      variant,
+      profiles,
+    });
+    return {
+      ...allocation,
+      packagingConfigurationResolved: true,
+      packagingProfileId: effective.explicitProfileId,
+    };
+  });
   const chargeTypeByAllocation = new Map(
-    allocations.map((allocation) => [
+    resolvedAllocations.map((allocation) => [
       `${allocation.orderItemIndex}:${allocation.productId}:${allocation.variantId || ""}:${allocation.warehouseId}`,
       allocation.product?.shippingChargeType === "charge"
         ? "charge"
         : "free",
     ])
   );
-  for (const packageItem of packagePlan.packages) {
-    if (Array.isArray(packageItem.contents) && packageItem.contents.length) {
-      const chargeTypes = new Set(
-        packageItem.contents.map((content) =>
-          chargeTypeByAllocation.get(
-            `${content.orderItemIndex}:${content.productId}:${content.variantId || ""}:${packageItem.warehouseId}`
-          )
-        )
-      );
-      if (chargeTypes.size !== 1 || chargeTypes.has(undefined)) {
-        throw new ShippingError(
-          "Package contents do not reconcile to a single shipping policy.",
-          409,
-          "SHIPPING_PACKAGE_PLAN_INVALID"
+  const reconcileShippingChargeTypes = (plan) => {
+    for (const packageItem of plan.packages) {
+        if (Array.isArray(packageItem.contents) && packageItem.contents.length) {
+          const chargeTypes = new Set(
+            packageItem.contents.map((content) =>
+              chargeTypeByAllocation.get(
+                `${content.orderItemIndex}:${content.productId}:${content.variantId || ""}:${packageItem.warehouseId}`
+              )
+            )
+          );
+          if (chargeTypes.size !== 1 || chargeTypes.has(undefined)) {
+            throw new ShippingError(
+              "Package contents do not reconcile to a single shipping policy.",
+              409,
+              "SHIPPING_PACKAGE_PLAN_INVALID"
+            );
+          }
+          packageItem.shippingChargeType = [...chargeTypes][0];
+          continue;
+        }
+        const allocationKey = `${packageItem.orderItemIndex}:${packageItem.productId}:${packageItem.variantId || ""}:${packageItem.warehouseId}`;
+        const shippingChargeType = chargeTypeByAllocation.get(allocationKey);
+        if (!shippingChargeType) {
+          throw new ShippingError(
+            "The package plan does not match a quoted warehouse allocation.",
+            409,
+            "SHIPPING_PACKAGE_PLAN_INVALID"
+          );
+        }
+        packageItem.shippingChargeType = shippingChargeType;
+    }
+    return plan;
+  };
+  const packagePlan = reconcileShippingChargeTypes(
+    buildSafePackagePlan(resolvedAllocations, config, profiles)
+  );
+  const packagePlanCandidates = [packagePlan];
+  const candidateKeys = new Set([JSON.stringify(packagePlan)]);
+  const verifiedProfiles = profiles.filter(
+    (profile) =>
+        profile?.isActive === true && isPackagingProfileVerified(profile)
+  );
+  for (const profile of verifiedProfiles) {
+    const profileId = String(profile._id || profile.id || "");
+    if (!profileId) continue;
+    try {
+        const candidate = reconcileShippingChargeTypes(
+          buildSafePackagePlan(resolvedAllocations, config, profiles, profileId)
         );
-      }
-      packageItem.shippingChargeType = [...chargeTypes][0];
-      continue;
+        const key = JSON.stringify(candidate);
+        if (!candidateKeys.has(key)) {
+          candidateKeys.add(key);
+          packagePlanCandidates.push(candidate);
+        }
+    } catch (error) {
+        if (
+          error instanceof ShippingError &&
+          [
+            "GLOBAL_DEFAULT_PROFILE_REQUIRED",
+            "NO_COMPATIBLE_PACKAGING_PROFILE",
+            "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE",
+            "CARRIER_DIMENSION_LIMIT",
+            "CARRIER_WEIGHT_LIMIT",
+            "PROFILE_PAYLOAD_LIMIT",
+            "SINGLE_ITEM_NOT_ALLOWED",
+            "NO_GEOMETRIC_FIT",
+            "STACKING_RESTRICTION",
+            "PACKAGE_LIMIT",
+            "MAX_PACKAGES_PER_SHIPMENT",
+            "COMPUTATION_LIMIT",
+          ].includes(error.code)
+        ) {
+          continue;
+        }
+        throw error;
     }
-    const allocationKey = `${packageItem.orderItemIndex}:${packageItem.productId}:${packageItem.variantId || ""}:${packageItem.warehouseId}`;
-    const shippingChargeType = chargeTypeByAllocation.get(allocationKey);
-    if (!shippingChargeType) {
-      throw new ShippingError(
-        "The package plan does not match a quoted warehouse allocation.",
-        409,
-        "SHIPPING_PACKAGE_PLAN_INVALID"
-      );
-    }
-    packageItem.shippingChargeType = shippingChargeType;
   }
   const fingerprintInput = {
     customerId: String(context.userId || ""),
@@ -721,6 +739,7 @@ const prepareShippingInput = (
           resolved.variant
         );
         return {
+            packagingType: item.product.packagingType ?? null,
           packingPolicy: policy
             ? {
                 fingerprint: isPackingPolicyVerified(policy, {
@@ -740,11 +759,21 @@ const prepareShippingInput = (
                     })
                   : null,
                 consolidationMode: policy.consolidationMode,
+                compatibilityClass: policy.compatibilityClass,
                 rotationPolicy: policy.rotationPolicy,
                 stackingAllowed: policy.stackingAllowed,
                 maxStackLoadKg: policy.maxStackLoadKg,
               }
             : null,
+          packagingProfileId: item.product.packagingProfileId
+            ? String(item.product.packagingProfileId)
+            : null,
+          packagingProfileOverride:
+            resolved.variant?.packagingProfileOverride === true,
+          variantPackagingProfileId:
+            resolved.variant?.packagingProfileId
+              ? String(resolved.variant.packagingProfileId)
+              : null,
         };
       })(),
       ...(() => {
@@ -767,7 +796,7 @@ const prepareShippingInput = (
             ? "charge"
             : "free",
     })),
-    allocations: allocations.map((allocation) => ({
+    allocations: resolvedAllocations.map((allocation) => ({
       orderItemIndex: allocation.orderItemIndex,
       productId: allocation.productId,
       variantId: allocation.variantId,
@@ -784,12 +813,19 @@ const prepareShippingInput = (
       revision: Number(profile.revision),
       verifiedRevision: Number(profile.verifiedRevision),
       isActive: profile.isActive === true,
+      isDefault: profile.isDefault === true,
+      verificationFingerprint: profile.verificationFingerprint || null,
+      geometry: profile.geometry || "rigid",
+      flexibleBagConstraints: profile.flexibleBagConstraints || null,
       internalDimensionsCm: profile.internalDimensionsCm,
       externalDimensionsCm: profile.externalDimensionsCm,
       emptyPackagingWeightKg: profile.emptyPackagingWeightKg,
       maxPayloadWeightKg: profile.maxPayloadWeightKg,
       warehouseIds: (profile.warehouseIds || []).map(String).sort(),
       compatiblePackingClasses: (profile.compatiblePackingClasses || []).map(String).sort(),
+      rotationPolicy: profile.rotationPolicy,
+      stackingAllowed: profile.stackingAllowed === true,
+      allowSingleItemPacking: profile.allowSingleItemPacking !== false,
     })),
     packageConfiguration: {
       maxPackageWeightKg: config.maxPackageWeightKg,
@@ -807,7 +843,12 @@ const prepareShippingInput = (
     .createHash("sha256")
     .update(JSON.stringify(fingerprintInput))
     .digest("hex");
-  return { allocations, packagePlan, inputFingerprint };
+  return {
+    allocations: resolvedAllocations,
+    packagePlan,
+    packagePlanCandidates,
+    inputFingerprint,
+  };
 };
 
 const prepareServiceabilityInput = (context) => {
@@ -1933,53 +1974,96 @@ const createShippingService = ({
 
     async createQuote(userId, request) {
       const prepared = await prepareContext(userId, request);
-      const chargeablePackages = prepared.packagePlan.packages.filter(
-        (packageItem) =>
-          packageItem.shippingChargeType === "charge"
+      const candidates =
+        prepared.packagePlanCandidates?.length
+          ? prepared.packagePlanCandidates
+          : [prepared.packagePlan];
+      const hasChargeableCandidate = candidates.some((candidate) =>
+        candidate.packages.some(
+          (packageItem) => packageItem.shippingChargeType === "charge"
+        )
       );
-      if (chargeablePackages.length > 0 && !checkoutEnabled()) {
+      if (hasChargeableCandidate && !checkoutEnabled()) {
         throw new ShippingError(
           "Shipping checkout is disabled.",
           503,
           "SHIPPING_CHECKOUT_DISABLED"
         );
       }
-      const groups =
-        chargeablePackages.length > 0
+      const ratedPlans = [];
+      for (const candidate of candidates) {
+        const chargeablePackages = candidate.packages.filter(
+          (packageItem) => packageItem.shippingChargeType === "charge"
+        );
+        const groups = chargeablePackages.length > 0
           ? groupPackagesByWarehouse(
-              prepared.packagePlan.packages,
+              candidate.packages,
               prepared.allocations
             )
           : [];
-      const rates = await getProviderRates(
-        providers,
-        groups,
-        prepared.context.destination,
-        prepared.config.volumetricDivisorCm3PerKg
-      );
-      const selection = groups.length
-        ? selectCourier(rates, prepared.config.scoringWeights)
-        : {
-            providerId: null,
-            reason:
-              prepared.packagePlan.packages.length === 0
-                ? "No courier is required for this order."
-                : "No rate is required for products with configured free shipping.",
-            comparisons: [],
-          };
-      const selectedRate = rates.find(
-        (rate) => rate.providerId === selection.providerId
-      );
-      if (
-        chargeablePackages.length > 0 &&
-        (!selectedRate || selectedRate.currency !== "INR")
-      ) {
+        const rates = groups.length
+          ? await getProviderRates(
+              providers,
+              groups,
+              prepared.context.destination,
+              prepared.config.volumetricDivisorCm3PerKg
+            )
+          : [];
+        const selection = groups.length
+          ? selectCourier(rates, prepared.config.scoringWeights)
+          : {
+              providerId: null,
+              reason:
+                candidate.packages.length === 0
+                  ? "No courier is required for this order."
+                  : "No rate is required for products with configured free shipping.",
+              comparisons: [],
+            };
+        const selectedRate = rates.find(
+          (rate) => rate.providerId === selection.providerId
+        );
+        if (
+          chargeablePackages.length > 0 &&
+          (!selectedRate || selectedRate.currency !== "INR")
+        ) {
+          continue;
+        }
+        ratedPlans.push({
+          packagePlan: candidate,
+          chargeablePackages,
+          groups,
+          rates,
+          selection,
+          selectedRate,
+          estimatedCostPaise:
+            selectedRate?.customerShippingChargePaise ?? 0,
+          totalChargeableWeightKg: candidate.packages.reduce(
+            (total, packageItem) =>
+              total + Number(packageItem.chargeableWeightKg || 0),
+            0
+          ),
+        });
+      }
+      if (ratedPlans.length === 0) {
         throw new ShippingError(
-          "A valid INR courier estimate is required for prepaid checkout.",
+          "A valid INR courier estimate is required for every evaluated packaging arrangement.",
           503,
           "SHIPPING_RATE_UNAVAILABLE"
         );
       }
+      ratedPlans.sort(
+        (left, right) =>
+          left.estimatedCostPaise - right.estimatedCostPaise ||
+          left.packagePlan.packages.length - right.packagePlan.packages.length ||
+          left.totalChargeableWeightKg - right.totalChargeableWeightKg ||
+          JSON.stringify(left.packagePlan).localeCompare(
+            JSON.stringify(right.packagePlan)
+          )
+      );
+      const chosenPlan = ratedPlans[0];
+      prepared.packagePlan = chosenPlan.packagePlan;
+      const { chargeablePackages, groups, rates, selection, selectedRate } =
+        chosenPlan;
       const shippingMethod =
         prepared.packagePlan.packages.length === 0
           ? "none"
@@ -2112,12 +2196,12 @@ const createShippingService = ({
       );
       const validatedPricing = resolveShippingQuotePricing(
         quote,
-        prepared.packagePlan
+        quote.packagePlan
       );
       const groups =
         validatedPricing.shippingMethod === "charge"
           ? groupPackagesByWarehouse(
-              prepared.packagePlan.packages,
+              quote.packagePlan.packages,
               prepared.allocations
             )
           : [];
@@ -2212,9 +2296,14 @@ const createShippingService = ({
       );
       const shippingPricing = resolveShippingQuotePricing(
         quote,
-        prepared.packagePlan
+        quote.packagePlan
       );
-      return { quote, shippingPricing, ...prepared };
+      return {
+        quote,
+        shippingPricing,
+        ...prepared,
+        packagePlan: quote.packagePlan,
+      };
     },
 
     async bindQuoteToOrder({

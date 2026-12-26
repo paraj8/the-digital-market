@@ -1,6 +1,7 @@
 const {
   getEffectivePackingPolicy,
   isPackingPolicyVerified,
+  normalizeShippingClass,
   ROTATION_POLICIES,
 } = require("./shipping_packing_policy");
 const {
@@ -9,6 +10,14 @@ const {
 const {
   isMeasurementVerificationCurrent,
 } = require("./measurement_verification");
+const {
+  isPackagingProfileVerified,
+} = require("./shipping_packaging_profile_verification");
+const {
+  isPackagingProfileCompatible,
+  isPackagingTypeCompatible,
+  packagingTypeFromProfile,
+} = require("./effective_packaging_configuration");
 
 const MAX_EXPANDED_UNITS = 300;
 const MAX_PACKAGES = 100;
@@ -42,6 +51,36 @@ const dimensionsOf = (value) => [
   Number(value?.heightCm),
 ];
 
+const effectiveProfileExternalDimensions = (profile) => {
+  const flexible = profile.geometry === "flexible_bag"
+    ? profile.flexibleBagConstraints
+    : null;
+  if (!flexible) return dimensionsOf(profile.externalDimensionsCm);
+  const allowance = flexible.externalDimensionAllowanceCm;
+  const measuredEnvelopeMaximum = [
+    Number(flexible.usableBagLengthCm) + Number(allowance.lengthCm),
+    Number(flexible.usableOpeningWidthCm) + Number(allowance.widthCm),
+    Number(flexible.maximumFillThicknessCm) + Number(allowance.heightCm),
+  ];
+  const configuredMaximum = dimensionsOf(profile.externalDimensionsCm);
+  return measuredEnvelopeMaximum.map((dimension, index) =>
+    Math.min(dimension, configuredMaximum[index])
+  );
+};
+
+const effectiveProfileInternalDimensions = (profile) => {
+  const flexible = profile.geometry === "flexible_bag"
+    ? profile.flexibleBagConstraints
+    : null;
+  return flexible
+    ? [
+        Number(flexible.usableBagLengthCm),
+        Number(flexible.usableOpeningWidthCm),
+        Number(flexible.maximumFillThicknessCm),
+      ]
+    : dimensionsOf(profile.internalDimensionsCm);
+};
+
 const isValidDimensions = (dimensions) =>
   dimensions.every(
     (dimension) => Number.isFinite(dimension) && dimension > 0
@@ -52,7 +91,7 @@ const findVariant = (product, variantId) =>
     (candidate) => String(candidate._id) === String(variantId)
   ) || null;
 
-const resolveAllocationInput = (allocation) => {
+const resolveAllocationInput = (allocation, profiles = []) => {
   const product = allocation.product;
   const variant =
     allocation.variant ||
@@ -76,6 +115,23 @@ const resolveAllocationInput = (allocation) => {
   const policy =
     allocation.packingPolicy ||
     getEffectivePackingPolicy(product, variant);
+  const packagingProfileId =
+    allocation.packagingConfigurationResolved === true
+      ? allocation.packagingProfileId
+      : allocation.packagingProfileId ??
+        (variant?.packagingProfileOverride === true
+          ? variant.packagingProfileId
+          : product?.packagingProfileId);
+  const selectedProfile = packagingProfileId
+    ? profiles.find(
+        (profile) =>
+          String(profile._id || profile.id) === String(packagingProfileId)
+      )
+    : profiles.find((profile) => profile.isDefault === true);
+  const packagingType =
+    allocation.packagingType ||
+    product?.packagingType ||
+    packagingTypeFromProfile(selectedProfile);
   let measurementVerified = allocation.measurementVerified;
   let packingPolicyVerified = allocation.packingPolicyVerified;
   if (measurementVerified === undefined && resolved) {
@@ -134,6 +190,8 @@ const resolveAllocationInput = (allocation) => {
   return {
     measurements,
     policy,
+    packagingProfileId: packagingProfileId ? String(packagingProfileId) : null,
+    packagingType: packagingType || null,
     measurementVerified: measurementVerified === true,
     packingPolicyVerified: packingPolicyVerified === true,
   };
@@ -145,8 +203,7 @@ const profileWarehouseIds = (profile) =>
     .map(String);
 
 const isProfileVerified = (profile) =>
-  profile.isVerified === true ||
-  profile.verificationStatus === "verified";
+  isPackagingProfileVerified(profile);
 
 const isProfileAvailable = (profile, warehouseId) =>
   profile.isActive === true &&
@@ -240,7 +297,17 @@ const findPlacement = (
   profile,
   attempts
 ) => {
-  const internal = dimensionsOf(profile.internalDimensionsCm);
+  const flexible = profile.geometry === "flexible_bag"
+    ? profile.flexibleBagConstraints
+    : null;
+  const internal = flexible
+    ? [
+        Number(flexible.usableBagLengthCm) -
+          Number(flexible.sealingAllowanceCm),
+        Number(flexible.usableOpeningWidthCm),
+        Number(flexible.maximumFillThicknessCm),
+      ]
+    : dimensionsOf(profile.internalDimensionsCm);
   const orientations = getAllowedOrientations(
     [unit.lengthCm, unit.widthCm, unit.heightCm],
     unit.policy,
@@ -378,8 +445,45 @@ const sortUnitSequences = (units) => {
   );
 };
 
-const canUseProfile = (profile, group) => {
+const canUseProfile = (profile, group, ignorePreference = false) => {
   if (!isProfileAvailable(profile, group.warehouseId)) return false;
+  if (!isPackagingTypeCompatible(profile, group.packagingType)) return false;
+  if (
+    !ignorePreference &&
+    group.preferredProfileId &&
+    group.units.some((unit) => !unit.packagingProfileId) &&
+    String(profile._id || profile.id) !== group.preferredProfileId
+  ) {
+    return false;
+  }
+  if (
+    group.packagingProfileId &&
+    String(profile._id || profile.id) !== group.packagingProfileId
+  ) {
+    return false;
+  }
+  if (
+    group.units.some(
+      (unit) =>
+        unit.policy.compatibilityClass &&
+        !isPackagingProfileCompatible(profile, unit.policy)
+    )
+  ) {
+    return false;
+  }
+  const restrictedClasses = (profile.compatiblePackingClasses || [])
+    .map(normalizeShippingClass)
+    .filter(Boolean);
+  if (
+    restrictedClasses.length > 0 &&
+    group.units.some(
+      (unit) =>
+        unit.shippingClass &&
+        !restrictedClasses.includes(unit.shippingClass)
+    )
+  ) {
+    return false;
+  }
   if (group.mode === "separate") {
     return profile.allowSingleItemPacking !== false;
   }
@@ -402,40 +506,61 @@ const buildUnitGroups = (units, profiles) => {
         warehouseName: unit.warehouseName,
         warehouseCode: unit.warehouseCode,
         shippingChargeType: unit.shippingChargeType,
+        packagingType: unit.packagingType,
         mode: "separate",
         className: null,
         classNames: [],
+        packagingProfileId: unit.packagingProfileId,
+        preferredProfileId: unit.preferredProfileId,
+        requiresDefault: !unit.packagingProfileId && !unit.packagingType,
         units: [unit],
       });
       continue;
     }
-    if (unit.policy.consolidationMode === "combine") {
-      const key = `${unit.warehouseId}:${unit.shippingChargeType}:combine`;
+    if (
+      unit.policy.consolidationMode === "combine" &&
+      !unit.policy.compatibilityClass
+    ) {
+      const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:combine:${unit.packagingProfileId || ""}:${unit.preferredProfileId || ""}`;
       if (!compatibleClassGroups.has(key)) {
         compatibleClassGroups.set(key, {
           warehouseId: unit.warehouseId,
           warehouseName: unit.warehouseName,
           warehouseCode: unit.warehouseCode,
           shippingChargeType: unit.shippingChargeType,
+          packagingType: unit.packagingType,
           className: "combine",
+          packagingProfileId: unit.packagingProfileId,
+          preferredProfileId: unit.preferredProfileId,
+          requiresDefault: !unit.packagingProfileId && !unit.packagingType,
           units: [],
         });
       }
       compatibleClassGroups.get(key).units.push(unit);
+      compatibleClassGroups.get(key).requiresDefault =
+        compatibleClassGroups.get(key).requiresDefault ||
+        !unit.packagingProfileId && !unit.packagingType;
       continue;
     }
-    const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.policy.compatibilityClass}`;
+    const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:${unit.policy.compatibilityClass}:${unit.packagingProfileId || ""}:${unit.preferredProfileId || ""}`;
     if (!compatibleClassGroups.has(key)) {
       compatibleClassGroups.set(key, {
         warehouseId: unit.warehouseId,
         warehouseName: unit.warehouseName,
         warehouseCode: unit.warehouseCode,
         shippingChargeType: unit.shippingChargeType,
+        packagingType: unit.packagingType,
         className: unit.policy.compatibilityClass,
+        packagingProfileId: unit.packagingProfileId,
+        preferredProfileId: unit.preferredProfileId,
+        requiresDefault: !unit.packagingProfileId && !unit.packagingType,
         units: [],
       });
     }
     compatibleClassGroups.get(key).units.push(unit);
+    compatibleClassGroups.get(key).requiresDefault =
+      compatibleClassGroups.get(key).requiresDefault ||
+      !unit.packagingProfileId && !unit.packagingType;
   }
 
   const classGroups = [...compatibleClassGroups.values()].sort(
@@ -457,6 +582,9 @@ const buildUnitGroups = (units, profiles) => {
         group.mode === "compatible_class" &&
         group.warehouseId === classGroup.warehouseId &&
         group.shippingChargeType === classGroup.shippingChargeType &&
+        group.packagingType === classGroup.packagingType &&
+        group.packagingProfileId === classGroup.packagingProfileId &&
+        group.preferredProfileId === classGroup.preferredProfileId &&
         profiles.some(
           (profile) =>
             isProfileAvailable(profile, group.warehouseId) &&
@@ -472,6 +600,9 @@ const buildUnitGroups = (units, profiles) => {
       groups.push({
         ...classGroup,
         mode: "compatible_class",
+        packagingProfileId: classGroup.packagingProfileId,
+        preferredProfileId: classGroup.preferredProfileId,
+        requiresDefault: classGroup.requiresDefault,
         classNames: [classGroup.className],
       });
     }
@@ -481,6 +612,7 @@ const buildUnitGroups = (units, profiles) => {
 
 const profileExternalLimitFailure = (profile, config) => {
   if (!config) return false;
+  if (profile.geometry === "flexible_bag") return false;
   const external = dimensionsOf(profile.externalDimensionsCm);
   return (
     (Number.isFinite(config.maxPackageLengthCm) &&
@@ -549,7 +681,45 @@ const packIntoProfile = (units, profile, config, attempts) => {
     ) {
       continue;
     }
-    const external = dimensionsOf(profile.externalDimensionsCm);
+    const occupied = [
+      Math.max(0, ...placements.map((item) => item.x + item.lengthCm)),
+      Math.max(0, ...placements.map((item) => item.y + item.widthCm)),
+      Math.max(0, ...placements.map((item) => item.z + item.heightCm)),
+    ];
+    const flex = profile.geometry === "flexible_bag"
+      ? profile.flexibleBagConstraints
+      : null;
+    const external = flex
+      ? [
+          occupied[0] +
+            Number(flex.externalDimensionAllowanceCm.lengthCm),
+          occupied[1] +
+            Number(flex.externalDimensionAllowanceCm.widthCm),
+          occupied[2] +
+            Number(flex.externalDimensionAllowanceCm.heightCm),
+        ]
+      : dimensionsOf(profile.externalDimensionsCm);
+    const externalMaximum = effectiveProfileExternalDimensions(profile);
+    const girthCm =
+      external[0] + 2 * (external[1] + external[2]);
+    if (
+      external.some((dimension, index) =>
+        !Number.isFinite(dimension) ||
+        dimension <= 0 ||
+        dimension > externalMaximum[index] + 1e-9
+      ) ||
+      (flex && girthCm > Number(flex.maximumGirthCm) + 1e-9) ||
+      (config &&
+        ((Number.isFinite(config.maxPackageLengthCm) &&
+          external[0] > config.maxPackageLengthCm + 1e-9) ||
+          (Number.isFinite(config.maxPackageWidthCm) &&
+            external[1] > config.maxPackageWidthCm + 1e-9) ||
+          (Number.isFinite(config.maxPackageHeightCm) &&
+            external[2] > config.maxPackageHeightCm + 1e-9)))
+    ) {
+      reason = "CARRIER_DIMENSION_LIMIT";
+      continue;
+    }
     const externalVolume = external.reduce((total, value) => total * value, 1);
     const occupiedVolume = placements.reduce(
       (total, placement) =>
@@ -565,6 +735,7 @@ const packIntoProfile = (units, profile, config, attempts) => {
       reason,
       occupiedVolume,
       externalVolume,
+      externalDimensionsCm: external,
       key: placements
         .map((placement) =>
           [
@@ -651,7 +822,7 @@ const buildSafeDefaultPackages = (groups, config, attempts) => {
       widthCm: config?.maxPackageWidthCm,
       heightCm: config?.maxPackageHeightCm,
     },
-    stackingAllowed: true,
+    stackingAllowed: false,
     rotationPolicy: "any_orthogonal",
   };
 
@@ -894,21 +1065,40 @@ const buildSafeDefaultPackages = (groups, config, attempts) => {
   return { packages, unpacked, splitReasons };
 };
 
-const packageSnapshot = (profile) => ({
-  profileId: String(profile._id || profile.id || ""),
-  code: profile.code,
-  name: profile.name,
-  type: profile.type,
-  revision: Number(profile.revision),
-  internalDimensionsCm: profile.internalDimensionsCm,
-  externalDimensionsCm: profile.externalDimensionsCm,
-  emptyPackagingWeightKg: Number(profile.emptyPackagingWeightKg),
-  maxPayloadWeightKg: Number(profile.maxPayloadWeightKg),
-});
+const packageSnapshot = (profile) => {
+  const [internalLengthCm, internalWidthCm, internalHeightCm] =
+    effectiveProfileInternalDimensions(profile);
+  const [externalLengthCm, externalWidthCm, externalHeightCm] =
+    effectiveProfileExternalDimensions(profile);
+  return {
+    profileId: String(profile._id || profile.id || ""),
+    code: profile.code,
+    name: profile.name,
+    type: profile.type,
+    geometry: profile.geometry || "rigid",
+    nominalSizePresetKey: profile.nominalSizePresetKey || null,
+    nominalDimensionsCm: profile.nominalDimensionsCm || null,
+    flexibleBagConstraints: profile.flexibleBagConstraints || null,
+    revision: Number(profile.revision),
+    internalDimensionsCm: {
+      lengthCm: internalLengthCm,
+      widthCm: internalWidthCm,
+      heightCm: internalHeightCm,
+    },
+    externalDimensionsCm: {
+      lengthCm: externalLengthCm,
+      widthCm: externalWidthCm,
+      heightCm: externalHeightCm,
+    },
+    emptyPackagingWeightKg: Number(profile.emptyPackagingWeightKg),
+    maxPayloadWeightKg: Number(profile.maxPayloadWeightKg),
+  };
+};
 
 const buildConsolidatedPackagePlan = ({
   allocations,
   profiles,
+  preferredProfileId = null,
   config = null,
   configurationBlockers = [],
   maxExpandedUnits = MAX_EXPANDED_UNITS,
@@ -982,7 +1172,7 @@ const buildConsolidatedPackagePlan = ({
 
   allocations.forEach((allocation, allocationIndex) => {
     const quantity = Number(allocation.quantity);
-    const resolved = resolveAllocationInput(allocation);
+    const resolved = resolveAllocationInput(allocation, profiles);
     const measurements = resolved.measurements;
     if (!allocation.warehouseId) {
       addBlocker(
@@ -1050,7 +1240,10 @@ const buildConsolidatedPackagePlan = ({
       });
       return;
     }
-    if (policy.consolidationMode === "compatible_class") {
+    if (
+      policy.consolidationMode === "compatible_class" ||
+      policy.compatibilityClass
+    ) {
       if (
         !resolved.packingPolicyVerified ||
         typeof policy.compatibilityClass !== "string" ||
@@ -1112,6 +1305,10 @@ const buildConsolidatedPackagePlan = ({
           allocation.product?.shippingChargeType === "charge"
             ? "charge"
             : "free",
+        shippingClass: normalizeShippingClass(
+          allocation.product?.shippingClass
+        ),
+        packagingType: resolved.packagingType,
         weightKg: measurements.weightKg,
         lengthCm: measurements.lengthCm,
         widthCm: measurements.widthCm,
@@ -1127,6 +1324,12 @@ const buildConsolidatedPackagePlan = ({
             : null,
           maxStackLoadKg: Number(policy.maxStackLoadKg),
         },
+        packagingProfileId: resolved.packagingProfileId,
+        preferredProfileId: allocation.preferredProfileId
+          ? String(allocation.preferredProfileId)
+          : preferredProfileId
+            ? String(preferredProfileId)
+            : null,
         stackingAllowed: policy.stackingAllowed === true,
         maxStackLoadKg: Number(policy.maxStackLoadKg),
       });
@@ -1134,45 +1337,6 @@ const buildConsolidatedPackagePlan = ({
   });
 
   const groups = buildUnitGroups(units, profiles);
-
-  if (!profiles.some(
-    (profile) =>
-      profile &&
-      profile.isActive === true &&
-      isProfileVerified(profile)
-  )) {
-    const attempts = { count: 0, limit: maxPlacementAttempts };
-    const safeDefault = buildSafeDefaultPackages(
-      groups,
-      config,
-      attempts
-    );
-    blockers.push(...safeDefault.unpacked.map((item) => ({
-      code: item.reason,
-      message:
-        item.reason === "CARRIER_DIMENSION_LIMIT"
-          ? "The combined package exceeds configured carrier dimensions."
-          : item.reason === "PACKAGE_LIMIT"
-            ? "The shipment exceeds the configured package limit."
-            : "The item cannot fit a safe default package.",
-    })).filter((blocker, index, list) =>
-      list.findIndex((candidate) => candidate.code === blocker.code) === index
-    ));
-    return {
-      ready:
-        unpacked.length === 0 &&
-        safeDefault.unpacked.length === 0 &&
-        blockers.length === 0,
-      packingMethod: "safe_default_single_warehouse_consolidation",
-      packingNote:
-        "Ordinary eligible products are combined by fulfilment warehouse using one default 50 g packaging allowance (or the configured allowance), conservative orthogonal placement, and external dimension limits. Explicit separate-package and incompatible/oversized handling remain separate.",
-      packages: safeDefault.packages,
-      unpacked: [...unpacked, ...safeDefault.unpacked],
-      splitReasons: safeDefault.splitReasons,
-      blockers,
-      globallyOptimal: false,
-    };
-  }
 
   const attempts = { count: 0, limit: maxPlacementAttempts };
   const packages = [];
@@ -1186,12 +1350,36 @@ const buildConsolidatedPackagePlan = ({
   );
   for (const group of groups) {
     let remaining = [...group.units];
+    if (
+      group.requiresDefault &&
+      !availableProfiles.some(
+        (profile) =>
+          profile.isDefault === true &&
+          isProfileAvailable(profile, group.warehouseId)
+      )
+    ) {
+      addBlocker(
+        blockers,
+        "GLOBAL_DEFAULT_PROFILE_REQUIRED",
+        "A compatible, active, verified global default packaging profile is required for products inheriting packaging settings."
+      );
+      unpacked.push(
+        ...remaining.map((unit) => ({
+          orderItemIndex: unit.orderItemIndex,
+          productId: unit.productId,
+          variantId: unit.variantId,
+          quantity: 1,
+          reason: "GLOBAL_DEFAULT_PROFILE_REQUIRED",
+        }))
+      );
+      continue;
+    }
     const profilesForGroup = availableProfiles
       .filter((profile) => canUseProfile(profile, group))
       .sort(
         (left, right) =>
-          dimensionsOf(left.externalDimensionsCm).reduce((a, b) => a * b, 1) -
-            dimensionsOf(right.externalDimensionsCm).reduce(
+          effectiveProfileExternalDimensions(left).reduce((a, b) => a * b, 1) -
+            effectiveProfileExternalDimensions(right).reduce(
               (a, b) => a * b,
               1
             ) ||
@@ -1276,8 +1464,8 @@ const buildConsolidatedPackagePlan = ({
                 (total, placement) => total + placement.unit.weightKg,
                 0
               );
-              const leftExternal = dimensionsOf(left.profile.externalDimensionsCm);
-              const rightExternal = dimensionsOf(right.profile.externalDimensionsCm);
+              const leftExternal = left.externalDimensionsCm;
+              const rightExternal = right.externalDimensionsCm;
               const leftVolume = leftExternal.reduce((total, value) => total * value, 1);
               const rightVolume = rightExternal.reduce((total, value) => total * value, 1);
               const divisor =
@@ -1295,11 +1483,11 @@ const buildConsolidatedPackagePlan = ({
               );
               return leftChargeable - rightChargeable;
             })() ||
-            dimensionsOf(left.profile.externalDimensionsCm).reduce(
+            effectiveProfileExternalDimensions(left.profile).reduce(
               (a, b) => a * b,
               1
             ) -
-              dimensionsOf(right.profile.externalDimensionsCm).reduce(
+              effectiveProfileExternalDimensions(right.profile).reduce(
                 (a, b) => a * b,
                 1
               ) ||
@@ -1345,8 +1533,8 @@ const buildConsolidatedPackagePlan = ({
       );
       const actualWeightKg =
         payloadWeightKg + Number(best.profile.emptyPackagingWeightKg);
-      const external = dimensionsOf(best.profile.externalDimensionsCm);
-      const internal = dimensionsOf(best.profile.internalDimensionsCm);
+      const external = best.externalDimensionsCm;
+      const internal = effectiveProfileInternalDimensions(best.profile);
       const volumeCm3 = external.reduce((total, dimension) => total * dimension, 1);
       const volumetricWeightKg =
         Number.isFinite(config?.volumetricDivisorCm3PerKg) &&
@@ -1411,7 +1599,10 @@ const buildConsolidatedPackagePlan = ({
                 placement.heightCm,
             0
           ) / volumeCm3) * 100,
-        packingStrategy: "verified_profile_3d",
+        packingStrategy:
+          best.profile.geometry === "flexible_bag"
+            ? "verified_flexible_bag_envelope"
+            : "verified_profile_3d",
         productPayloadWeightKg: payloadWeightKg,
         packagingTareWeightKg: Number(best.profile.emptyPackagingWeightKg),
         actualWeightKg,

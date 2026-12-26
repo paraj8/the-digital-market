@@ -36,14 +36,12 @@ export const useUpdateProduct = () => {
       data: FormData;
     }) => updateProduct(id, data),
 
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["products"],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["admin-product"],
-      });
-      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["products"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-product"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] }),
+      ]);
     },
   });
 };

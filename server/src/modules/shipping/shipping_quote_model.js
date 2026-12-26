@@ -101,6 +101,22 @@ const packageContentSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const flexibleBagConstraintsSchema = new mongoose.Schema(
+  {
+    usableOpeningWidthCm: { type: Number, required: true, min: 0.000001 },
+    usableBagLengthCm: { type: Number, required: true, min: 0.000001 },
+    sealingAllowanceCm: { type: Number, required: true, min: 0 },
+    maximumFillThicknessCm: { type: Number, required: true, min: 0.000001 },
+    maximumGirthCm: { type: Number, required: true, min: 0.000001 },
+    externalDimensionAllowanceCm: {
+      lengthCm: { type: Number, required: true, min: 0 },
+      widthCm: { type: Number, required: true, min: 0 },
+      heightCm: { type: Number, required: true, min: 0 },
+    },
+  },
+  { _id: false }
+);
+
 const packagingProfileSnapshotSchema = new mongoose.Schema(
   {
     profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
@@ -110,6 +126,15 @@ const packagingProfileSnapshotSchema = new mongoose.Schema(
       type: String,
       enum: ["carton", "courier_bag", "other"],
       required: true,
+    },
+    geometry: {
+      type: String,
+      enum: ["rigid", "flexible_bag"],
+      default: "rigid",
+    },
+    flexibleBagConstraints: {
+      type: flexibleBagConstraintsSchema,
+      default: null,
     },
     revision: { type: Number, required: true, min: 1 },
     internalDimensionsCm: {

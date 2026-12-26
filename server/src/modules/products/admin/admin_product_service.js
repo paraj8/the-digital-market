@@ -1,12 +1,27 @@
 const Product = require(
   "../products_model"
 );
+const mongoose = require("mongoose");
 const Order = require("../../orders/order_model");
 const Inventory = require("../../inventory/inventory_model");
+const ShippingPackagingProfile = require(
+  "../../shipping/shipping_packaging_profile_model"
+);
+const ShippingQuote = require(
+  "../../shipping/shipping_quote_model"
+);
+const {
+  isPackagingProfileVerified,
+} = require("../../shipping/shipping_packaging_profile_service");
 const inventoryService = require("../../inventory/inventory_service");
 const {
+  getEffectivePackingPolicy,
   normalizePackingPolicy,
 } = require("../../shipping/shipping_packing_policy");
+const {
+  isPackagingProfileCompatible,
+  isPackagingTypeCompatible,
+} = require("../../shipping/effective_packaging_configuration");
 
 const productArrangementService = require(
   "../product_arrangement_service"
@@ -43,6 +58,259 @@ const parseBooleanField = (value, fieldName) => {
   throw new Error(`Invalid ${fieldName} value`);
 };
 
+const normalizePackagingProfileId = (value, label) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const id = String(value);
+  if (!mongoose.isValidObjectId(id)) {
+    throw new Error(`${label} is invalid`);
+  }
+  return id;
+};
+
+const normalizeProductTags = (value) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return [];
+
+  const expand = (input) => {
+    if (Array.isArray(input)) return input.flatMap(expand);
+    if (typeof input !== "string") {
+      throw new Error("Invalid tags data");
+    }
+
+    const tag = input.trim();
+    if (!tag) return [];
+    if (
+      (tag.startsWith("[") && tag.endsWith("]")) ||
+      (tag.startsWith('"') && tag.endsWith('"'))
+    ) {
+      try {
+        const parsed = JSON.parse(tag);
+        if (Array.isArray(parsed)) return parsed.flatMap(expand);
+        if (
+          typeof parsed === "string" &&
+          parsed.trim().startsWith("[") &&
+          parsed.trim().endsWith("]")
+        ) {
+          return expand(parsed);
+        }
+      } catch {
+        // Keep legitimate literal punctuation when the value is not a tag array.
+      }
+    }
+    return [tag];
+  };
+
+  const seen = new Set();
+  return expand(value)
+    .map((tag) => tag.trim())
+    .filter((tag) => {
+      const key = tag.toLocaleLowerCase();
+      if (!tag || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+};
+
+const weightKgFromGrams = (value) => {
+  const weightInGrams =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(weightInGrams) && weightInGrams > 0
+    ? weightInGrams / 1000
+    : null;
+};
+
+const shippingConfigurationSnapshot = (product) => {
+  const variants = (product.variants || []).map((variant) => ({
+    id: variant._id ? String(variant._id) : null,
+    weight: variant.weight ?? null,
+    weightUnit: variant.weightUnit ?? "kg",
+    length: variant.length ?? null,
+    width: variant.width ?? null,
+    height: variant.height ?? null,
+    packingPolicyOverride: variant.packingPolicyOverride === true,
+    packingPolicy: variant.packingPolicy ?? null,
+    packagingProfileOverride: variant.packagingProfileOverride === true,
+    packagingProfileId: variant.packagingProfileId
+      ? String(variant.packagingProfileId)
+      : null,
+  }));
+  return JSON.stringify({
+    isDigital: product.isDigital === true,
+    shippingRequired: product.shippingRequired !== false,
+    weight: product.weight ?? null,
+    weightUnit: product.weightUnit ?? "kg",
+    length: product.length ?? null,
+    width: product.width ?? null,
+    height: product.height ?? null,
+    shippingChargeType: product.shippingChargeType ?? "free",
+    packagingType: product.packagingType ?? null,
+    packingPolicy: product.packingPolicy ?? null,
+    packagingProfileId: product.packagingProfileId
+      ? String(product.packagingProfileId)
+      : null,
+    variants,
+  });
+};
+
+const validatePackagingProfileAssignments = async (
+  data,
+  currentProduct = null
+) => {
+  const productProfileId =
+    data.packagingProfileId !== undefined
+      ? data.packagingProfileId
+      : currentProduct?.packagingProfileId
+        ? String(currentProduct.packagingProfileId)
+        : null;
+  const requestedIds = new Set(
+    productProfileId ? [String(productProfileId)] : []
+  );
+  const variants = Array.isArray(data.variants)
+    ? data.variants
+    : currentProduct?.variants || [];
+  for (const variant of variants) {
+    if (variant.packagingProfileOverride === true && variant.packagingProfileId) {
+      requestedIds.add(String(variant.packagingProfileId));
+    }
+  }
+  if (requestedIds.size === 0) return;
+
+  const profiles = await ShippingPackagingProfile.find({
+    _id: { $in: [...requestedIds] },
+    isActive: true,
+    archivedAt: null,
+  }).lean();
+  const profileById = new Map(
+    profiles.map((profile) => [String(profile._id), profile])
+  );
+  for (const profileId of requestedIds) {
+    const profile = profileById.get(profileId);
+    if (!profile || !isPackagingProfileVerified(profile)) {
+      const unchangedProductAssignment =
+        currentProduct?.packagingProfileId &&
+        String(currentProduct.packagingProfileId) === profileId &&
+        data.packagingProfileId === undefined;
+      const unchangedVariantAssignment = (currentProduct?.variants || []).some(
+        (variant) =>
+          variant.packagingProfileOverride === true &&
+          String(variant.packagingProfileId || "") === profileId &&
+          (data.variants || []).some(
+            (next) =>
+              String(next._id || "") === String(variant._id) &&
+              next.packagingProfileOverride === true &&
+              String(next.packagingProfileId || "") === profileId
+          )
+      );
+      if (unchangedProductAssignment || unchangedVariantAssignment) continue;
+      throw new Error(
+        "Packaging overrides must reference an active, verified profile."
+      );
+    }
+  }
+
+  const productPolicy = data.packingPolicy ?? currentProduct?.packingPolicy;
+  const productForPolicy = {
+    isDigital: data.isDigital ?? currentProduct?.isDigital,
+    shippingRequired:
+      data.shippingRequired ?? currentProduct?.shippingRequired,
+    packagingType: data.packagingType ?? currentProduct?.packagingType,
+    packingPolicy: productPolicy,
+  };
+  const assertCompatibility = (profile, product, variant = null) => {
+    const policy = getEffectivePackingPolicy(product, variant);
+    if (!isPackagingTypeCompatible(profile, product.packagingType)) {
+      throw new Error(
+        `Packaging profile ${profile.code} does not match the selected ${product.packagingType} packaging type.`
+      );
+    }
+    if (!isPackagingProfileCompatible(profile, policy)) {
+      throw new Error(
+        `Packaging profile ${profile.code} is incompatible with packing class ${policy.compatibilityClass}.`
+      );
+    }
+  };
+  if (productProfileId) {
+    const profile = profileById.get(String(productProfileId));
+    if (profile) {
+      assertCompatibility(profile, productForPolicy);
+    }
+  }
+  for (const variant of variants) {
+    if (
+      variant.packagingProfileOverride !== true ||
+      !variant.packagingProfileId
+    ) {
+      continue;
+    }
+    const profile = profileById.get(String(variant.packagingProfileId));
+    if (profile) {
+      assertCompatibility(profile, productForPolicy, variant);
+    }
+  }
+};
+
+const collectPackagingProfileIds = (product) => {
+  const ids = new Set();
+  if (product?.packagingProfileId) {
+    ids.add(String(product.packagingProfileId));
+  }
+  for (const variant of product?.variants || []) {
+    if (
+      variant.packagingProfileOverride === true &&
+      variant.packagingProfileId
+    ) {
+      ids.add(String(variant.packagingProfileId));
+    }
+  }
+  return ids;
+};
+
+const lockPackagingProfileAssignments = async (
+  beforeProduct,
+  afterProduct,
+  session
+) => {
+  const beforeIds = collectPackagingProfileIds(beforeProduct);
+  const afterIds = collectPackagingProfileIds(afterProduct);
+  const ids = [...new Set([...beforeIds, ...afterIds])];
+  if (ids.length === 0) return;
+  const profiles = await ShippingPackagingProfile.find({
+    _id: { $in: ids },
+  })
+    .session(session)
+    .lean();
+  const profileById = new Map(
+    profiles.map((profile) => [String(profile._id), profile])
+  );
+  for (const id of afterIds) {
+    const profile = profileById.get(id);
+    if (!profile || !profile.isActive || profile.archivedAt ||
+        !isPackagingProfileVerified(profile)) {
+      throw new Error(
+        "Packaging overrides must reference an active, verified profile."
+      );
+    }
+  }
+  for (const id of ids) {
+    if (!profileById.has(id)) {
+      if (afterIds.has(id)) {
+        throw new Error("Assigned packaging profile was not found.");
+      }
+      continue;
+    }
+    await ShippingPackagingProfile.updateOne(
+      { _id: id },
+      { $inc: { assignmentVersion: 1 } },
+      { session }
+    );
+  }
+};
+
 const normalizeProductBooleanFields = (data, current = {}) => {
   for (const field of [
     "isDigital",
@@ -66,6 +334,22 @@ const normalizeProductBooleanFields = (data, current = {}) => {
 
 const normalizeShippingFields = (data, current = {}) => {
   delete data.shippingMeasurementVerification;
+  if (data.packagingType !== undefined) {
+    if (data.packagingType === "" || data.packagingType === null) {
+      data.packagingType = null;
+    } else if (!["envelope", "carton"].includes(data.packagingType)) {
+      throw new Error("Choose Envelope or Carton packaging for physical products");
+    }
+  } else if (current.packagingType) {
+    data.packagingType = current.packagingType;
+  }
+  const packagingProfileId = normalizePackagingProfileId(
+    data.packagingProfileId,
+    "Packaging profile"
+  );
+  if (packagingProfileId !== undefined) {
+    data.packagingProfileId = packagingProfileId;
+  }
   if (data.isDigital === null || data.isDigital === "") {
     delete data.isDigital;
   }
@@ -76,20 +360,15 @@ const normalizeShippingFields = (data, current = {}) => {
     data.isDigital ?? current.isDigital ?? false;
 
   if (data.weightInGrams !== undefined) {
-    const weightInGrams =
-      typeof data.weightInGrams === "number"
-        ? data.weightInGrams
-        : typeof data.weightInGrams === "string" && data.weightInGrams.trim() !== ""
-          ? Number(data.weightInGrams)
-          : NaN;
-    if (!isDigital && (!Number.isFinite(weightInGrams) || weightInGrams <= 0)) {
+    const weightKg = weightKgFromGrams(data.weightInGrams);
+    if (!isDigital && weightKg === null) {
       throw new Error("Physical products require a positive weight in grams");
     }
     if (isDigital) {
       delete data.weightInGrams;
       data.weight = 0;
     } else {
-      data.weight = weightInGrams / 1000;
+      data.weight = weightKg;
       data.weightUnit = "kg";
     }
   } else if (!isDigital && data.weight !== undefined) {
@@ -120,6 +399,12 @@ const normalizeShippingFields = (data, current = {}) => {
     data.shippingChargeType = "free";
   } else {
     data.shippingRequired = true;
+    if (
+      data.packagingType === null ||
+      data.packagingType === ""
+    ) {
+      throw new Error("Choose Envelope or Carton packaging for physical products");
+    }
     const requestedChargeType = data.shippingChargeType;
     if (
       requestedChargeType !== undefined &&
@@ -288,6 +573,42 @@ const parseArrayField = (data, fieldName) => {
   }
 };
 
+const parseImageOrderField = (data) => {
+  if (data.imageOrder === undefined) return null;
+  parseArrayField(data, "imageOrder");
+  if (!data.imageOrder.every((key) => typeof key === "string")) {
+    throw new Error("Invalid imageOrder data");
+  }
+  const imageOrder = data.imageOrder;
+  delete data.imageOrder;
+  return imageOrder;
+};
+
+const validateImageOrder = (imageOrder, existingImages, newImageCount) => {
+  if (imageOrder === null) return;
+  const expected = [
+    ...existingImages.map((image) => `existing:${image.publicId}`),
+    ...Array.from({ length: newImageCount }, (_, index) => `new:${index}`),
+  ];
+  if (
+    imageOrder.length !== expected.length ||
+    new Set(imageOrder).size !== imageOrder.length ||
+    expected.some((key) => !imageOrder.includes(key))
+  ) {
+    throw new Error("Image order does not match the selected product images");
+  }
+};
+
+const applyImageOrder = (imageOrder, existingImages, newImages) => {
+  const images = [...existingImages, ...newImages];
+  if (imageOrder === null) return images;
+  const imageByKey = new Map([
+    ...existingImages.map((image) => [`existing:${image.publicId}`, image]),
+    ...newImages.map((image, index) => [`new:${index}`, image]),
+  ]);
+  return imageOrder.map((key) => imageByKey.get(key));
+};
+
 const normalizeVariantData = async (
   data,
   productSku,
@@ -305,7 +626,7 @@ const normalizeVariantData = async (
     data.variantAttributes !== undefined || data.variants !== undefined;
   const currentProduct = productId
     ? await Product.findById(productId).select(
-        "isDigital weight length width height packingPolicy variants"
+      "isDigital weight length width height packingPolicy packagingProfileId packagingType variants"
       )
     : null;
   if (data.packingPolicy !== undefined || !productId) {
@@ -439,16 +760,7 @@ const normalizeVariantData = async (
 
     let variantWeight;
     if (variant.weightInGrams !== undefined) {
-      const weightInGrams =
-        typeof variant.weightInGrams === "number"
-          ? variant.weightInGrams
-          : typeof variant.weightInGrams === "string" &&
-              variant.weightInGrams.trim() !== ""
-            ? Number(variant.weightInGrams)
-            : NaN;
-      if (Number.isFinite(weightInGrams) && weightInGrams > 0) {
-        variantWeight = weightInGrams / 1000;
-      }
+      variantWeight = weightKgFromGrams(variant.weightInGrams) ?? undefined;
     } else if (variant.weight !== undefined) {
       const weightKg =
         typeof variant.weight === "number"
@@ -534,6 +846,21 @@ const normalizeVariantData = async (
     } else {
       packingPolicyOverride = false;
     }
+    const packagingProfileOverride =
+      variant.packagingProfileOverride !== undefined
+        ? parseBooleanField(
+            variant.packagingProfileOverride,
+            "packagingProfileOverride"
+          )
+        : oldVariant?.packagingProfileOverride === true;
+    const variantPackagingProfileId = packagingProfileOverride
+      ? normalizePackagingProfileId(
+          variant.packagingProfileId !== undefined
+            ? variant.packagingProfileId
+            : oldVariant?.packagingProfileId,
+          "Variant packaging profile"
+        )
+      : null;
 
     return {
       ...(variant._id ? { _id: variant._id } : {}),
@@ -558,6 +885,8 @@ const normalizeVariantData = async (
         : {}),
       packingPolicyOverride,
       ...(packingPolicy ? { packingPolicy } : {}),
+      packagingProfileOverride,
+      packagingProfileId: variantPackagingProfileId,
     };
   });
 
@@ -620,7 +949,12 @@ const createProduct = async (
 ) => {
   delete data.legacyStock;
   normalizeProductBooleanFields(data);
+  if (data.tags !== undefined) {
+    data.tags = normalizeProductTags(data.tags);
+  }
+  const imageOrder = parseImageOrderField(data);
   normalizeShippingFields(data);
+  validateImageOrder(imageOrder, [], files.length);
   const inventoryMode = parseInventoryMode(data.inventoryMode);
   const assignments = parseWarehouseAssignments(data);
   if (inventoryMode === "warehouse") {
@@ -679,6 +1013,7 @@ const createProduct = async (
     await generateSKU();
 
   await normalizeVariantData(data, sku, null, adminUser);
+  await validatePackagingProfileAssignments(data);
 
   if (
     data.category &&
@@ -691,6 +1026,7 @@ const createProduct = async (
   try {
     return await productArrangementService.runInTransaction(
       async (session) => {
+        await lockPackagingProfileAssignments(null, data, session);
         await productArrangementService.initializeProductScopes(
           data.category,
           session
@@ -702,7 +1038,7 @@ const createProduct = async (
               ...data,
               slug,
               sku,
-              images,
+              images: applyImageOrder(imageOrder, [], images),
             },
           ],
           { session }
@@ -893,7 +1229,6 @@ const getProductById = async (
       "Product not found"
     );
   }
-
   const result = product.toObject({ flattenMaps: true });
   if (product.inventoryMode === "warehouse") {
     result.warehouseInventory = (
@@ -931,8 +1266,14 @@ const updateProduct = async (
       "Product not found"
     );
   }
+  const imageOrder = parseImageOrderField(data);
+  const shippingConfigurationBefore =
+    shippingConfigurationSnapshot(product);
 
   normalizeProductBooleanFields(data, product);
+  if (data.tags !== undefined) {
+    data.tags = normalizeProductTags(data.tags);
+  }
   normalizeShippingFields(data, product);
 
   const requestedMode = parseInventoryMode(
@@ -980,6 +1321,7 @@ const updateProduct = async (
     product._id,
     adminUser
   );
+  await validatePackagingProfileAssignments(data, product);
 
   if (transitioningToWarehouse) {
     if (product.hasVariants && !Array.isArray(data.variants)) {
@@ -1117,6 +1459,7 @@ const updateProduct = async (
 
     delete data.existingImages;
   }
+  validateImageOrder(imageOrder, existingImages, files.length);
 
   /* =======================================
      IDENTIFY REMOVED IMAGES
@@ -1172,10 +1515,7 @@ const updateProduct = async (
      FINAL IMAGES
   ======================================= */
 
-  data.images = [
-    ...existingImages,
-    ...newImages,
-  ];
+  data.images = applyImageOrder(imageOrder, existingImages, newImages);
 
   /* =======================================
      PROTECTED FIELDS
@@ -1195,6 +1535,13 @@ const updateProduct = async (
   ======================================= */
 
   let updatedProduct;
+  const shippingConfigurationAfter = shippingConfigurationSnapshot({
+    ...product.toObject(),
+    ...data,
+    variants: data.variants ?? product.variants,
+  });
+  const packagingConfigurationChanged =
+    shippingConfigurationBefore !== shippingConfigurationAfter;
 
   try {
     const performUpdate = async (session = null) => {
@@ -1206,6 +1553,18 @@ const updateProduct = async (
           "Product not found.",
           404,
           "PRODUCT_NOT_FOUND"
+        );
+      }
+
+      if (packagingConfigurationChanged) {
+        await lockPackagingProfileAssignments(
+          currentProduct,
+          {
+            ...currentProduct.toObject(),
+            ...data,
+            variants: data.variants ?? currentProduct.variants,
+          },
+          session
         );
       }
 
@@ -1263,11 +1622,25 @@ const updateProduct = async (
           session,
         });
       }
+      if (packagingConfigurationChanged) {
+        await ShippingQuote.updateMany(
+          {
+            status: "quoted",
+            boundOrder: null,
+            $or: [
+              { "allocations.productId": currentProduct._id },
+              { "request.productId": currentProduct._id },
+            ],
+          },
+          { $set: { status: "expired" } },
+          { session }
+        );
+      }
       return updated;
     };
 
     updatedProduct =
-      categoryChanged || shouldSyncAssignments
+      packagingConfigurationChanged || categoryChanged || shouldSyncAssignments
         ? await productArrangementService.runInTransaction(performUpdate)
         : await performUpdate();
     if (shouldSyncAssignments) {
@@ -1393,7 +1766,12 @@ module.exports = {
   getProductById,
   updateProduct,
   deleteProduct,
+  normalizeProductTags,
   normalizeShippingFields,
+  weightKgFromGrams,
   normalizeProductBooleanFields,
   parseBooleanField,
+  parseImageOrderField,
+  validateImageOrder,
+  applyImageOrder,
 };
