@@ -1,4 +1,8 @@
 const crypto = require("node:crypto");
+const { classes: PACKING_CLASSES } = require("../../../../shared/packing_classes.json");
+const PACKING_CLASS_VALUES = new Set(
+  PACKING_CLASSES.map((packingClass) => packingClass.value)
+);
 
 const ROTATION_POLICIES = ["fixed", "base", "any_orthogonal"];
 
@@ -14,6 +18,12 @@ const normalizeCompatibilityClass = (value) => {
     );
   }
   return normalized;
+};
+
+const normalizeShippingClass = (value) => {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return PACKING_CLASS_VALUES.has(normalized) ? normalized : null;
 };
 
 const normalizePackingPolicy = (
@@ -119,10 +129,7 @@ const normalizePackingPolicy = (
       consolidationMode !== "separate",
     requiresSeparatePackaging:
       consolidationMode === "separate",
-    compatibilityClass:
-      consolidationMode === "compatible_class"
-        ? compatibilityClass
-        : null,
+    compatibilityClass,
     rotationPolicy,
     stackingAllowed,
     maxStackLoadKg,
@@ -243,6 +250,8 @@ const getEffectivePackingPolicy = (product, variant = null) => {
 };
 
 module.exports = {
+  PACKING_CLASSES,
+  normalizeShippingClass,
   ROTATION_POLICIES,
   buildPackingPolicyFingerprint,
   getEffectivePackingPolicy,

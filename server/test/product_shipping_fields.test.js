@@ -4,7 +4,11 @@ const assert = require("node:assert/strict");
 const {
   normalizeShippingFields,
   normalizeProductBooleanFields,
+  normalizeProductTags,
   parseBooleanField,
+  weightKgFromGrams,
+  validateImageOrder,
+  applyImageOrder,
 } = require("../src/modules/products/admin/admin_product_service");
 
 test("normalizes physical product weight from grams to kilogram storage", () => {
@@ -14,11 +18,75 @@ test("normalizes physical product weight from grams to kilogram storage", () => 
   assert.equal(data.weightUnit, "kg");
 });
 
+test("accepts only supported product packaging types", () => {
+  const envelope = { isDigital: false, packagingType: "envelope" };
+  normalizeShippingFields(envelope, { weight: 0.2 });
+  assert.equal(envelope.packagingType, "envelope");
+
+  const carton = { isDigital: false, packagingType: "carton" };
+  normalizeShippingFields(carton, { weight: 0.2 });
+  assert.equal(carton.packagingType, "carton");
+
+  assert.throws(
+    () =>
+      normalizeShippingFields(
+        { isDigital: false, packagingType: "courier_bag" },
+        { weight: 0.2 }
+      ),
+    /Choose Envelope or Carton/
+  );
+});
+
+test("validates and applies explicit product image order", () => {
+  const existing = [{ publicId: "old", url: "/old.png" }];
+  const uploaded = [
+    { publicId: "new-1", url: "/new-1.png" },
+    { publicId: "new-2", url: "/new-2.png" },
+  ];
+  const order = ["new:1", "existing:old", "new:0"];
+
+  assert.doesNotThrow(() => validateImageOrder(order, existing, uploaded.length));
+  assert.deepEqual(applyImageOrder(order, existing, uploaded), [
+    uploaded[1],
+    existing[0],
+    uploaded[0],
+  ]);
+  assert.throws(
+    () => validateImageOrder(["new:0", "new:0"], existing, uploaded.length),
+    /Image order/
+  );
+});
+
 test("normalizes 1500 grams to 1.5 kilograms", () => {
   const data = { isDigital: false, weightInGrams: 1500 };
   normalizeShippingFields(data);
   assert.equal(data.weight, 1.5);
   assert.equal(data.weightUnit, "kg");
+});
+
+test("normalizes 200 grams to exactly 0.2 kilograms once", () => {
+  const data = { isDigital: false, weightInGrams: "200" };
+  normalizeShippingFields(data);
+  assert.equal(data.weight, 0.2);
+  assert.equal(weightKgFromGrams(200), 0.2);
+});
+
+test("normalizes tag arrays and recovers unambiguously serialized legacy tags", () => {
+  assert.deepEqual(
+    normalizeProductTags([
+      "gaming",
+      '["controller","accessories"]',
+      '"[\\"legacy\\"]"',
+      " Gaming ",
+      "C++ & #1",
+      "",
+    ]),
+    ["gaming", "controller", "accessories", "legacy", "C++ & #1"]
+  );
+  assert.deepEqual(
+    normalizeProductTags('["gaming","controller"]'),
+    ["gaming", "controller"]
+  );
 });
 
 test("existing kilogram values are not reinterpreted as grams", () => {

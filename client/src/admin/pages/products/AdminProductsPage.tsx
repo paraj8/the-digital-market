@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { FiPlus, FiShuffle } from "react-icons/fi";
 import { isAxiosError } from "axios";
 import { toast } from "react-toastify";
@@ -33,25 +34,65 @@ import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 import type { Product } from "../../../shared/types/product";
 import type { AdminProduct } from "./components/productEditor/types";
 
+type AdminProductSection =
+  | "products"
+  | "shipping-readiness"
+  | "shipping-measurements"
+  | "shipping-packaging";
+
+const adminProductSections: AdminProductSection[] = [
+  "products",
+  "shipping-readiness",
+  "shipping-measurements",
+  "shipping-packaging",
+];
+
 function AdminProductsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
   const createRequested = searchParams.get("create") === "true";
+  const requestedEditId = searchParams.get("edit");
+  const editRequested = Boolean(requestedEditId);
+  const assignedProfileCode = searchParams.get("assignments");
+  const requestedSection = searchParams.get("section");
+  const activeSection: AdminProductSection =
+    adminProductSections.includes(requestedSection as AdminProductSection)
+      ? (requestedSection as AdminProductSection)
+      : "products";
   const [isArrangementMode, setIsArrangementMode] =
     useState(false);
-  const requestedSection = searchParams.get("section");
-  const initialSection =
-    requestedSection === "shipping-readiness" ||
-    requestedSection === "shipping-measurements" ||
-    requestedSection === "shipping-packaging"
-      ? requestedSection
-      : "products";
-  const [activeSection, setActiveSection] =
-    useState<
-      | "products"
-      | "shipping-readiness"
-      | "shipping-measurements"
-      | "shipping-packaging"
-    >(initialSection);
+  const isProductModalOpen = createRequested || editRequested;
+  const formMode = createRequested
+    ? "create"
+    : editRequested
+      ? "edit"
+      : "create";
+
+  const navigateToSection = (section: AdminProductSection) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("section", section);
+      if (section !== "shipping-packaging") {
+        next.delete("assignments");
+      }
+      return next;
+    });
+  };
+  const openAssignedProducts = (profileCode: string) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("section", "shipping-packaging");
+      next.set("assignments", profileCode);
+      return next;
+    });
+  };
+  const closeAssignedProducts = () => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("assignments");
+      return next;
+    });
+  };
 
   /* ===================================== */
   /* MODAL STATE */
@@ -63,20 +104,11 @@ function AdminProductsPage() {
 const [viewProductId, setViewProductId] =
   useState<string | null>(null);
 
-  const [isProductModalOpenState, setIsProductModalOpenState] =
-    useState(false);
-  const setIsProductModalOpen = setIsProductModalOpenState;
-
   const [isDeleteModalOpen, setIsDeleteModalOpen] =
     useState(false);
 
   const [selectedProduct, setSelectedProduct] =
     useState<Product | null>(null);
-
-  const [formModeState, setFormMode] =
-    useState<"create" | "edit">("create");
-  const isProductModalOpen = isProductModalOpenState || createRequested;
-  const formMode = createRequested ? "create" : formModeState;
 
   /* ===================================== */
   /* FILTER STATE */
@@ -120,7 +152,7 @@ const [viewProductId, setViewProductId] =
     error: editingProductError,
   } = useAdminProduct(
     isProductModalOpen && formMode === "edit"
-      ? selectedProduct?._id ?? null
+      ? requestedEditId ?? selectedProduct?._id ?? null
       : null
   );
 
@@ -219,8 +251,14 @@ const [viewProductId, setViewProductId] =
 
   const handleAddProduct = () => {
     setSelectedProduct(null);
-    setFormMode("create");
-    setIsProductModalOpen(true);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("section", "products");
+      next.set("create", "true");
+      next.delete("edit");
+      next.delete("assignments");
+      return next;
+    });
   };
 
   /* ===================================== */
@@ -243,12 +281,30 @@ const [viewProductId, setViewProductId] =
   /* EDIT PRODUCT */
   /* ===================================== */
 
-  const handleEditProduct = (
-    product: Product
+  const openProductEditor = (
+    productId: string,
+    section: AdminProductSection,
+    product?: Product
   ) => {
-    setSelectedProduct(product);
-    setFormMode("edit");
-    setIsProductModalOpen(true);
+    setSelectedProduct(product ?? null);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("section", section);
+      next.set("edit", productId);
+      next.delete("create");
+      if (section !== "shipping-packaging") {
+        next.delete("assignments");
+      }
+      return next;
+    });
+  };
+
+  const handleEditProduct = (product: Product) => {
+    openProductEditor(product._id, "products", product);
+  };
+
+  const handleEditProductById = (productId: string) => {
+    openProductEditor(productId, activeSection);
   };
 
   /* ===================================== */
@@ -310,12 +366,12 @@ const [viewProductId, setViewProductId] =
       return;
     }
 
-    setIsProductModalOpen(false);
     setSelectedProduct(null);
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current);
         next.delete("create");
+        next.delete("edit");
         return next;
       },
       { replace: true }
@@ -329,12 +385,21 @@ const [viewProductId, setViewProductId] =
   const handleFormSubmit = async (
     form: Partial<AdminProduct>,
     files: File[],
-    remainingExistingImages: Product["images"]
+    remainingExistingImages: Product["images"],
+    imageOrder?: string[]
   ) => {
+    if (
+      createProductMutation.isPending ||
+      updateProductMutation.isPending
+    ) {
+      return;
+    }
+
     const formData = buildAdminProductFormData(
       form,
       formMode === "edit" ? remainingExistingImages : [],
-      files
+      files,
+      imageOrder
     );
 
     /* ===================================== */
@@ -356,26 +421,38 @@ const [viewProductId, setViewProductId] =
       /* EDIT */
       /* ===================================== */
 
-      else if (
-        formMode === "edit" &&
-        selectedProduct?._id
-      ) {
+      else if (formMode === "edit") {
+        const productId = requestedEditId || selectedProduct?._id;
+        if (!productId) {
+          throw new Error("The product to update could not be identified.");
+        }
         await updateProductMutation.mutateAsync({
-          id: selectedProduct._id,
+          id: productId,
           data: formData,
         });
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ["admin-shipping-packaging-profile-assignments"],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ["admin-shipping-packaging-profiles"],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ["admin-shipping-measurements"],
+          }),
+        ]);
       }
 
       /* ===================================== */
       /* CLOSE AFTER SUCCESS */
       /* ===================================== */
 
-      setIsProductModalOpen(false);
       setSelectedProduct(null);
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current);
           next.delete("create");
+          next.delete("edit");
           return next;
         },
         { replace: true }
@@ -435,7 +512,7 @@ const [viewProductId, setViewProductId] =
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-readiness"}
-        onClick={() => setActiveSection("shipping-readiness")}
+        onClick={() => navigateToSection("shipping-readiness")}
         className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-readiness"
             ? "bg-violet-600 text-white"
@@ -448,7 +525,7 @@ const [viewProductId, setViewProductId] =
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-packaging"}
-        onClick={() => setActiveSection("shipping-packaging")}
+        onClick={() => navigateToSection("shipping-packaging")}
         className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-packaging"
             ? "bg-violet-600 text-white"
@@ -461,7 +538,7 @@ const [viewProductId, setViewProductId] =
         type="button"
         role="tab"
         aria-selected={activeSection === "products"}
-        onClick={() => setActiveSection("products")}
+        onClick={() => navigateToSection("products")}
         className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
           activeSection === "products"
             ? "bg-violet-600 text-white"
@@ -474,7 +551,7 @@ const [viewProductId, setViewProductId] =
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-measurements"}
-        onClick={() => setActiveSection("shipping-measurements")}
+        onClick={() => navigateToSection("shipping-measurements")}
         className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-measurements"
             ? "bg-violet-600 text-white"
@@ -486,11 +563,19 @@ const [viewProductId, setViewProductId] =
     </div>
 
     {activeSection === "shipping-readiness" ? (
-      <ShippingReadinessPanel />
+      <ShippingReadinessPanel onNavigateSection={navigateToSection} />
     ) : activeSection === "shipping-measurements" ? (
-      <ShippingMeasurementsPanel />
+      <ShippingMeasurementsPanel
+        onOpenProductEditor={handleEditProductById}
+      />
     ) : activeSection === "shipping-packaging" ? (
-      <ShippingPackagingProfilesPanel />
+      <ShippingPackagingProfilesPanel
+        isProductEditorOpen={isProductModalOpen}
+        assignedProfileCode={assignedProfileCode}
+        onOpenAssignedProducts={openAssignedProducts}
+        onCloseAssignedProducts={closeAssignedProducts}
+        onOpenProductEditor={handleEditProductById}
+      />
     ) : (
       <>
     {/* =====================================

@@ -354,12 +354,12 @@ test("package preview uses the existing planner and reports single-package Delhi
     heightCm: 4,
     quantity: 2,
   });
-  assert.equal(quantityPackage.packagePreview.packageCount, 1);
+  assert.equal(quantityPackage.packagePreview.packageCount, 2);
   assert.equal(
     quantityPackage.packagePreview.actualWeightKgPerPackage,
-    0.6
+    0.35
   );
-  assert.equal(quantityPackage.delhiveryCgm.value, 600);
+  assert.equal(quantityPackage.delhiveryCgm.value, null);
 });
 
 test("package preview reports missing configuration instead of inventing estimates", () => {
@@ -424,6 +424,7 @@ const consolidationInput = (overrides = {}) => ({
       stackingAllowed: false,
       active: true,
       verificationConfirmed: true,
+      isDefault: true,
     },
   ],
   ...overrides,

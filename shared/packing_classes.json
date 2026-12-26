@@ -1,0 +1,7 @@
+{
+  "classes": [
+    { "value": "light", "label": "Light" },
+    { "value": "medium", "label": "Medium" },
+    { "value": "heavy", "label": "Heavy" }
+  ]
+}

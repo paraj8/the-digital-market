@@ -4,11 +4,8 @@ import type {
   ProductVariantAttribute,
 } from "../../../../../shared/types/product";
 import type {
-  AdminPackingPolicy,
   AdminProductVariant,
 } from "./types";
-import PackingRulesFields from "./PackingRulesFields";
-import defaultPackingPolicy from "./packingPolicyDefaults";
 
 interface ProductVariantsFieldsProps {
   enabled: boolean;
@@ -16,7 +13,6 @@ interface ProductVariantsFieldsProps {
   hasWarehouseAssignments: boolean;
   attributes: ProductVariantAttribute[];
   variants: AdminProductVariant[];
-  productPackingPolicy?: AdminPackingPolicy | null;
   basePrice: number;
   baseSalePrice: number;
   baseCostPrice: number;
@@ -46,7 +42,6 @@ function ProductVariantsFields({
   hasWarehouseAssignments,
   attributes,
   variants,
-  productPackingPolicy,
   basePrice,
   baseSalePrice,
   baseCostPrice,
@@ -410,7 +405,6 @@ function ProductVariantsFields({
                   variants.map((variant) => ({
                     ...variant,
                     weightInGrams: baseWeightInGrams,
-                    weight: baseWeightInGrams / 1000,
                     length: baseLength,
                     width: baseWidth,
                     height: baseHeight,
@@ -455,7 +449,6 @@ function ProductVariantsFields({
                       ? {
                           ...variant,
                           weightInGrams: baseWeightInGrams,
-                          weight: baseWeightInGrams / 1000,
                           length: baseLength,
                           width: baseWidth,
                           height: baseHeight,
@@ -637,9 +630,6 @@ function ProductVariantsFields({
                             event.target.value === ""
                               ? 0
                               : Number(event.target.value),
-                          ...(key === "weightInGrams"
-                            ? { weight: event.target.value === "" ? 0 : Number(event.target.value) / 1000 }
-                            : {}),
                         })
                       }
                       className="product-input mt-1"
@@ -648,40 +638,10 @@ function ProductVariantsFields({
                 ))}
               </div>
 
-              <label className="flex items-start gap-2 text-sm text-gray-300">
-                <input
-                  type="checkbox"
-                  checked={variant.packingPolicyOverride === true}
-                  onChange={(event) =>
-                    updateVariant(index, {
-                      packingPolicyOverride: event.target.checked,
-                      packingPolicy: event.target.checked
-                        ? {
-                            ...defaultPackingPolicy,
-                            ...(variant.packingPolicy ?? {}),
-                          }
-                        : undefined,
-                    })
-                  }
-                  className="mt-0.5 h-4 w-4 accent-violet-600"
-                />
-                Override product packing rules for this variant
-              </label>
-              {variant.packingPolicyOverride === true ? (
-                <PackingRulesFields
-                  compact
-                  policy={variant.packingPolicy}
-                  onChange={(packingPolicy) =>
-                    updateVariant(index, { packingPolicy })
-                  }
-                />
-              ) : (
-                <p className="text-xs text-gray-400">
-                  Uses the product packing rule
-                  {productPackingPolicy?.consolidationMode ===
-                  "compatible_class"
-                    ? ` (${productPackingPolicy.compatibilityClass || "class not set"})`
-                    : " (separate packages by default)"}.
+              {(variant.packagingProfileOverride === true ||
+                variant.packingPolicyOverride === true) && (
+                <p className="rounded-lg border border-amber-400/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-100">
+                  Existing variant packaging or safety overrides are preserved. Manage exceptional assignments in Packaging Management.
                 </p>
               )}
             </div>

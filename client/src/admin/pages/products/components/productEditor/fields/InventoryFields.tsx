@@ -4,6 +4,7 @@ import type { AdminProduct } from "../types";
 interface InventoryFieldsProps {
   form: Partial<AdminProduct>;
   warehouseModeLocked: boolean;
+  hasVariants?: boolean;
   onChange: (
     event: ChangeEvent<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
@@ -14,6 +15,7 @@ interface InventoryFieldsProps {
 function InventoryFields({
   form,
   warehouseModeLocked,
+  hasVariants = false,
   onChange,
 }: InventoryFieldsProps) {
   const warehouseMode = form.inventoryMode === "warehouse";
@@ -44,7 +46,7 @@ function InventoryFields({
       </label>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {!warehouseMode && (
+        {!warehouseMode && !hasVariants && (
           <div>
             <label className="mb-2 block text-sm font-medium text-gray-300">
               Stock

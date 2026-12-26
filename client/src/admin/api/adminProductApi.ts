@@ -1,4 +1,5 @@
 import { adminApi as api } from "../../api/axios";
+import { normalizeTags } from "../pages/products/components/productEditor/tagUtils";
 import type { Product } from "../../shared/types/product";
 import type { Category } from "../../shared/types/category";
 
@@ -184,12 +185,17 @@ export interface AdminDeleteProductResponse {
 export const buildAdminProductFormData = (
   form: Record<string, unknown>,
   existingImages: Product["images"] = [],
-  files: File[] = []
+  files: File[] = [],
+  imageOrder?: string[]
 ): FormData => {
   const formData = new FormData();
 
   Object.entries(form).forEach(([key, value]) => {
     if (value === undefined || value === null) {
+      return;
+    }
+    if (key === "tags") {
+      formData.append(key, JSON.stringify(normalizeTags(value)));
       return;
     }
     if (key === "category") {
@@ -213,6 +219,9 @@ export const buildAdminProductFormData = (
 
   if (existingImages.length >= 0) {
     formData.append("existingImages", JSON.stringify(existingImages));
+  }
+  if (imageOrder) {
+    formData.append("imageOrder", JSON.stringify(imageOrder));
   }
   files.forEach((file) => formData.append("images", file));
   return formData;

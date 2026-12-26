@@ -24,8 +24,47 @@ import { getShippingPackagingProfiles, type ShippingPackagingProfile } from "../
 import { useAllActiveAdminWarehouses } from "../../../hooks/useAdminWarehouses";
 
 const formatStatus = (status: string) => status.replace(/_/g, " ");
+type CompletePreviewDimensions = {
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+};
+type CompletePreviewProfile = ShippingPackagingProfile & {
+  internalDimensionsCm: CompletePreviewDimensions;
+  externalDimensionsCm: CompletePreviewDimensions;
+  emptyPackagingWeightKg: number;
+  maxPayloadWeightKg: number;
+};
 
-function ShippingReadinessPanel() {
+const hasPreviewDimensions = (
+  dimensions: ShippingPackagingProfile["internalDimensionsCm"]
+): dimensions is CompletePreviewDimensions =>
+  Boolean(
+    dimensions &&
+    typeof dimensions.lengthCm === "number" &&
+      Number.isFinite(dimensions.lengthCm) &&
+    typeof dimensions.widthCm === "number" &&
+      Number.isFinite(dimensions.widthCm) &&
+    typeof dimensions.heightCm === "number" &&
+      Number.isFinite(dimensions.heightCm)
+  );
+const isPreviewProfileComplete = (
+  profile: ShippingPackagingProfile
+): profile is CompletePreviewProfile =>
+  hasPreviewDimensions(profile.internalDimensionsCm) &&
+  hasPreviewDimensions(profile.externalDimensionsCm) &&
+  typeof profile.emptyPackagingWeightKg === "number" &&
+  Number.isFinite(profile.emptyPackagingWeightKg) &&
+  typeof profile.maxPayloadWeightKg === "number" &&
+  Number.isFinite(profile.maxPayloadWeightKg);
+
+function ShippingReadinessPanel({
+  onNavigateSection,
+}: {
+  onNavigateSection?: (
+    section: "shipping-packaging" | "shipping-measurements"
+  ) => void;
+} = {}) {
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -36,8 +75,9 @@ function ShippingReadinessPanel() {
   });
   const diagnostics = diagnosticsQuery.data;
 
-  const navigateSection = (section: string) =>
-    window.location.assign(`/admin/products?section=${section}`);
+  const navigateSection = (
+    section: "shipping-packaging" | "shipping-measurements"
+  ) => onNavigateSection?.(section);
 
   if (diagnosticsQuery.isLoading) {
     return (
@@ -87,7 +127,16 @@ function ShippingReadinessPanel() {
     overview.courierStatus === "configured" &&
     diagnostics.provider.supportedModes.some((mode) => mode.enabled);
 
-  const issues: Array<{ title: string; description: string; action: string; section: string }> = [];
+  const issues: Array<{
+    title: string;
+    description: string;
+    action: string;
+    section:
+      | "shipping-measurements"
+      | "shipping-packaging"
+      | "warehouses"
+      | "advanced";
+  }> = [];
   if (diagnostics.measurementReadiness.unverifiedMeasurements > 0 ||
       diagnostics.measurementReadiness.staleVerifications > 0 ||
       diagnostics.measurementReadiness.invalidMeasurements > 0) {
@@ -333,7 +382,7 @@ function TestProductPackagingModal({ onClose }: { onClose: () => void }) {
       });
       return previewShippingConsolidation({
         items: previewItems,
-        profiles: profiles.map((profile) => ({
+        profiles: profiles.filter(isPreviewProfileComplete).map((profile) => ({
           code: profile.code,
           name: profile.name,
           type: profile.type,
@@ -348,6 +397,7 @@ function TestProductPackagingModal({ onClose }: { onClose: () => void }) {
           stackingAllowed: profile.stackingAllowed,
           active: profile.isActive,
           verificationConfirmed: profile.verificationStatus === "verified",
+          isDefault: profile.isDefault,
         })),
       });
     },

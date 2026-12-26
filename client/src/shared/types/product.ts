@@ -1,3 +1,5 @@
+import type { PackingClassValue } from "../packingClasses";
+
 export interface ProductImage {
   _id?: string;
   url: string;
@@ -46,6 +48,8 @@ export interface ProductVariant {
   height?: number | null;
   packingPolicyOverride?: boolean;
   packingPolicy?: ProductPackingPolicy;
+  packagingProfileOverride?: boolean;
+  packagingProfileId?: string | null;
 }
 
 export interface ProductWarehouseAssignment {
@@ -117,8 +121,10 @@ export interface Product {
   height: number;
   shippingRequired: boolean;
   shippingChargeType?: "free" | "charge";
-  shippingClass: "light" | "medium" | "heavy";
+  shippingClass: PackingClassValue;
   packingPolicy?: ProductPackingPolicy;
+  packagingProfileId?: string | null;
+  packagingType?: "envelope" | "carton" | null;
   shippingMeasurementVerification?: {
     status: "verified" | "unverified" | "invalid";
   };

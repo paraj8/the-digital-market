@@ -35,7 +35,15 @@ test("shipping models declare profile and audit history indexes", () => {
   const profileIndexes = ShippingPackagingProfile.schema.indexes();
   const auditIndexes = ProductShippingMeasurementAudit.schema.indexes();
 
-  assert.equal(profileIndexes.length, 3);
+  assert.equal(profileIndexes.length, 5);
+  assert.ok(
+    profileIndexes.some(
+      ([keys, options]) =>
+        keys.nominalSizePresetKey === 1 &&
+        options.unique === true &&
+        options.partialFilterExpression?.isDefaultForSize === true
+    )
+  );
   assert.ok(
     auditIndexes.some(
       ([keys]) =>

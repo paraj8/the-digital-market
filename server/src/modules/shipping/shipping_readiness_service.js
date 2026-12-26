@@ -17,6 +17,9 @@ const {
   buildConsolidatedPackagePlan,
 } = require("./consolidation_planner");
 const {
+  buildPackagingProfileFingerprint,
+} = require("./shipping_packaging_profile_verification");
+const {
   normalizeCompatibilityClass,
 } = require("./shipping_packing_policy");
 const {
@@ -433,6 +436,7 @@ const normalizeConsolidationPreviewInput = (input) => {
       "stackingAllowed",
       "active",
       "verificationConfirmed",
+      "isDefault",
     ]);
     if (
       !profile ||
@@ -455,7 +459,8 @@ const normalizeConsolidationPreviewInput = (input) => {
       typeof profile.allowSingleItemPacking !== "boolean" ||
       typeof profile.stackingAllowed !== "boolean" ||
       typeof profile.active !== "boolean" ||
-      typeof profile.verificationConfirmed !== "boolean"
+      typeof profile.verificationConfirmed !== "boolean" ||
+      typeof profile.isDefault !== "boolean"
     ) {
       throw createReadinessError(
         `Synthetic profile ${index + 1} has invalid profile settings.`,
@@ -477,11 +482,12 @@ const normalizeConsolidationPreviewInput = (input) => {
         heightCm: positiveNumber(dimensions.heightCm, `${label} height`),
       };
     };
-    return {
+    const normalizedProfile = {
       id: `synthetic-profile-${index + 1}`,
       code: requiredText(profile.code, `Synthetic profile ${index + 1} code`),
       name: requiredText(profile.name, `Synthetic profile ${index + 1} name`),
       type: profile.type,
+      geometry: "rigid",
       warehouseIds: [
         ...new Set(
           profile.warehouseIds.map((id) =>
@@ -518,12 +524,15 @@ const normalizeConsolidationPreviewInput = (input) => {
       rotationPolicy: profile.rotationPolicy,
       stackingAllowed: profile.stackingAllowed,
       isActive: profile.active,
-      isVerified: profile.verificationConfirmed,
-      verificationStatus: profile.verificationConfirmed
-        ? "verified"
-        : "unverified",
+      isDefault: profile.isDefault,
       revision: 1,
     };
+    if (profile.verificationConfirmed) {
+      normalizedProfile.verifiedRevision = normalizedProfile.revision;
+      normalizedProfile.verificationFingerprint =
+        buildPackagingProfileFingerprint(normalizedProfile);
+    }
+    return normalizedProfile;
   });
   return { items, profiles };
 };

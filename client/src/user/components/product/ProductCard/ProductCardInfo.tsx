@@ -52,6 +52,7 @@ function ProductCardInfo({
           ratingsAverage={product.ratingsAverage}
           ratingsCount={product.ratingsCount}
           size="compact"
+          showLabel={false}
         />
         <span
           className={`pt-0.5 text-right ${

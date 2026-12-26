@@ -16,6 +16,7 @@ const sendError = (res, error) => {
       status === 500
         ? "Packaging profile operation could not be completed."
         : error.message,
+    ...(error?.details ? { details: error.details } : {}),
   });
 };
 
@@ -24,6 +25,28 @@ const listProfiles = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: await service.listProfiles(req.query),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const listReusablePolybagPresetMeasurements = async (_req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.listReusablePolybagPresetMeasurements(),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const listVerifiedSpecifications = async (_req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.listVerifiedSpecifications(),
     });
   } catch (error) {
     return sendError(res, error);
@@ -89,11 +112,64 @@ const archiveProfile = async (req, res) => {
   }
 };
 
+const listAssignedProducts = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.listAssignedProducts(
+        req.params.id,
+        req.query
+      ),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const setDefaultProfile = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.setDefaultProfile(req.params.id),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const reassignProduct = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.reassignProduct(req.params.id, req.body),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const deleteProfile = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.deleteProfile(req.params.id, req.body),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 module.exports = {
   listProfiles,
+  listVerifiedSpecifications,
+  listReusablePolybagPresetMeasurements,
+  listAssignedProducts,
   createProfile,
   updateProfile,
   verifyProfile,
+  setDefaultProfile,
+  reassignProduct,
+  deleteProfile,
   duplicateProfile,
   archiveProfile,
 };

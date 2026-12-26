@@ -1,5 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  CircleDollarSign,
+  FileText,
+  Image,
+  Layers3,
+  ReceiptText,
+  Truck,
+  Warehouse,
+} from "lucide-react";
 
 import type { Product } from "../../../../../shared/types/product";
 import type {
@@ -16,13 +26,14 @@ import BasicInfoFields from "./fields/BasicInfoFields";
 import PricingFields from "./fields/PricingFields";
 import InventoryFields from "./fields/InventoryFields";
 import ShippingFields from "./fields/ShippingFields";
-import PackingRulesFields from "./PackingRulesFields";
 import defaultPackingPolicy from "./packingPolicyDefaults";
 import ProductSettingsFields from "./fields/ProductSettingsFields";
 import ComplianceFields from "./fields/ComplianceFields";
 import ProductTagInput, {
   type ProductTagInputHandle,
 } from "./ProductTagInput";
+import { getShippingPackagingProfiles } from "../../../../api/shippingPackagingProfileApi";
+import { normalizeTags } from "./tagUtils";
 
 interface ProductFormProps {
   product?: Product | null;
@@ -40,7 +51,8 @@ interface ProductFormProps {
   onSubmit: (
     data: Partial<AdminProduct>,
     files: File[],
-    remainingExistingImages: Product["images"]
+    remainingExistingImages: Product["images"],
+    imageOrder?: string[]
   ) => void;
 
   onClose: () => void;
@@ -76,6 +88,7 @@ const defaultForm: Partial<AdminProduct> = {
   shippingRequired: true,
   shippingClass: "light",
   shippingChargeType: "free",
+  packagingType: null,
 
   isActive: true,
   isFeatured: false,
@@ -92,6 +105,7 @@ const defaultForm: Partial<AdminProduct> = {
   variantAttributes: [],
   variants: [],
   packingPolicy: { ...defaultPackingPolicy },
+  packagingProfileId: null,
 };
 
 const toEditorPackingPolicy = (
@@ -118,6 +132,7 @@ const getInitialForm = (
   return {
     ...defaultForm,
     ...product,
+    tags: normalizeTags(product.tags),
     packingPolicy: toEditorPackingPolicy(product.packingPolicy),
     weightInGrams:
       product.isDigital
@@ -169,12 +184,39 @@ function ProductForm({
     useState<Partial<AdminProduct>>(() =>
       getInitialForm(product)
     );
-  const initialFormSnapshot = useRef(
+  const [initialFormSnapshot] = useState(() =>
     JSON.stringify(getInitialForm(product))
   );
   const [validationError, setValidationError] =
     useState("");
   const tagInputRef = useRef<ProductTagInputHandle>(null);
+  const packagingProfilesQuery = useQuery({
+    queryKey: ["admin-shipping-packaging-profiles", "product-editor"],
+    queryFn: () =>
+      getShippingPackagingProfiles({
+        page: 1,
+        limit: 100,
+        status: "all",
+      }),
+    retry: false,
+  });
+  const packagingProfiles = useMemo(
+    () => packagingProfilesQuery.data?.records ?? [],
+    [packagingProfilesQuery.data?.records]
+  );
+  const availablePackagingProfiles = packagingProfiles.filter(
+    (profile) =>
+      profile.isActive &&
+      profile.isVerified &&
+      !profile.archivedAt
+  );
+  const profilesForSelectedType = availablePackagingProfiles.filter((profile) =>
+    form.packagingType === "envelope"
+      ? profile.type === "courier_bag" && profile.geometry === "flexible_bag"
+      : form.packagingType === "carton"
+        ? profile.type === "carton" && profile.geometry !== "flexible_bag"
+        : false
+  );
 
   const showValidationError = (
     message: string,
@@ -195,6 +237,7 @@ function ProductForm({
    */
   const [selectedFiles, setSelectedFiles] =
     useState<File[]>([]);
+  const [imageOrder, setImageOrder] = useState<string[]>();
 
   /*
    * Existing images that the user has kept.
@@ -208,17 +251,24 @@ function ProductForm({
   ] = useState<Product["images"]>(
     product?.images ?? []
   );
+  const [initialImagesSnapshot] = useState(() =>
+    JSON.stringify(product?.images ?? [])
+  );
+  const hasUnsavedChanges =
+    JSON.stringify(form) !== initialFormSnapshot ||
+    selectedFiles.length > 0 ||
+    JSON.stringify(remainingExistingImages) !== initialImagesSnapshot;
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (JSON.stringify(form) !== initialFormSnapshot.current) {
+      if (hasUnsavedChanges) {
         event.preventDefault();
         event.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [form]);
+  }, [form, hasUnsavedChanges]);
 
   /*
    * =========================================
@@ -326,17 +376,19 @@ function ProductForm({
 
   const handleImagesChange = (
     files: File[],
-    remainingImages: Product["images"]
+    remainingImages: Product["images"],
+    order: string[]
   ) => {
     setSelectedFiles(files);
     setRemainingExistingImages(
       remainingImages
     );
+    setImageOrder(order);
   };
 
   const handleClose = () => {
     if (
-      JSON.stringify(form) !== initialFormSnapshot.current &&
+      hasUnsavedChanges &&
       !window.confirm("Discard unsaved product changes?")
     ) {
       return;
@@ -354,6 +406,7 @@ function ProductForm({
     event: FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
+    if (isSubmitting) return;
     setValidationError("");
 
     if (!form.isDigital) {
@@ -365,6 +418,13 @@ function ProductForm({
         showValidationError(
           "Physical products require a positive weight in grams.",
           '[name="weightInGrams"]'
+        );
+        return;
+      }
+      if (form.packagingType !== "envelope" && form.packagingType !== "carton") {
+        showValidationError(
+          "Choose Envelope or Carton packaging for this physical product.",
+          '[name="packagingType"]'
         );
         return;
       }
@@ -559,7 +619,8 @@ function ProductForm({
         tags: submittedTags,
       },
       selectedFiles,
-      remainingExistingImages
+      remainingExistingImages,
+      imageOrder
     );
   };
 
@@ -580,8 +641,8 @@ function ProductForm({
       <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(250px,3fr)]">
         <div className="min-w-0 space-y-5">
           <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              Product media
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <Image size={17} className="text-violet-300" /> Product media
             </summary>
             <div className="mt-5">
               <ProductImageUpload
@@ -592,8 +653,8 @@ function ProductForm({
           </details>
 
           <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              General information
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <FileText size={17} className="text-violet-300" /> General information
             </summary>
             <div className="mt-5">
               <BasicInfoFields
@@ -605,22 +666,29 @@ function ProductForm({
           </details>
 
           <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              Pricing and inventory
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <CircleDollarSign size={17} className="text-violet-300" /> Pricing and inventory
             </summary>
             <div className="mt-5 space-y-6">
-              <PricingFields form={form} onChange={handleChange} />
+              {form.hasVariants ? (
+                <p className="text-xs text-gray-400">
+                  Pricing and sellable stock are managed on each variant.
+                </p>
+              ) : (
+                <PricingFields form={form} onChange={handleChange} />
+              )}
               <InventoryFields
                 form={form}
                 warehouseModeLocked={product?.inventoryMode === "warehouse"}
+                hasVariants={Boolean(form.hasVariants)}
                 onChange={handleChange}
               />
             </div>
           </details>
 
           <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              Options and variants
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <Layers3 size={17} className="text-violet-300" /> Options and variants
             </summary>
             <div className="mt-5">
               <ProductVariantsFields
@@ -629,7 +697,6 @@ function ProductForm({
                 hasWarehouseAssignments={(form.warehouseInventory ?? []).length > 0}
                 attributes={form.variantAttributes ?? []}
                 variants={form.variants ?? []}
-                productPackingPolicy={form.packingPolicy}
                 basePrice={form.price ?? 0}
                 baseSalePrice={form.salePrice ?? 0}
                 baseCostPrice={form.costPrice ?? 0}
@@ -652,8 +719,8 @@ function ProductForm({
 
           {form.inventoryMode === "warehouse" && (
             <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-              <summary className="cursor-pointer text-sm font-semibold text-white">
-                Warehouse inventory
+              <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+                <Warehouse size={17} className="text-violet-300" /> Warehouse inventory
               </summary>
               <div className="mt-5">
                 <WarehouseInventoryFields
@@ -670,33 +737,66 @@ function ProductForm({
           )}
 
           <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              Shipping and dimensions
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <Truck size={17} className="text-violet-300" /> Shipping and dimensions
             </summary>
             <div className="mt-5 space-y-5">
               <ShippingFields form={form} onChange={handleChange} />
+              <section className="rounded-lg border border-white/10 bg-slate-950/30 p-3 text-sm">
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
+                  Automatic package selection
+                </p>
+                {packagingProfilesQuery.isLoading ? (
+                  <p className="mt-2 text-gray-300">
+                    Checking verified packaging availability...
+                  </p>
+                ) : packagingProfilesQuery.isError ? (
+                  <p role="alert" className="mt-2 text-amber-200">
+                    Packaging availability could not be checked. Shipping readiness will need review.
+                  </p>
+                ) : form.packagingType ? (
+                  <p className="mt-2 text-gray-200">
+                    The catalog has {profilesForSelectedType.length} active, verified{" "}
+                    {form.packagingType === "envelope" ? "Packaging Polybag" : "Corrugated Box"}{" "}
+                    profiles. Only compatible profiles are eligible for automatic selection.
+                  </p>
+                ) : (
+                  <p className="mt-2 text-amber-200">
+                    Select a packaging type. Untyped legacy products are retained for review; existing assignments are not changed here.
+                  </p>
+                )}
+              </section>
               <details className="rounded-lg border border-white/10 bg-slate-950/20 p-3">
                 <summary className="cursor-pointer text-sm font-medium text-gray-200">
-                  Advanced packaging
+                  Advanced Packaging Settings
                 </summary>
-                <div className="mt-3">
-                  <PackingRulesFields
-                    policy={form.packingPolicy}
-                    onChange={(packingPolicy) =>
-                      setForm((previous) => ({
-                        ...previous,
-                        packingPolicy,
-                      }))
-                    }
-                  />
+                <div className="mt-3 space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="text-xs text-gray-400">
+                      Shipping charge
+                      <select
+                        name="shippingChargeType"
+                        value={form.shippingChargeType ?? "free"}
+                        onChange={handleChange}
+                        disabled={form.isDigital === true}
+                        className="product-input mt-1"
+                      >
+                        <option value="free">Free shipping</option>
+                        <option value="charge">Charge courier estimate</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p className="text-xs text-gray-400">
+                    Profile assignments, verified packing policies, and special handling are managed outside the normal product listing flow.
+                  </p>
                 </div>
               </details>
             </div>
           </details>
 
           <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="cursor-pointer text-sm font-semibold text-white">
-              Tax and additional information
+            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
+              <ReceiptText size={17} className="text-violet-300" /> Tax and additional information
             </summary>
             <div className="mt-5">
               <ComplianceFields form={form} onChange={handleChange} />

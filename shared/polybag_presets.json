@@ -1,0 +1,24 @@
+{
+  "presets": [
+    {
+      "key": "6x8",
+      "label": "6 × 8 in",
+      "nominalDimensionsCm": { "lengthCm": 20.32, "widthCm": 15.24 }
+    },
+    {
+      "key": "10x12",
+      "label": "10 × 12 in",
+      "nominalDimensionsCm": { "lengthCm": 30.48, "widthCm": 25.4 }
+    },
+    {
+      "key": "12x16",
+      "label": "12 × 16 in",
+      "nominalDimensionsCm": { "lengthCm": 40.64, "widthCm": 30.48 }
+    },
+    {
+      "key": "16x20",
+      "label": "16 × 20 in",
+      "nominalDimensionsCm": { "lengthCm": 50.8, "widthCm": 40.64 }
+    }
+  ]
+}

@@ -1,4 +1,10 @@
 const mongoose = require("mongoose")
+const { classes: packingClassDefinitions } = require(
+  "../../../../shared/packing_classes.json"
+);
+const packingClassValues = packingClassDefinitions.map(
+  (packingClass) => packingClass.value
+);
 
 const shippingMeasurementVerificationSchema = new mongoose.Schema(
   {
@@ -229,6 +235,20 @@ const productSchema = new mongoose.Schema(
           type: packingPolicySchema,
           default: undefined,
         },
+        packagingProfileOverride: {
+          type: Boolean,
+          default: false,
+        },
+        packagingProfileId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "ShippingPackagingProfile",
+          default: null,
+        },
+        packagingType: {
+          type: String,
+          enum: ["envelope", "carton"],
+          default: null,
+        },
       },
     ],
 
@@ -353,6 +373,11 @@ const productSchema = new mongoose.Schema(
       type: packingPolicySchema,
       default: () => ({}),
     },
+    packagingProfileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ShippingPackagingProfile",
+      default: null,
+    },
 
     shippingRequired: {
       type: Boolean,
@@ -361,7 +386,7 @@ const productSchema = new mongoose.Schema(
 
     shippingClass: {
       type: String,
-      enum: ["light", "medium", "heavy"],
+      enum: packingClassValues,
       default: "light",
     },
 
