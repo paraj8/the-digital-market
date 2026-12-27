@@ -95,6 +95,71 @@ test("saves incomplete packaging measurements only as inactive, unverified draft
     ProfileModel,
     WarehouseModel: { countDocuments: async () => 0 },
   });
+
+  test("unarchives a profile as inactive while preserving verification data", async () => {
+    const archivedProfile = {
+      _id: new mongoose.Types.ObjectId("64a000000000000000000041"),
+      code: "ARCHIVED-PACKAGE",
+      name: "Archived package",
+      type: "carton",
+      geometry: "rigid",
+      isActive: false,
+      archivedAt: new Date("2026-01-01T00:00:00.000Z"),
+      archivedBy: new mongoose.Types.ObjectId(adminId),
+      internalDimensionsCm: {
+        lengthCm: 20,
+        widthCm: 15,
+        heightCm: 10,
+      },
+      externalDimensionsCm: {
+        lengthCm: 22,
+        widthCm: 17,
+        heightCm: 12,
+      },
+      emptyPackagingWeightKg: 0.08,
+      maxPayloadWeightKg: 2,
+      warehouseIds: [new mongoose.Types.ObjectId(warehouseId)],
+      compatiblePackingClasses: ["polybag"],
+      allowSingleItemPacking: true,
+      rotationPolicy: "base",
+      stackingAllowed: true,
+      revision: 3,
+      verifiedRevision: 3,
+      verifiedAt: new Date("2026-01-02T00:00:00.000Z"),
+    };
+    archivedProfile.verificationFingerprint =
+      buildPackagingProfileFingerprint(archivedProfile);
+    let updateFilter;
+    let updateSet;
+    const ProfileModel = {
+      async findOneAndUpdate(filter, update) {
+        updateFilter = filter;
+        updateSet = update.$set;
+        return {
+          ...archivedProfile,
+          isActive: false,
+          archivedAt: null,
+          archivedBy: null,
+        };
+      },
+    };
+    const service = createShippingPackagingProfileService({
+      ProfileModel,
+    });
+
+    const profile = await service.unarchiveProfile(
+      archivedProfile._id,
+      adminId
+    );
+
+    assert.equal(String(updateFilter._id), String(archivedProfile._id));
+    assert.equal(updateSet.isActive, false);
+    assert.equal(updateSet.archivedAt, null);
+    assert.equal(updateSet.archivedBy, null);
+    assert.equal(profile.isActive, false);
+    assert.equal(profile.archivedAt, null);
+    assert.equal(profile.verificationStatus, "verified");
+  });
   const draft = await service.createProfile({
     ...validInput(),
     code: "BAG-DRAFT",

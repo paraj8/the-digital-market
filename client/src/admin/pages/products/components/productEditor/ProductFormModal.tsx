@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import type { Product } from "../../../../../shared/types/product";
 import type { AdminProduct } from "./types";
 import type { AdminWarehouse } from "../../../../api/adminWarehouseApi";
+import { X } from "lucide-react";
 import ProductForm from "./ProductForm";
 
 interface ProductFormModalProps {
@@ -26,7 +28,7 @@ interface ProductFormModalProps {
     files: File[],
     remainingExistingImages: Product["images"],
     imageOrder?: string[]
-  ) => void;
+  ) => Promise<void>;
 }
 
 function ProductFormModal({
@@ -43,6 +45,16 @@ function ProductFormModal({
   onClose,
   onSubmit,
 }: ProductFormModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [isOpen]);
+
   if (!isOpen) {
     return null;
   }
@@ -66,9 +78,10 @@ function ProductFormModal({
       <div
         className="
           flex
-          max-h-[100dvh]
+          h-screen
+          h-[100dvh]
           w-full
-          max-w-7xl
+          max-w-full
           flex-col
           overflow-hidden
           rounded-none
@@ -76,91 +89,47 @@ function ProductFormModal({
           border-white/10
           bg-slate-950
           shadow-2xl
-          sm:max-h-[92dvh]
+          sm:h-[92dvh]
+          sm:max-w-7xl
           sm:rounded-2xl
         "
       >
-        {/* Header */}
-        <div
-          className="
-            flex
-            shrink-0
-            items-center
-            justify-between
-            border-b
-            border-white/10
-            px-6
-            py-5
-          "
-        >
-          <div>
-            <h2 className="text-lg font-semibold text-white">
-              {mode === "create"
-                ? "Add Product"
-                : "Edit Product"}
-            </h2>
-
-            <p className="mt-1 text-xs text-gray-400">
-              {mode === "create"
-                ? "Create a new product for your store."
-                : "Update the product information."}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSubmitting}
-            aria-label="Close"
-            className="
-              flex
-              h-9
-              w-9
-              items-center
-              justify-center
-              rounded-lg
-              border
-              border-white/10
-              text-gray-400
-              transition
-              hover:bg-white/5
-              hover:text-white
-              disabled:cursor-not-allowed
-              disabled:opacity-50
-            "
-          >
-            ×
-          </button>
-        </div>
-
-        {/* Form */}
-        <div className="overflow-y-auto px-6 py-6">
+        <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1">
           {isLoadingProduct ? (
-            <div
-              role="status"
-              className="h-64 animate-pulse rounded-xl bg-white/5"
-            >
-              <span className="sr-only">Loading product details…</span>
+            <div className="flex w-full flex-col">
+              <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
+                <h2 className="text-base font-semibold text-white">Loading product</h2>
+                <button type="button" onClick={onClose} aria-label="Close" className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-gray-400">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+              <div role="status" className="m-4 h-64 animate-pulse rounded-xl bg-white/5">
+                <span className="sr-only">Loading product details…</span>
+              </div>
             </div>
           ) : productLoadError ? (
-            <div className="space-y-4 rounded-xl border border-red-500/20 bg-red-500/5 p-5">
-              <p role="alert" className="text-sm text-red-300">
-                {productLoadError}
-              </p>
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-200 hover:bg-white/5"
-              >
-                Close
-              </button>
+            <div className="flex w-full flex-col">
+              <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
+                <h2 className="text-base font-semibold text-white">Product unavailable</h2>
+                <button type="button" onClick={onClose} aria-label="Close" className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-gray-400">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="m-4 space-y-4 rounded-xl border border-red-500/20 bg-red-500/5 p-5">
+                <p role="alert" className="text-sm text-red-300">{productLoadError}</p>
+              </div>
             </div>
           ) : mode === "edit" && !product ? (
-            <div
-              role="status"
-              className="h-64 animate-pulse rounded-xl bg-white/5"
-            >
-              <span className="sr-only">Loading product details…</span>
+            <div className="flex w-full flex-col">
+              <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
+                <h2 className="text-base font-semibold text-white">Loading product</h2>
+                <button type="button" onClick={onClose} aria-label="Close" className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-gray-400">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+              <div role="status" className="m-4 h-64 animate-pulse rounded-xl bg-white/5">
+                <span className="sr-only">Loading product details…</span>
+              </div>
             </div>
           ) : (
             <ProductForm

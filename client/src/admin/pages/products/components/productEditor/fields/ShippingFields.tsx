@@ -2,6 +2,7 @@ import type { ChangeEvent } from "react";
 import { Box, Mail } from "lucide-react";
 import type { AdminProduct } from "../types";
 import { PACKING_CLASSES } from "../../../../../../shared/packingClasses";
+import FieldInfo from "../FieldInfo";
 
 interface ShippingFieldsProps {
   form: Partial<AdminProduct>;
@@ -18,30 +19,27 @@ function ShippingFields({
 }: ShippingFieldsProps) {
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">
-          Shipping and dimensions
-        </h3>
-
-        <p className="mt-1 text-xs text-gray-400">
-          Measure one complete sellable unit without the outer shipping
-          carton. Enter weight in grams and dimensions in centimetres; package
-          overhead is added by the shipping planner.
+      {Number(form.weight) > 0 && !form.weightUnit && (
+        <p role="alert" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Legacy weight unit metadata is missing. Enter the verified weight in
+          grams and complete the existing measurement verification workflow.
         </p>
-        <p className="mt-2 text-xs text-amber-200">
-          Saving measurements does not verify them. Use the verification
-          review below before shipping is enabled for this product.
-        </p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      )}
+      <div className="grid min-w-0 grid-cols-2 gap-4 lg:grid-cols-4">
         {/* Weight */}
         <div>
-          <label className="mb-2 block text-sm font-medium text-gray-300">
+          <div className="mb-2 flex items-center gap-1">
+          <label
+            htmlFor="product-weight"
+            className="text-sm font-medium text-gray-300"
+          >
             Weight (g)
           </label>
+          <FieldInfo content="Measure one complete sellable unit without the outer shipping carton. Package overhead is added later." />
+          </div>
 
           <input
+            id="product-weight"
             type="number"
             name="weightInGrams"
             min="1"
@@ -114,9 +112,13 @@ function ShippingFields({
 
       </div>
 
-      <label className="block max-w-sm text-sm font-medium text-gray-300">
-        Packaging class
+      <div className="block max-w-sm text-sm font-medium text-gray-300">
+        <div className="flex items-center gap-1">
+          <label htmlFor="product-shipping-class">Packaging class</label>
+          <FieldInfo content="Choose the product's general handling class. Central packaging profiles define the physical specifications." />
+        </div>
         <select
+          id="product-shipping-class"
           name="shippingClass"
           value={form.shippingClass ?? "light"}
           onChange={onChange}
@@ -128,11 +130,12 @@ function ShippingFields({
             </option>
           ))}
         </select>
-      </label>
+      </div>
 
       <fieldset className="space-y-2">
-        <legend className="text-sm font-medium text-gray-300">
+        <legend className="flex items-center gap-1 text-sm font-medium text-gray-300">
           Packaging type
+          <FieldInfo content="Choose the normal outer packaging type used for automatic package selection." />
         </legend>
         <div className="grid gap-3 sm:grid-cols-2">
           {[
@@ -148,7 +151,7 @@ function ShippingFields({
               description: "Rigid corrugated boxes for products needing structure or protection.",
               Icon: Box,
             },
-          ].map(({ value, title, description, Icon }) => (
+          ].map(({ value, title, Icon }) => (
             <label
               key={value}
               className={`flex cursor-pointer gap-3 rounded-xl border p-4 transition ${
@@ -178,17 +181,15 @@ function ShippingFields({
                 <span className="block text-sm font-medium text-white">
                   {title}
                 </span>
-                <span className="mt-1 block text-xs text-gray-400">
-                  {description}
-                </span>
               </span>
             </label>
           ))}
         </div>
       </fieldset>
 
-      <label className="flex cursor-pointer items-start gap-3">
+      <div className="flex cursor-pointer items-start gap-3">
         <input
+          id="pack-each-unit"
           type="checkbox"
           checked={
             form.packingPolicy?.requiresSeparatePackaging === true ||
@@ -206,13 +207,18 @@ function ShippingFields({
           }
           className="mt-0.5 h-4 w-4 accent-violet-600"
         />
-        <span className="text-sm text-gray-300">
-          Pack each product unit separately
-        </span>
-      </label>
+        <div className="flex items-center gap-1">
+          <label htmlFor="pack-each-unit" className="text-sm text-gray-300">
+            Pack each product unit separately
+          </label>
+          <FieldInfo content="Use this when each sellable unit must be packed independently instead of combining with other units." />
+        </div>
+      </div>
 
-      <p className="text-xs text-slate-400">
-        Measurement verification:{" "}
+      <p className="flex items-center gap-1 text-xs text-slate-400">
+        Measurement verification
+        <FieldInfo content="Saving measurements does not verify them. Complete the existing verification workflow before shipping is enabled." />
+        :
         <span className="font-medium text-amber-200">
           {form.shippingMeasurementVerification?.status === "verified"
             ? "Verified"

@@ -397,6 +397,12 @@ const productSchema = new mongoose.Schema(
       default: "free",
     },
 
+    packagingType: {
+      type: String,
+      enum: ["envelope", "carton"],
+      default: null,
+    },
+
     // Product Type
     isDigital: {
       type: Boolean,

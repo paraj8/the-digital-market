@@ -65,7 +65,9 @@ const normalizePackingPolicy = (
     throw new Error("Invalid packing consolidation mode.");
   }
   const compatibilityClass = normalizeCompatibilityClass(
-    input.compatibilityClass ?? previous?.compatibilityClass
+    Object.prototype.hasOwnProperty.call(input, "compatibilityClass")
+      ? input.compatibilityClass
+      : previous?.compatibilityClass
   );
   if (consolidationMode === "compatible_class" && !compatibilityClass) {
     throw new Error(

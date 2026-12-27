@@ -86,6 +86,10 @@ router.post(
   "/shipping-packaging-profiles/:id/archive",
   shippingPackagingProfileController.archiveProfile
 );
+router.post(
+  "/shipping-packaging-profiles/:id/unarchive",
+  shippingPackagingProfileController.unarchiveProfile
+);
 
 router.get(
   "/arrangements",

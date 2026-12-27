@@ -714,7 +714,7 @@ const createShippingReadinessService = ({
     const providerRuntime = getProviderRuntimeStatus(env);
     const provider = providerFactory({ env });
     const capabilities = provider.getCapabilities();
-    const [measurementReadiness, warehouseOrigins, transactions, packagingProfiles] =
+    const [measurementReadiness, warehouseOrigins, transactions, packagingProfiles, legacyProducts] =
       await Promise.all([
         auditService.getMeasurementReadinessSummary(),
         loadWarehouseOrigins(WarehouseModel),
@@ -729,7 +729,21 @@ const createShippingReadinessService = ({
               .select("isActive verificationFingerprint verifiedRevision revision")
               .lean()
           : Promise.resolve([]),
+        connection.readyState === 1 &&
+        typeof ProductModel.find === "function"
+          ? ProductModel.find({
+              "packingPolicy.consolidationMode":
+                "compatible_class",
+              "packingPolicy.compatibilityClass": {
+                $nin: [null, ""],
+              },
+            })
+              .select("_id")
+              .lean()
+          : Promise.resolve([]),
       ]);
+    const legacyPackingRules =
+      Array.isArray(legacyProducts) ? legacyProducts.length : 0;
     const rateEstimationStatus =
       providerRuntime.status === "configured" && capabilities.rateEstimation
       ? "configured"
@@ -772,6 +786,7 @@ const createShippingReadinessService = ({
         productsRequiringAttention:
           measurementReadiness.productsBlockedFromQuotePlanning,
         profilesRequiringAttention,
+        legacyPackingRules,
       },
       provider: {
         id: "delhivery",

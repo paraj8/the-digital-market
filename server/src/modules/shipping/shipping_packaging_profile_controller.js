@@ -112,6 +112,20 @@ const archiveProfile = async (req, res) => {
   }
 };
 
+const unarchiveProfile = async (req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      data: await service.unarchiveProfile(
+        req.params.id,
+        req.user?._id
+      ),
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 const listAssignedProducts = async (req, res) => {
   try {
     return res.status(200).json({
@@ -172,4 +186,5 @@ module.exports = {
   deleteProfile,
   duplicateProfile,
   archiveProfile,
+  unarchiveProfile,
 };

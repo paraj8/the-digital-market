@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertCircle,
   CircleDollarSign,
   FileText,
   Image,
@@ -29,6 +30,8 @@ import ShippingFields from "./fields/ShippingFields";
 import defaultPackingPolicy from "./packingPolicyDefaults";
 import ProductSettingsFields from "./fields/ProductSettingsFields";
 import ComplianceFields from "./fields/ComplianceFields";
+import PackingRulesFields from "./PackingRulesFields";
+import FieldInfo from "./FieldInfo";
 import ProductTagInput, {
   type ProductTagInputHandle,
 } from "./ProductTagInput";
@@ -53,10 +56,33 @@ interface ProductFormProps {
     files: File[],
     remainingExistingImages: Product["images"],
     imageOrder?: string[]
-  ) => void;
+  ) => Promise<void>;
 
   onClose: () => void;
 }
+
+type ProductTab =
+  | "general"
+  | "media"
+  | "pricing"
+  | "inventory"
+  | "variants"
+  | "shipping"
+  | "tax";
+
+const tabs: {
+  id: ProductTab;
+  label: string;
+  Icon: typeof FileText;
+}[] = [
+  { id: "general", label: "General", Icon: FileText },
+  { id: "media", label: "Media", Icon: Image },
+  { id: "pricing", label: "Pricing", Icon: CircleDollarSign },
+  { id: "inventory", label: "Inventory", Icon: Warehouse },
+  { id: "variants", label: "Variants", Icon: Layers3 },
+  { id: "shipping", label: "Shipping", Icon: Truck },
+  { id: "tax", label: "Tax & More", Icon: ReceiptText },
+];
 
 const defaultForm: Partial<AdminProduct> = {
   title: "",
@@ -139,7 +165,7 @@ const getInitialForm = (
         ? 0
         : product.weightUnit === "kg"
           ? Math.round((product.weight || 0) * 1000)
-          : Math.round((product.weight || 0) * 1000),
+          : 0,
     hasVariants:
       product.hasVariants ??
       Boolean(product.variants?.length),
@@ -151,7 +177,7 @@ const getInitialForm = (
         ? toEditorPackingPolicy(variant.packingPolicy)
         : undefined,
       weightInGrams:
-        variant.weightUnit === "kg" || variant.weight !== undefined
+        variant.weightUnit === "kg"
           ? Math.round((variant.weight || 0) * 1000)
           : 0,
     })),
@@ -189,6 +215,23 @@ function ProductForm({
   );
   const [validationError, setValidationError] =
     useState("");
+  const [packingRuleError, setPackingRuleError] =
+    useState("");
+  const [advancedPackingOpen, setAdvancedPackingOpen] =
+    useState(false);
+  const [activeTab, setActiveTab] = useState<ProductTab>("general");
+  const [invalidTabs, setInvalidTabs] = useState<Set<ProductTab>>(
+    () => new Set()
+  );
+  const tabRefs = useRef<
+    Partial<Record<ProductTab, HTMLButtonElement>>
+  >({});
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<{
+    tab: ProductTab;
+    selector: string;
+  } | null>(null);
   const tagInputRef = useRef<ProductTagInputHandle>(null);
   const packagingProfilesQuery = useQuery({
     queryKey: ["admin-shipping-packaging-profiles", "product-editor"],
@@ -217,20 +260,94 @@ function ProductForm({
         ? profile.type === "carton" && profile.geometry !== "flexible_bag"
         : false
   );
+  const compatibleProfilesForProduct = profilesForSelectedType.filter(
+    (profile) => {
+      const compatibilityClass =
+        form.packingPolicy?.compatibilityClass
+          ? String(form.packingPolicy.compatibilityClass)
+              .trim()
+              .toLowerCase()
+          : null;
+      if (
+        compatibilityClass &&
+        !profile.compatiblePackingClasses.includes(compatibilityClass)
+      ) {
+        return false;
+      }
+      const profileClasses = profile.compatiblePackingClasses
+        .map((value) => value.trim().toLowerCase())
+        .filter(Boolean);
+      return (
+        profileClasses.length === 0 ||
+        profileClasses.includes(String(form.shippingClass ?? "light"))
+      );
+    }
+  );
 
   const showValidationError = (
     message: string,
-    selector?: string
+    selector?: string,
+    tab: ProductTab = activeTab
   ) => {
     setValidationError(message);
+    setInvalidTabs((previous) => new Set(previous).add(tab));
+    setActiveTab(tab);
     if (selector) {
-      window.requestAnimationFrame(() => {
-        const element = document.querySelector<HTMLElement>(selector);
-        element?.scrollIntoView({ behavior: "smooth", block: "center" });
-        element?.focus();
-      });
+      pendingFocusRef.current = { tab, selector };
     }
   };
+
+  const showPackingRuleError = (message: string) => {
+    setPackingRuleError(message);
+    setAdvancedPackingOpen(true);
+    showValidationError(
+      message,
+      "[data-packing-rules]",
+      "shipping"
+    );
+  };
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending || pending.tab !== activeTab) return;
+    const frame = window.requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(pending.selector);
+      element?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      element?.focus();
+      pendingFocusRef.current = null;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab]);
+
+  useEffect(() => {
+    const isDesktop =
+      typeof window.matchMedia !== "function" ||
+      window.matchMedia("(min-width: 768px)").matches;
+    if (isDesktop) {
+      tabRefs.current[activeTab]?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "nearest",
+        inline: "nearest",
+      });
+      return;
+    }
+
+    if (!pendingFocusRef.current) {
+      contentRef.current?.scrollTo?.({ top: 0 });
+    }
+
+    const container = tabListRef.current;
+    const selectedTab = tabRefs.current[activeTab];
+    if (!container || !selectedTab) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const tabRect = selectedTab.getBoundingClientRect();
+    if (tabRect.left < containerRect.left) {
+      container.scrollLeft -= containerRect.left - tabRect.left;
+    } else if (tabRect.right > containerRect.right) {
+      container.scrollLeft += tabRect.right - containerRect.right;
+    }
+  }, [activeTab]);
 
   /*
    * New image files selected by the user.
@@ -402,12 +519,35 @@ function ProductForm({
    * =========================================
    */
 
-  const handleSubmit = (
+  const handleSubmit = async (
     event: FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
     if (isSubmitting) return;
     setValidationError("");
+    setInvalidTabs(new Set());
+    setPackingRuleError("");
+
+    if (!form.title?.trim()) {
+      showValidationError(
+        "Enter a product title.",
+        '[name="title"]',
+        "general"
+      );
+      return;
+    }
+    const categoryId =
+      typeof form.category === "object"
+        ? form.category?._id
+        : form.category;
+    if (!categoryId) {
+      showValidationError(
+        "Select a category.",
+        '[name="category"]',
+        "general"
+      );
+      return;
+    }
 
     if (!form.isDigital) {
       const weightInGrams = form.weightInGrams;
@@ -417,14 +557,26 @@ function ProductForm({
       ) {
         showValidationError(
           "Physical products require a positive weight in grams.",
-          '[name="weightInGrams"]'
+          '[name="weightInGrams"]',
+          "shipping"
+        );
+        return;
+      }
+
+      if (
+        form.packingPolicy?.consolidationMode === "compatible_class" &&
+        !form.packingPolicy.compatibilityClass
+      ) {
+        showPackingRuleError(
+          "This legacy packing rule requires a compatibility class. Review the existing rule before saving."
         );
         return;
       }
       if (form.packagingType !== "envelope" && form.packagingType !== "carton") {
         showValidationError(
           "Choose Envelope or Carton packaging for this physical product.",
-          '[name="packagingType"]'
+          '[name="packagingType"]',
+          "shipping"
         );
         return;
       }
@@ -451,14 +603,20 @@ function ProductForm({
             ).size !== attribute.values.length
         )
       ) {
-        setValidationError(
-          "Add unique attribute names and at least one unique value for each."
+        showValidationError(
+          "Add unique attribute names and at least one unique value for each.",
+          "[data-variant-attribute]",
+          "variants"
         );
         return;
       }
 
       if (!variants.some((variant) => variant.isActive)) {
-        setValidationError("At least one variant must be active.");
+        showValidationError(
+          "At least one variant must be active.",
+          "[data-variant-active]",
+          "variants"
+        );
         return;
       }
 
@@ -481,8 +639,10 @@ function ProductForm({
         ) ||
         new Set(combinations).size !== combinations.length
       ) {
-        setValidationError(
-          "Generate combinations again so every variant matches the current attributes."
+        showValidationError(
+          "Generate combinations again so every variant matches the current attributes.",
+          "[data-variant-attribute]",
+          "variants"
         );
         return;
       }
@@ -492,7 +652,11 @@ function ProductForm({
         .filter(Boolean);
 
       if (new Set(variantSkus).size !== variantSkus.length) {
-        setValidationError("Variant SKUs must be unique.");
+        showValidationError(
+          "Variant SKUs must be unique.",
+          "[data-variant-sku]",
+          "variants"
+        );
         return;
       }
 
@@ -511,8 +675,10 @@ function ProductForm({
       );
 
       if (invalidVariant) {
-        setValidationError(
-          "Each variant needs valid pricing and a whole-number stock quantity. Sale price cannot exceed regular price."
+        showValidationError(
+          "Each variant needs valid pricing and a whole-number stock quantity. Sale price cannot exceed regular price.",
+          "[data-variant-pricing]",
+          "variants"
         );
         return;
       }
@@ -534,7 +700,8 @@ function ProductForm({
       ) {
         showValidationError(
           "New physical variants require positive weight and dimensions.",
-          "[data-variant-shipping]"
+          "[data-variant-shipping]",
+          "variants"
         );
         return;
       }
@@ -543,8 +710,10 @@ function ProductForm({
     if (form.inventoryMode === "warehouse") {
       const assignments = form.warehouseInventory ?? [];
       if (assignments.length === 0) {
-        setValidationError(
-          "Assign at least one warehouse before enabling warehouse inventory."
+        showValidationError(
+          "Assign at least one warehouse before enabling warehouse inventory.",
+          "[data-warehouse-assignment]",
+          "inventory"
         );
         return;
       }
@@ -570,8 +739,10 @@ function ProductForm({
         ) ||
         new Set(assignmentKeys).size !== assignmentKeys.length
       ) {
-        setValidationError(
-          "Each warehouse and variant must have a unique assignment with a whole-number quantity of zero or more."
+        showValidationError(
+          "Each warehouse and variant must have a unique assignment with a whole-number quantity of zero or more.",
+          "[data-warehouse-assignment]",
+          "inventory"
         );
         return;
       }
@@ -605,23 +776,44 @@ function ProductForm({
         }
       );
       if (!variantAssignmentsAreValid) {
-        setValidationError(
-          "Every warehouse assignment must reference an existing product variant."
+        showValidationError(
+          "Every warehouse assignment must reference an existing product variant.",
+          "[data-warehouse-assignment]",
+          "inventory"
         );
         return;
       }
     }
 
     const submittedTags = tagInputRef.current?.commitPendingTag() ?? form.tags ?? [];
-    onSubmit(
-      {
-        ...form,
-        tags: submittedTags,
-      },
-      selectedFiles,
-      remainingExistingImages,
-      imageOrder
-    );
+    try {
+      await onSubmit(
+        {
+          ...form,
+          tags: submittedTags,
+        },
+        selectedFiles,
+        remainingExistingImages,
+        imageOrder
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "The product could not be saved.";
+      if (
+        message.includes("Compatible-class consolidation") ||
+        message.toLowerCase().includes("packing policy")
+      ) {
+        showPackingRuleError(message);
+        return;
+      }
+      showValidationError(
+        message,
+        undefined,
+        activeTab
+      );
+    }
   };
 
   /*
@@ -633,230 +825,335 @@ function ProductForm({
   const existingImages =
     product?.images ?? [];
 
+  const categoryId =
+    typeof form.category === "object"
+      ? form.category?._id
+      : form.category;
+  const tabIncomplete: Record<ProductTab, boolean> = {
+    general: !form.title?.trim() || !categoryId,
+    media: false,
+    pricing: !form.hasVariants && Number(form.price) <= 0,
+    inventory:
+      form.inventoryMode === "warehouse" &&
+      (form.warehouseInventory ?? []).length === 0,
+    variants:
+      Boolean(form.hasVariants) &&
+      (!(form.variantAttributes ?? []).length ||
+        !(form.variants ?? []).some((variant) => variant.isActive)),
+    shipping:
+      !form.isDigital &&
+      (Number(form.weightInGrams) <= 0 ||
+        !form.packagingType ||
+        compatibleProfilesForProduct.length === 0),
+    tax: false,
+  };
+
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-5"
+      className="flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col overflow-hidden"
     >
-      <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(250px,3fr)]">
-        <div className="min-w-0 space-y-5">
-          <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <Image size={17} className="text-violet-300" /> Product media
-            </summary>
-            <div className="mt-5">
-              <ProductImageUpload
-                existingImages={existingImages}
-                onChange={handleImagesChange}
-              />
-            </div>
-          </details>
+      <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:py-3">
+        <div className="hidden min-w-0 sm:block">
+          <h2 className="truncate text-base font-semibold text-white sm:text-lg">
+            {mode === "create"
+              ? "Add Product"
+              : product?.title || "Edit Product"}
+          </h2>
+          <div className="mt-1 flex items-center gap-2 text-xs text-gray-400">
+            {product?.sku && <span className="truncate">SKU {product.sku}</span>}
+            {mode === "edit" && (
+              <span className={product?.isActive ? "text-emerald-300" : "text-amber-300"}>
+                {product?.isActive ? "Active" : "Inactive"}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="min-w-0 flex-1 pr-3 sm:hidden">
+          <h2 className="truncate text-sm font-semibold text-white">
+            {mode === "create" ? "Add Product" : "Edit Product"}
+          </h2>
+          {mode === "edit" && product?.title && (
+            <p className="truncate text-xs text-gray-300">{product.title}</p>
+          )}
+          <div className="mt-1 flex min-w-0 items-center gap-2 text-[11px] text-gray-400">
+            {product?.sku && <span className="truncate">SKU {product.sku}</span>}
+            {mode === "edit" && (
+              <span className={product?.isActive ? "text-emerald-300" : "text-amber-300"}>
+                {product?.isActive ? "Active" : "Inactive"}
+              </span>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleClose}
+          disabled={isSubmitting}
+          aria-label="Close"
+          className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-gray-400 hover:bg-white/5 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
 
-          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <FileText size={17} className="text-violet-300" /> General information
-            </summary>
-            <div className="mt-5">
-              <BasicInfoFields
-                form={form}
-                onChange={handleChange}
-                categories={categories}
-              />
-            </div>
-          </details>
+      <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col md:flex-row">
+        <nav
+          aria-label="Product editor sections"
+          className="w-full min-w-0 shrink-0 border-b border-white/10 bg-slate-950/40 md:w-52 md:border-b-0 md:border-r"
+        >
+          <div
+            ref={tabListRef}
+            role="tablist"
+            aria-label="Product details"
+            className="flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-col md:overflow-visible"
+          >
+            {tabs.map(({ id, label, Icon }) => {
+              const isInvalid = invalidTabs.has(id);
+              const isIncomplete = tabIncomplete[id];
+              return (
+                <button
+                  key={id}
+                  ref={(element) => {
+                    if (element) tabRefs.current[id] = element;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  aria-controls={`product-tab-${id}`}
+                  onClick={() => setActiveTab(id)}
+                  className={`flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition md:min-h-12 md:w-full md:border-b-0 md:border-l-2 md:px-4 md:py-3 ${
+                    activeTab === id
+                      ? "border-violet-400 bg-violet-500/10 text-white"
+                      : "border-transparent text-gray-400 hover:bg-white/[0.04] hover:text-gray-200"
+                  }`}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{label}</span>
+                  <span
+                    aria-label={
+                      isInvalid
+                        ? "Contains validation errors"
+                        : isIncomplete
+                          ? "Incomplete"
+                          : "Complete"
+                    }
+                    className={`ml-auto h-2 w-2 rounded-full ${
+                      isInvalid
+                        ? "bg-red-400"
+                        : isIncomplete
+                          ? "bg-amber-300"
+                          : "bg-emerald-400"
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        </nav>
 
-          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <CircleDollarSign size={17} className="text-violet-300" /> Pricing and inventory
-            </summary>
-            <div className="mt-5 space-y-6">
-              {form.hasVariants ? (
-                <p className="text-xs text-gray-400">
-                  Pricing and sellable stock are managed on each variant.
-                </p>
-              ) : (
-                <PricingFields form={form} onChange={handleChange} />
-              )}
-              <InventoryFields
-                form={form}
-                warehouseModeLocked={product?.inventoryMode === "warehouse"}
-                hasVariants={Boolean(form.hasVariants)}
-                onChange={handleChange}
-              />
+        <div
+          ref={contentRef}
+          className="min-h-0 w-full min-w-0 max-w-full flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5"
+        >
+          {validationError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+            >
+              <AlertCircle size={16} className="mt-0.5 shrink-0" />
+              {validationError}
             </div>
-          </details>
-
-          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <Layers3 size={17} className="text-violet-300" /> Options and variants
-            </summary>
-            <div className="mt-5">
-              <ProductVariantsFields
-                enabled={Boolean(form.hasVariants)}
-                inventoryMode={form.inventoryMode ?? "legacy"}
-                hasWarehouseAssignments={(form.warehouseInventory ?? []).length > 0}
-                attributes={form.variantAttributes ?? []}
-                variants={form.variants ?? []}
-                basePrice={form.price ?? 0}
-                baseSalePrice={form.salePrice ?? 0}
-                baseCostPrice={form.costPrice ?? 0}
-                baseWeightInGrams={form.weightInGrams ?? 0}
-                baseLength={form.length ?? 0}
-                baseWidth={form.width ?? 0}
-                baseHeight={form.height ?? 0}
-                onEnabledChange={(hasVariants) =>
-                  setForm((previous) => ({ ...previous, hasVariants }))
-                }
-                onAttributesChange={(variantAttributes) =>
-                  setForm((previous) => ({ ...previous, variantAttributes }))
-                }
-                onVariantsChange={(variants) =>
-                  setForm((previous) => ({ ...previous, variants }))
-                }
-              />
-            </div>
-          </details>
-
-          {form.inventoryMode === "warehouse" && (
-            <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-              <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-                <Warehouse size={17} className="text-violet-300" /> Warehouse inventory
-              </summary>
-              <div className="mt-5">
-                <WarehouseInventoryFields
-                  form={form}
-                  warehouses={warehouses}
-                  isLoadingWarehouses={isLoadingWarehouses}
-                  warehouseError={warehouseError}
-                  onChange={(warehouseInventory) =>
-                    setForm((previous) => ({ ...previous, warehouseInventory }))
-                  }
-                />
-              </div>
-            </details>
           )}
 
-          <details open className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <Truck size={17} className="text-violet-300" /> Shipping and dimensions
-            </summary>
-            <div className="mt-5 space-y-5">
-              <ShippingFields form={form} onChange={handleChange} />
-              <section className="rounded-lg border border-white/10 bg-slate-950/30 p-3 text-sm">
-                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
-                  Automatic package selection
-                </p>
-                {packagingProfilesQuery.isLoading ? (
-                  <p className="mt-2 text-gray-300">
-                    Checking verified packaging availability...
-                  </p>
-                ) : packagingProfilesQuery.isError ? (
-                  <p role="alert" className="mt-2 text-amber-200">
-                    Packaging availability could not be checked. Shipping readiness will need review.
-                  </p>
-                ) : form.packagingType ? (
-                  <p className="mt-2 text-gray-200">
-                    The catalog has {profilesForSelectedType.length} active, verified{" "}
-                    {form.packagingType === "envelope" ? "Packaging Polybag" : "Corrugated Box"}{" "}
-                    profiles. Only compatible profiles are eligible for automatic selection.
-                  </p>
-                ) : (
-                  <p className="mt-2 text-amber-200">
-                    Select a packaging type. Untyped legacy products are retained for review; existing assignments are not changed here.
-                  </p>
-                )}
-              </section>
-              <details className="rounded-lg border border-white/10 bg-slate-950/20 p-3">
-                <summary className="cursor-pointer text-sm font-medium text-gray-200">
-                  Advanced Packaging Settings
-                </summary>
-                <div className="mt-3 space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="text-xs text-gray-400">
-                      Shipping charge
-                      <select
-                        name="shippingChargeType"
-                        value={form.shippingChargeType ?? "free"}
-                        onChange={handleChange}
-                        disabled={form.isDigital === true}
-                        className="product-input mt-1"
-                      >
-                        <option value="free">Free shipping</option>
-                        <option value="charge">Charge courier estimate</option>
-                      </select>
-                    </label>
-                  </div>
-                  <p className="text-xs text-gray-400">
-                    Profile assignments, verified packing policies, and special handling are managed outside the normal product listing flow.
-                  </p>
-                </div>
-              </details>
-            </div>
-          </details>
-
-          <details className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
-            <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-white">
-              <ReceiptText size={17} className="text-violet-300" /> Tax and additional information
-            </summary>
-            <div className="mt-5">
-              <ComplianceFields form={form} onChange={handleChange} />
-            </div>
-          </details>
-        </div>
-
-        <aside className="space-y-5 lg:sticky lg:top-4 lg:self-start">
-          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-            <ProductSettingsFields form={form} onChange={handleChange} />
-          </section>
-
-          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+          <div
+            id="product-tab-general"
+            role="tabpanel"
+            hidden={activeTab !== "general"}
+            className="space-y-5"
+          >
+            <BasicInfoFields
+              form={form}
+              sku={product?.sku}
+              onChange={handleChange}
+              categories={categories}
+            />
+            <ProductSettingsFields
+              section="general"
+              form={form}
+              onChange={handleChange}
+            />
             <ProductTagInput
               ref={tagInputRef}
               tags={form.tags ?? []}
               onChange={(tags) =>
-                setForm((previous) => ({
-                  ...previous,
-                  tags,
-                }))
+                setForm((previous) => ({ ...previous, tags }))
               }
             />
-          </section>
+          </div>
 
-          <section className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-            <h3 className="text-sm font-semibold text-white">Readiness checklist</h3>
-            <div className="mt-3 space-y-2 text-xs">
-              {[
-                ["Title", Boolean(form.title?.trim())],
-                ["Category", Boolean(
-                  typeof form.category === "object"
-                    ? form.category?._id
-                    : form.category
-                )],
-                ["Pricing", Number(form.price) > 0],
-                ["Physical weight", Boolean(form.isDigital || Number(form.weightInGrams) > 0)],
-                ["Active status", Boolean(form.isActive)],
-              ].map(([label, complete]) => (
-                <div key={String(label)} className="flex items-center justify-between gap-3">
-                  <span className="text-gray-400">{String(label)}</span>
-                  <span className={complete ? "text-emerald-400" : "text-amber-300"}>
-                    {complete ? "Ready" : "Needed"}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
-        </aside>
+          <div
+            id="product-tab-media"
+            role="tabpanel"
+            hidden={activeTab !== "media"}
+          >
+            <ProductImageUpload
+              existingImages={existingImages}
+              onChange={handleImagesChange}
+            />
+          </div>
+
+          <div
+            id="product-tab-pricing"
+            role="tabpanel"
+            hidden={activeTab !== "pricing"}
+          >
+            {form.hasVariants ? (
+              <p className="text-sm text-gray-400">
+                Variant pricing is managed in the Variants tab.
+              </p>
+            ) : (
+              <PricingFields form={form} onChange={handleChange} />
+            )}
+          </div>
+
+          <div
+            id="product-tab-inventory"
+            role="tabpanel"
+            hidden={activeTab !== "inventory"}
+            className="space-y-5"
+          >
+            <InventoryFields
+              form={form}
+              warehouseModeLocked={product?.inventoryMode === "warehouse"}
+              hasVariants={Boolean(form.hasVariants)}
+              onChange={handleChange}
+            />
+            {form.inventoryMode === "warehouse" && (
+              <WarehouseInventoryFields
+                form={form}
+                warehouses={warehouses}
+                isLoadingWarehouses={isLoadingWarehouses}
+                warehouseError={warehouseError}
+                onChange={(warehouseInventory) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    warehouseInventory,
+                  }))
+                }
+              />
+            )}
+          </div>
+
+          <div
+            id="product-tab-variants"
+            role="tabpanel"
+            hidden={activeTab !== "variants"}
+          >
+            <ProductVariantsFields
+              enabled={Boolean(form.hasVariants)}
+              inventoryMode={form.inventoryMode ?? "legacy"}
+              hasWarehouseAssignments={(form.warehouseInventory ?? []).length > 0}
+              attributes={form.variantAttributes ?? []}
+              variants={form.variants ?? []}
+              basePrice={form.price ?? 0}
+              baseSalePrice={form.salePrice ?? 0}
+              baseCostPrice={form.costPrice ?? 0}
+              baseWeightInGrams={form.weightInGrams ?? 0}
+              baseLength={form.length ?? 0}
+              baseWidth={form.width ?? 0}
+              baseHeight={form.height ?? 0}
+              onEnabledChange={(hasVariants) =>
+                setForm((previous) => ({ ...previous, hasVariants }))
+              }
+              onAttributesChange={(variantAttributes) =>
+                setForm((previous) => ({ ...previous, variantAttributes }))
+              }
+              onVariantsChange={(variants) =>
+                setForm((previous) => ({ ...previous, variants }))
+              }
+            />
+          </div>
+
+          <div
+            id="product-tab-shipping"
+            role="tabpanel"
+            hidden={activeTab !== "shipping"}
+            className="space-y-5"
+          >
+            <ShippingFields form={form} onChange={handleChange} />
+            <section className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2 text-sm">
+              <span className="flex items-center gap-1 text-xs font-medium text-gray-400">
+                Automatic package selection
+                <FieldInfo content="Verified compatible profiles are eligible for automatic package selection. Individual profile dimensions remain in Packaging Profiles." />
+              </span>
+              {packagingProfilesQuery.isLoading ? (
+                <p className="mt-1 text-gray-300">Checking availability...</p>
+              ) : packagingProfilesQuery.isError ? (
+                <p role="alert" className="mt-1 text-amber-200">
+                  Availability could not be checked.
+                </p>
+              ) : form.packagingType ? (
+                <p className="mt-1 text-gray-200">
+                  {compatibleProfilesForProduct.length} compatible verified profiles
+                </p>
+              ) : (
+                <p className="mt-1 text-amber-200">
+                  Select a packaging type.
+                </p>
+              )}
+            </section>
+            <details
+              open={advancedPackingOpen}
+              onToggle={(event) =>
+                setAdvancedPackingOpen(event.currentTarget.open)
+              }
+              className="rounded-lg border border-white/10 bg-white/[0.02] p-3"
+            >
+              <summary className="cursor-pointer text-sm font-medium text-gray-200">
+                Advanced packaging settings
+              </summary>
+              <div className="mt-4 space-y-4">
+                <label className="block max-w-sm text-xs text-gray-400">
+                  Shipping charge
+                  <select
+                    name="shippingChargeType"
+                    value={form.shippingChargeType ?? "free"}
+                    onChange={handleChange}
+                    disabled={form.isDigital === true}
+                    className="product-input mt-1"
+                  >
+                    <option value="free">Free shipping</option>
+                    <option value="charge">Charge courier estimate</option>
+                  </select>
+                </label>
+                <PackingRulesFields
+                  compact
+                  policy={form.packingPolicy}
+                  error={packingRuleError}
+                  onChange={(packingPolicy) => {
+                    setPackingRuleError("");
+                    setForm((previous) => ({ ...previous, packingPolicy }))
+                  }}
+                />
+              </div>
+            </details>
+          </div>
+
+          <div
+            id="product-tab-tax"
+            role="tabpanel"
+            hidden={activeTab !== "tax"}
+            className="space-y-5"
+          >
+            <ComplianceFields form={form} onChange={handleChange} />
+            <ProductSettingsFields
+              section="tax"
+              form={form}
+              onChange={handleChange}
+            />
+          </div>
+        </div>
       </div>
-
-      {validationError && (
-        <p role="alert" className="text-sm text-red-400">
-          {validationError}
-        </p>
-      )}
-
-      {/* ===================================== */}
-      {/* FORM ACTIONS */}
-      {/* ===================================== */}
 
       <ProductFormActions
         onClose={handleClose}

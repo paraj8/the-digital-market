@@ -38,12 +38,12 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
     };
 
     return (
-      <div>
+      <div className="min-w-0">
         <label className="mb-2 block text-sm font-medium text-gray-300">
           Product tags
         </label>
 
-        <div className="flex min-h-11 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] p-2 focus-within:border-violet-500">
+        <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] p-2 focus-within:border-violet-500">
           {normalizedTags.map((tag) => (
             <span
               key={tag}
@@ -99,7 +99,7 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
               if (draft.trim()) commitDraft();
             }}
             placeholder="Type a tag..."
-            className="min-h-8 min-w-[140px] flex-1 border-0 bg-transparent px-1 text-sm text-white outline-none placeholder:text-gray-500"
+            className="min-h-8 min-w-0 flex-1 basis-[120px] border-0 bg-transparent px-1 text-sm text-white outline-none placeholder:text-gray-500"
           />
 
           <button
@@ -112,9 +112,6 @@ const ProductTagInput = forwardRef<ProductTagInputHandle, ProductTagInputProps>(
           </button>
         </div>
 
-        <p className="mt-2 text-xs text-gray-500">
-          Separate tags using commas or press Enter to add a tag.
-        </p>
       </div>
     );
   }

@@ -839,7 +839,9 @@ test("profile-free packing is blocked instead of estimating unverified packaging
   assert.equal(result.packages.length, 0);
   assert.ok(
     result.blockers.some(
-      (blocker) => blocker.code === "GLOBAL_DEFAULT_PROFILE_REQUIRED"
+      (blocker) =>
+        blocker.code === "NO_COMPATIBLE_PACKAGING_PROFILE" ||
+        blocker.code === "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE"
     )
   );
 });
@@ -1002,7 +1004,9 @@ test("blocks the Jamnagar sample cart when no verified profile exists", () => {
   assert.equal(result.packages.length, 0);
   assert.ok(
     result.blockers.some(
-      (blocker) => blocker.code === "GLOBAL_DEFAULT_PROFILE_REQUIRED"
+      (blocker) =>
+        blocker.code === "NO_COMPATIBLE_PACKAGING_PROFILE" ||
+        blocker.code === "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE"
     )
   );
 });

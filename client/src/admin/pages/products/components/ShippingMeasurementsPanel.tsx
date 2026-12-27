@@ -323,26 +323,45 @@ function ShippingMeasurementsPanel({
       </div>
 
       {summary && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-9">
-          {[
-            ["Records", summary.total],
-            ["Needs review", summary.needsReview],
-            ["Verified", summary.verified],
-            ["Missing units", summary.missingWeightUnit],
-            ["Invalid units", summary.invalidWeightUnit],
-            ["Invalid weights", summary.invalidWeight],
-            ["Invalid dimensions", summary.invalidDimensions],
-            ["Fallback variants", summary.variantFallback],
-            ["Package limits", summary.packageLimit],
-          ].map(([label, count]) => (
-            <div
-              key={String(label)}
-              className="rounded-xl border border-white/10 bg-slate-900/60 p-3"
-            >
-              <p className="text-xs text-gray-400">{label}</p>
-              <p className="mt-1 text-xl font-semibold text-white">{count}</p>
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-3">
+            {[
+              ["Records", summary.total],
+              ["Needs review", summary.needsReview],
+              ["Verified", summary.verified],
+            ].map(([label, count]) => (
+              <div
+                key={String(label)}
+                className="min-w-0 rounded-xl border border-white/10 bg-slate-900/60 p-3"
+              >
+                <p className="text-xs text-gray-400">{label}</p>
+                <p className="mt-1 text-lg font-semibold text-white">{count}</p>
+              </div>
+            ))}
+          </div>
+          <details className="rounded-xl border border-white/10 bg-slate-900/40 px-3 py-2">
+            <summary className="cursor-pointer text-sm text-gray-300">
+              Secondary diagnostics
+            </summary>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {[
+                ["Missing units", summary.missingWeightUnit],
+                ["Invalid units", summary.invalidWeightUnit],
+                ["Invalid weights", summary.invalidWeight],
+                ["Invalid dimensions", summary.invalidDimensions],
+                ["Fallback variants", summary.variantFallback],
+                ["Package limits", summary.packageLimit],
+              ].map(([label, count]) => (
+                <div
+                  key={String(label)}
+                  className="min-w-0 rounded-lg border border-white/5 bg-slate-950/30 p-2"
+                >
+                  <p className="text-[11px] text-gray-400">{label}</p>
+                  <p className="mt-1 text-sm font-semibold text-white">{count}</p>
+                </div>
+              ))}
             </div>
-          ))}
+          </details>
         </div>
       )}
 
@@ -473,7 +492,7 @@ function ShippingMeasurementsPanel({
               event.preventDefault();
               saveMutation.mutate();
             }}
-            className="my-auto w-full max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-slate-950 p-4 shadow-2xl sm:p-6"
+            className="my-auto max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-white/10 bg-slate-950 p-4 shadow-2xl sm:p-6"
           >
             <div>
               <h3 id="measurement-review-title" className="text-lg font-semibold text-white">
@@ -650,7 +669,7 @@ function ShippingMeasurementsPanel({
           aria-labelledby="measurement-history-title"
           className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/70 p-3 sm:p-6"
         >
-          <section className="my-auto w-full max-w-2xl space-y-4 rounded-2xl border border-white/10 bg-slate-950 p-4 sm:p-6">
+          <section className="my-auto max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-white/10 bg-slate-950 p-4 sm:p-6">
             <h3 id="measurement-history-title" className="text-lg font-semibold text-white">
               Measurement review history
             </h3>

@@ -5,12 +5,14 @@ interface PackingRulesFieldsProps {
   policy?: AdminPackingPolicy | null;
   onChange: (policy: AdminPackingPolicy) => void;
   compact?: boolean;
+  error?: string;
 }
 
 function PackingRulesFields({
   policy,
   onChange,
   compact = false,
+  error,
 }: PackingRulesFieldsProps) {
   const value = { ...defaultPackingPolicy, ...policy };
   const update = (updates: Partial<AdminPackingPolicy>) =>
@@ -20,51 +22,22 @@ function PackingRulesFields({
       verifyPackingRules: false,
     });
 
+  const legacyCompatibilityClass =
+    value.consolidationMode === "compatible_class" &&
+    value.compatibilityClass
+      ? value.compatibilityClass
+      : null;
+
   return (
     <div
-      className={`space-y-3 rounded-lg border border-white/10 bg-slate-950/30 p-3 ${
+      className={`space-y-3 rounded-lg border bg-slate-950/30 p-3 ${
+        error ? "border-red-500/40" : "border-white/10"
+      } ${
         compact ? "" : "sm:p-4"
       }`}
       data-testid="packing-rules"
     >
-      <div>
-        <h4 className="text-sm font-medium text-white">Packing rules</h4>
-        <p className="mt-1 text-xs text-gray-400">
-          Ordinary eligible products combine by warehouse. Use separate or
-          compatibility rules only for special handling.
-        </p>
-      </div>
-
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs text-gray-400">
-          Consolidation
-          <select
-            aria-label="Packing consolidation"
-            value={value.consolidationMode}
-            onChange={(event) =>
-              update({
-                consolidationMode: event.target.value as
-                  | "combine"
-                  | "separate"
-                  | "compatible_class",
-                compatibilityClass:
-                    value.compatibilityClass,
-                measurementBasisConfirmed:
-                  event.target.value === "separate"
-                    ? false
-                    : value.measurementBasisConfirmed,
-              })
-            }
-            className="product-input mt-1"
-          >
-            <option value="combine">Combine with eligible products</option>
-            <option value="separate">Ship as separate package</option>
-            <option value="compatible_class">
-              Consolidate with compatible class
-            </option>
-          </select>
-        </label>
-
         <label className="text-xs text-gray-400">
           Permitted rotation
           <select
@@ -83,21 +56,6 @@ function PackingRulesFields({
               Allow any 90-degree orientation
             </option>
           </select>
-        </label>
-
-        <label className="text-xs text-gray-400 sm:col-span-2">
-          Required packaging compatibility class (optional)
-          <input
-            aria-label="Compatibility class"
-            type="text"
-            maxLength={64}
-            value={value.compatibilityClass ?? ""}
-            onChange={(event) =>
-              update({ compatibilityClass: event.target.value })
-            }
-            placeholder="For example: fragile or polybag"
-            className="product-input mt-1"
-          />
         </label>
 
         <label className="flex items-center gap-2 text-sm text-gray-300 sm:col-span-2">
@@ -140,6 +98,38 @@ function PackingRulesFields({
         )}
       </div>
 
+      {legacyCompatibilityClass && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 p-3">
+          <p className="text-xs leading-5 text-amber-100">
+            Legacy compatibility rule detected:{" "}
+            <strong>{legacyCompatibilityClass}</strong>. This rule is not part
+            of the normal automatic packaging workflow.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (
+                !window.confirm(
+                  "Review and convert this legacy compatibility rule to automatic consolidation? This changes packing eligibility and invalidates prior packing-rule verification."
+                )
+              ) {
+                return;
+              }
+              update({
+                consolidationMode: "combine",
+                combineWithOthers: true,
+                requiresSeparatePackaging: false,
+                compatibilityClass: null,
+                measurementBasisConfirmed: false,
+              });
+            }}
+            className="mt-2 min-h-9 rounded-lg border border-amber-300/30 px-3 text-xs font-medium text-amber-100 hover:bg-amber-500/10"
+          >
+            Review and convert legacy rule
+          </button>
+        </div>
+      )}
+
       {value.consolidationMode === "compatible_class" && (
         <label className="flex items-start gap-2 text-xs text-gray-300">
           <input
@@ -176,6 +166,11 @@ function PackingRulesFields({
         <p className="text-xs text-emerald-300">
           Previously verified rules remain eligible only while their
           measurement and policy fingerprint is unchanged.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-red-300">
+          {error}
         </p>
       )}
     </div>

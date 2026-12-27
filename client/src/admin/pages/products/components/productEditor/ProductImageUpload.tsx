@@ -110,13 +110,6 @@ function ProductImageUpload({
 
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">Product images</h3>
-        <p className="mt-1 text-xs text-gray-400">
-          Reorder images; the first image is used as the primary product image.
-        </p>
-      </div>
-
       {entries.length > 0 && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {entries.map((entry, index) => (

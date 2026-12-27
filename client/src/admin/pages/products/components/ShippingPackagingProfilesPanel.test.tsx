@@ -14,6 +14,7 @@ import {
   getShippingPackagingPolybagPresets,
   getShippingPackagingProfiles,
   updateShippingPackagingProfile,
+  unarchiveShippingPackagingProfile,
   type ShippingPackagingProfile,
 } from "../../../api/shippingPackagingProfileApi";
 
@@ -28,6 +29,7 @@ vi.mock("../../../api/shippingPackagingProfileApi", () => ({
   reassignShippingPackagingProduct: vi.fn(),
   setDefaultShippingPackagingProfile: vi.fn(),
   updateShippingPackagingProfile: vi.fn(),
+  unarchiveShippingPackagingProfile: vi.fn(),
 }));
 
 vi.mock("../../../hooks/useAdminWarehouses", () => ({
@@ -73,17 +75,13 @@ const profile: ShippingPackagingProfile = {
   status: "unverified",
 };
 
-const renderPanel = (props: {
-  assignedProfileCode?: string | null;
-  onOpenAssignedProducts?: (profileCode: string) => void;
-  onCloseAssignedProducts?: () => void;
-} = {}) => {
+const renderPanel = () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ShippingPackagingProfilesPanel {...props} />
+      <ShippingPackagingProfilesPanel />
     </QueryClientProvider>
   );
 };
@@ -166,7 +164,7 @@ describe("ShippingPackagingProfilesPanel", () => {
       Array.from((size as HTMLSelectElement).options).map(
         (option) => option.value
       )
-    ).toEqual(["6x8", "10x12", "12x16", "16x20"]);
+    ).toEqual(["", "6x8", "10x12", "12x16", "16x20"]);
     expect((screen.getByLabelText("Profile name") as HTMLInputElement).value)
       .toBe("Packaging Polybag 6 × 8 in");
     expect((screen.getByLabelText("Nominal length (cm)") as HTMLInputElement).value)
@@ -241,6 +239,27 @@ describe("ShippingPackagingProfilesPanel", () => {
         .toBe(width);
     }
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("recognizes standard dimensions and returns to Custom after manual changes", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /Add package/i }));
+    fireEvent.click(
+      await screen.findByRole("tab", { name: /Dimensions/ })
+    );
+    const size = screen.getByLabelText("Nominal polybag size");
+    const length = screen.getByLabelText("Nominal length (cm)");
+    const width = screen.getByLabelText("Nominal width (cm)");
+
+    fireEvent.change(length, { target: { value: "30.48" } });
+    fireEvent.change(width, { target: { value: "25.4" } });
+    expect((size as HTMLSelectElement).value).toBe("10x12");
+
+    fireEvent.change(width, { target: { value: "25.5" } });
+    expect((size as HTMLSelectElement).value).toBe("");
+
+    fireEvent.change(width, { target: { value: "25.4" } });
+    expect((size as HTMLSelectElement).value).toBe("10x12");
   });
 
   it("requires styled confirmation before replacing manually entered bag measurements", async () => {
@@ -319,7 +338,7 @@ describe("ShippingPackagingProfilesPanel", () => {
     });
   });
 
-  it("keeps saved dimensions intact when editing and exposes only legacy saved sizes", async () => {
+  it("initializes from saved dimensions rather than a mismatched preset label", async () => {
     const savedBag: ShippingPackagingProfile = {
       ...profile,
       code: "LEGACY-BAG",
@@ -345,18 +364,56 @@ describe("ShippingPackagingProfilesPanel", () => {
       records: [savedBag],
       pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
     });
+
     renderPanel();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
 
     expect((screen.getByLabelText("Nominal polybag size") as HTMLSelectElement).value)
-      .toBe("8x12");
+      .toBe("");
+    expect(
+      Array.from(
+        (screen.getByLabelText("Nominal polybag size") as HTMLSelectElement)
+          .options
+      ).map((option) => option.value)
+    ).toEqual(["", "6x8", "10x12", "12x16", "16x20"]);
     expect((screen.getByLabelText("Nominal length (cm)") as HTMLInputElement).value)
       .toBe("30.48");
     expect((screen.getByLabelText("Usable opening width (cm)") as HTMLInputElement).value)
       .toBe("18");
   });
 
-  it("sets a verified polybag as the reusable default for its size", async () => {
+  it("offers unarchive for archived profiles without activating them", async () => {
+    const archivedProfile: ShippingPackagingProfile = {
+      ...profile,
+      status: "archived",
+      archivedAt: "2026-01-01T00:00:00.000Z",
+      isActive: false,
+    };
+    vi.mocked(getShippingPackagingProfiles).mockResolvedValue({
+      records: [archivedProfile],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    });
+    vi.mocked(unarchiveShippingPackagingProfile).mockResolvedValue({
+      ...archivedProfile,
+      status: "verified_inactive",
+      archivedAt: null,
+      isActive: false,
+    });
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unarchive" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Unarchive profile" })
+    );
+
+    await waitFor(() =>
+      expect(unarchiveShippingPackagingProfile).toHaveBeenCalledWith(
+        archivedProfile._id
+      )
+    );
+  });
+
+  it("saves a verified polybag without creating a default assignment", async () => {
     const verifiedBag: ShippingPackagingProfile = {
       ...profile,
       code: "BAG-6X8",
@@ -384,22 +441,15 @@ describe("ShippingPackagingProfilesPanel", () => {
       records: [verifiedBag],
       pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
     });
-    vi.mocked(updateShippingPackagingProfile).mockResolvedValue({
-      ...verifiedBag,
-      isDefaultForSize: true,
-    });
+    vi.mocked(updateShippingPackagingProfile).mockResolvedValue(verifiedBag);
     renderPanel();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.click(
-      screen.getByLabelText(/Use as the default verified specification/)
-    );
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(updateShippingPackagingProfile).toHaveBeenCalledWith(
         "profile-1",
         expect.objectContaining({
-          isDefaultForSize: true,
           nominalSizePresetKey: "6x8",
           expectedRevision: 2,
         })
@@ -407,39 +457,4 @@ describe("ShippingPackagingProfilesPanel", () => {
     });
   });
 
-  it("retains assigned-product modal context and closes it through its callback", async () => {
-    vi.mocked(getShippingPackagingProfiles).mockResolvedValue({
-      records: [profile],
-      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
-    });
-    const onOpenAssignedProducts = vi.fn();
-    const onCloseAssignedProducts = vi.fn();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const rendered = render(
-      <QueryClientProvider client={queryClient}>
-        <ShippingPackagingProfilesPanel
-          onOpenAssignedProducts={onOpenAssignedProducts}
-          onCloseAssignedProducts={onCloseAssignedProducts}
-        />
-      </QueryClientProvider>
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: /View assigned products/i })
-    );
-    expect(onOpenAssignedProducts).toHaveBeenCalledWith("SMALL-BOX");
-    rendered.unmount();
-
-    renderPanel({
-      assignedProfileCode: "SMALL-BOX",
-      onOpenAssignedProducts,
-      onCloseAssignedProducts,
-    });
-    expect(
-      await screen.findByRole("heading", { name: "Products using Small box" })
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close assigned products" }));
-    expect(onCloseAssignedProducts).toHaveBeenCalledOnce();
-  });
 });

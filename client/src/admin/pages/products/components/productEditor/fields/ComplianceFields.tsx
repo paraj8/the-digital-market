@@ -16,16 +16,6 @@ function ComplianceFields({
 }: ComplianceFieldsProps) {
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">
-          Tax & Compliance
-        </h3>
-
-        <p className="mt-1 text-xs text-gray-400">
-          Add tax and regulatory information for the product.
-        </p>
-      </div>
-
       <div className="grid gap-4 sm:grid-cols-2">
         {/* HSN Code */}
         <div>

@@ -133,17 +133,11 @@ function WarehouseInventoryFields({
   const currentLegacyStock = form.legacyStock ?? 0;
 
   return (
-    <section className="space-y-4 rounded-xl border border-white/10 bg-white/[0.02] p-4">
+    <section className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-white">
-            Warehouse Inventory
-          </h3>
-          <p className="mt-1 text-xs text-gray-400">
-            Assign independent stock quantities to real, active fulfilment
-            locations.
-          </p>
-        </div>
+        <span className="text-sm text-gray-400">
+          Warehouse assignments
+        </span>
         {warehouseMode && (
           <span className="rounded-full bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-300">
             Total assigned: {totalQuantity} units
@@ -216,10 +210,11 @@ function WarehouseInventoryFields({
                   return (
                     <div
                       key={`${assignment.warehouseId}-${currentVariantKey}-${index}`}
-                      className="grid gap-3 rounded-lg border border-white/10 bg-slate-900/40 p-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_1.2fr_150px_auto]"
+                      data-warehouse-assignment
+                      className="grid min-w-0 gap-3 rounded-lg border border-white/10 bg-slate-900/40 p-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_1.2fr_150px_auto]"
                     >
                       {form.hasVariants && (
-                        <label className="text-xs text-gray-400">
+                        <label className="min-w-0 text-xs text-gray-400">
                           Product variant
                           <select
                             value={currentVariantKey}
@@ -240,7 +235,7 @@ function WarehouseInventoryFields({
                         </label>
                       )}
 
-                      <label className="text-xs text-gray-400">
+                      <label className="min-w-0 text-xs text-gray-400">
                         Warehouse
                         <select
                           value={assignment.warehouseId}
@@ -286,7 +281,7 @@ function WarehouseInventoryFields({
                         )}
                       </label>
 
-                      <label className="text-xs text-gray-400">
+                      <label className="min-w-0 text-xs text-gray-400">
                         On-hand quantity
                         <input
                           type="number"

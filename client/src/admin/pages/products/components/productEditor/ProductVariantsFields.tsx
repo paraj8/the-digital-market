@@ -6,6 +6,7 @@ import type {
 import type {
   AdminProductVariant,
 } from "./types";
+import FieldInfo from "./FieldInfo";
 
 interface ProductVariantsFieldsProps {
   enabled: boolean;
@@ -286,26 +287,12 @@ function ProductVariantsFields({
    */
 
   return (
-    <section className="space-y-4 rounded-xl border border-white/10 bg-white/[0.02] p-4">
+    <section className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-white">
-            Product Variants
-          </h3>
-
-          <p className="mt-1 text-xs text-gray-400">
-            SKU, pricing, and stock are per variant. GST,
-            shipping, inventory tracking, and backorder settings
-            remain shared; product prices are retained as catalog
-            defaults.
-          </p>
-          <p className="mt-2 text-xs text-amber-200">
-            Variant measurements override product measurements when complete.
-            Otherwise, the product fallback must be verified for this variant.
-            After saving, review each active variant in Admin &gt; Products
-            &gt; Shipping Measurements.
-          </p>
-        </div>
+        <span className="flex items-center gap-1 text-sm text-gray-300">
+          Variant measurement fallback
+          <FieldInfo content="Complete variant measurements override product measurements. Otherwise, the product fallback must be verified for that variant." />
+        </span>
 
         <label className="flex items-center gap-2 text-sm text-gray-300">
           <input
@@ -329,6 +316,7 @@ function ProductVariantsFields({
             {attributes.map((attribute, index) => (
               <div
                 key={index}
+                data-variant-attribute
                 className="grid gap-3 rounded-lg border border-white/10 p-3 sm:grid-cols-[1fr_2fr_auto]"
               >
                 <label className="text-xs text-gray-400">
@@ -484,12 +472,14 @@ function ProductVariantsFields({
                   Object.keys(variant.attributes)
                 )
               }
+              data-variant-shipping
               className="space-y-3 rounded-xl border border-white/10 p-4"
             >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+                <div className="flex min-w-0 items-center gap-3">
                   <input
                     type="checkbox"
+                    data-variant-active
                     checked={selectedVariantIndexes.includes(index)}
                     onChange={(event) =>
                       setSelectedVariantIndexes((previous) =>
@@ -501,7 +491,7 @@ function ProductVariantsFields({
                     aria-label={`Select variant ${variant.sku || index + 1}`}
                     className="h-4 w-4 accent-violet-600"
                   />
-                  <h4 className="font-medium text-white">
+                  <h4 className="min-w-0 break-words font-medium text-white">
                     {Object.entries(variant.attributes)
                       .map(([name, value]) => `${name}: ${value}`)
                       .join(" / ") ||
@@ -525,7 +515,7 @@ function ProductVariantsFields({
                 </button>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+              <div className="grid min-w-0 grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:grid-cols-2 lg:grid-cols-6">
                 {(
                   [
                     ["sku", "SKU"],
@@ -548,6 +538,10 @@ function ProductVariantsFields({
                         key === "sku"
                           ? "text"
                           : "number"
+                      }
+                      data-variant-sku={key === "sku" ? true : undefined}
+                      data-variant-pricing={
+                        key !== "sku" && key !== "stock" ? true : undefined
                       }
                       min={
                         key === "sku"
@@ -610,7 +604,17 @@ function ProductVariantsFields({
                   </div>
                 )}
 
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {variant.isActive &&
+                  Number(variant.weight) > 0 &&
+                  !variant.weightUnit && (
+                    <p role="alert" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      Legacy variant weight unit metadata is missing. Enter the
+                      verified weight in grams and complete measurement
+                      verification.
+                    </p>
+                  )}
+
+              <div className="grid min-w-0 grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:grid-cols-2 lg:grid-cols-4">
                 {([
                   ["weightInGrams", "Weight (g)", 1, 1],
                   ["length", "Length (cm)", 0, 0.01],
@@ -638,12 +642,6 @@ function ProductVariantsFields({
                 ))}
               </div>
 
-              {(variant.packagingProfileOverride === true ||
-                variant.packingPolicyOverride === true) && (
-                <p className="rounded-lg border border-amber-400/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-100">
-                  Existing variant packaging or safety overrides are preserved. Manage exceptional assignments in Packaging Management.
-                </p>
-              )}
             </div>
               );
             })}

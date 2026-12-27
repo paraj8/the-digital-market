@@ -699,7 +699,6 @@ const prepareShippingInput = (
         if (
           error instanceof ShippingError &&
           [
-            "GLOBAL_DEFAULT_PROFILE_REQUIRED",
             "NO_COMPATIBLE_PACKAGING_PROFILE",
             "PACKAGING_PROFILE_UNVERIFIED_OR_INCOMPATIBLE",
             "CARRIER_DIMENSION_LIMIT",
