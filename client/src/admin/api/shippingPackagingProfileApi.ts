@@ -261,6 +261,15 @@ export const archiveShippingPackagingProfile = async (
   return response.data.data;
 };
 
+export const unarchiveShippingPackagingProfile = async (
+  id: string
+): Promise<ShippingPackagingProfile> => {
+  const response = await api.post<ApiResponse<ShippingPackagingProfile>>(
+    `/admin/products/shipping-packaging-profiles/${id}/unarchive`
+  );
+  return response.data.data;
+};
+
 export const getAssignedPackagingProducts = async (
   id: string,
   params: { page?: number; limit?: number; search?: string } = {}

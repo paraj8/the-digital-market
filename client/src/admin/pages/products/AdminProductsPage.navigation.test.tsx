@@ -47,36 +47,7 @@ vi.mock("../../hooks/useAdminWarehouses", () => ({
 }));
 
 vi.mock("./components/ShippingPackagingProfilesPanel", () => ({
-  default: ({
-    isProductEditorOpen,
-    assignedProfileCode,
-    onOpenAssignedProducts,
-    onCloseAssignedProducts,
-    onOpenProductEditor,
-  }: {
-    isProductEditorOpen: boolean;
-    assignedProfileCode: string | null;
-    onOpenAssignedProducts: (profileCode: string) => void;
-    onCloseAssignedProducts: () => void;
-    onOpenProductEditor: (productId: string) => void;
-  }) => (
-    <section>
-      <button onClick={() => onOpenAssignedProducts("SMALL-BOX")}>
-        View assigned products
-      </button>
-      {assignedProfileCode && !isProductEditorOpen && (
-        <div role="dialog">
-          <span>Assigned profile {assignedProfileCode}</span>
-          <button onClick={() => onOpenProductEditor("product-1")}>
-            Edit assigned product
-          </button>
-          <button onClick={onCloseAssignedProducts}>
-            Close assigned products
-          </button>
-        </div>
-      )}
-    </section>
-  ),
+  default: () => <div>Packaging profiles content</div>,
 }));
 
 vi.mock("./components/ShippingMeasurementsPanel", () => ({
@@ -149,32 +120,9 @@ function renderPage(initialUrl: string) {
 afterEach(cleanup);
 
 describe("AdminProductsPage navigation", () => {
-  it("returns from the assigned-product editor to its profile modal and keeps tabs usable", () => {
+  it("keeps packaging tabs usable without legacy assignment navigation", () => {
     renderPage("/admin/products?section=shipping-packaging");
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "View assigned products" })
-    );
-    expect(screen.getByText("Assigned profile SMALL-BOX")).toBeTruthy();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Edit assigned product" })
-    );
-    expect(screen.getByRole("dialog", { name: "Product editor" })).toBeTruthy();
-    expect(screen.getByTestId("location").textContent).toContain(
-      "assignments=SMALL-BOX"
-    );
-    expect(screen.getByTestId("location").textContent).toContain(
-      "edit=product-1"
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
-    expect(screen.getByText("Assigned profile SMALL-BOX")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Product editor" })).toBeNull();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Close assigned products" })
-    );
+    expect(screen.getByText("Packaging profiles content")).toBeTruthy();
     for (const [label, expectedSection] of [
       ["Shipping Overview", "shipping-readiness"],
       ["Packaging Profiles", "shipping-packaging"],

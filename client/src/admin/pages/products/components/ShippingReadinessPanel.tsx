@@ -83,7 +83,7 @@ function ShippingReadinessPanel({
     return (
       <div className="space-y-5">
         <div className="h-10 w-64 animate-pulse rounded-lg bg-slate-900/60" />
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:grid-cols-2 xl:grid-cols-5">
           {[1, 2, 3, 4, 5].map((item) => (
             <div key={item} className="h-28 animate-pulse rounded-xl border border-white/10 bg-slate-900/40" />
           ))}
@@ -153,6 +153,18 @@ function ShippingReadinessPanel({
       description: "Verify their dimensions and packing constraints before activation.",
       action: "Manage packages",
       section: "shipping-packaging",
+    });
+  }
+  if (((overview as typeof overview & { legacyPackingRules?: number }).legacyPackingRules ?? 0) > 0) {
+    const legacyCount =
+      (overview as typeof overview & { legacyPackingRules?: number })
+        .legacyPackingRules;
+    issues.push({
+      title: `${legacyCount} products use legacy compatibility packing rules`,
+      description:
+        "Review these products and convert the rule to automatic consolidation unless a restrictive legacy rule is still required.",
+      action: "Review shipping measurements",
+      section: "shipping-measurements",
     });
   }
   if (overview.readyWarehouses < overview.totalWarehouses) {
@@ -228,15 +240,15 @@ function ShippingReadinessPanel({
         </button>
       </header>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" aria-label="Shipping summary">
+      <section className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 sm:grid-cols-2 xl:grid-cols-5" aria-label="Shipping summary">
         {summaryCards.map((card) => (
-          <article key={card.title} className={`rounded-xl border p-4 ${toneClasses[card.tone]}`}>
+          <article key={card.title} className={`min-w-0 rounded-xl border p-3 sm:p-4 ${toneClasses[card.tone]}`}>
             <div className="flex items-center justify-between gap-2">
               <card.icon size={20} />
               <CheckCircle2 size={16} className={card.tone === "emerald" ? "opacity-100" : "opacity-30"} />
             </div>
-            <p className="mt-3 text-xs text-gray-400">{card.title}</p>
-            <p className="mt-1 text-xl font-semibold text-white">{card.value}</p>
+            <p className="mt-2 text-xs text-gray-400 sm:mt-3">{card.title}</p>
+            <p className="mt-1 break-words text-lg font-semibold text-white sm:text-xl">{card.value}</p>
             <p className="mt-1 text-xs text-gray-400">{card.detail}</p>
           </article>
         ))}

@@ -49,14 +49,12 @@ const resolveEffectivePackagingConfiguration = ({
       ? String(product.packagingProfileId)
       : null;
   const explicitProfileId = variantProfileId || productProfileId;
-  const defaultProfile =
-    profiles.find((profile) => profile?.isDefault === true) || null;
   const profile = explicitProfileId
     ? profiles.find(
         (candidate) =>
           String(candidate._id || candidate.id) === explicitProfileId
       ) || null
-    : defaultProfile;
+    : null;
   const policy = getEffectivePackingPolicy(product, variant);
   const packagingType =
     product?.packagingType || packagingTypeFromProfile(profile);
@@ -74,9 +72,7 @@ const resolveEffectivePackagingConfiguration = ({
       ? "variant_override"
       : productProfileId
         ? "product_override"
-        : variantOverridesProfile
-          ? "variant_default"
-          : "global_default",
+        : "automatic",
     isVerified: verified,
     packagingType,
     isCompatible: Boolean(

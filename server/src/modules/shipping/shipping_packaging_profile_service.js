@@ -1631,6 +1631,37 @@ const createShippingPackagingProfileService = (options = {}) => {
     return shapeProfile(updated);
   };
 
+  const unarchiveProfile = async (id, adminUserId) => {
+    if (!mongoose.isValidObjectId(String(id))) {
+      throw createProfileError("Packaging profile ID is invalid.");
+    }
+    if (!mongoose.isValidObjectId(String(adminUserId))) {
+      throw createProfileError(
+        "An authenticated administrator is required to unarchive a profile.",
+        401,
+        "SHIPPING_PACKAGING_ADMIN_REQUIRED"
+      );
+    }
+    const updated = await ProfileModel.findOneAndUpdate(
+      { _id: id, archivedAt: { $ne: null } },
+      {
+        $set: {
+          isActive: false,
+          archivedAt: null,
+          archivedBy: null,
+        },
+      },
+      { new: true, runValidators: true }
+    );
+    if (!updated) {
+      throw createProfileError(
+        "Packaging profile was not found or is not archived.",
+        404
+      );
+    }
+    return shapeProfile(updated);
+  };
+
   return {
     listProfiles,
     listVerifiedSpecifications,
@@ -1644,6 +1675,7 @@ const createShippingPackagingProfileService = (options = {}) => {
     deleteProfile,
     duplicateProfile,
     archiveProfile,
+    unarchiveProfile,
   };
 };
 

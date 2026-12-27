@@ -66,6 +66,46 @@ test("packing-rule edits invalidate the existing verification fingerprint", () =
   assert.equal(isPackingPolicyVerified(changed, measurements), false);
 });
 
+test("maps separate-packing boolean to the existing backend mode", () => {
+  const separate = normalizePackingPolicy({
+    requiresSeparatePackaging: true,
+    combineWithOthers: false,
+    consolidationMode: "combine",
+  });
+
+  test("explicitly clears a previous legacy compatibility class", () => {
+    const changed = normalizePackingPolicy(
+      {
+        consolidationMode: "combine",
+        combineWithOthers: true,
+        requiresSeparatePackaging: false,
+        compatibilityClass: null,
+      },
+      {
+        previous: {
+          consolidationMode: "compatible_class",
+          compatibilityClass: "poly",
+        },
+      }
+    );
+
+    assert.equal(changed.consolidationMode, "combine");
+    assert.equal(changed.compatibilityClass, null);
+  });
+  const automatic = normalizePackingPolicy({
+    requiresSeparatePackaging: false,
+    combineWithOthers: true,
+    consolidationMode: "separate",
+  });
+
+  assert.equal(separate.consolidationMode, "separate");
+  assert.equal(separate.requiresSeparatePackaging, true);
+  assert.equal(separate.combineWithOthers, false);
+  assert.equal(automatic.consolidationMode, "combine");
+  assert.equal(automatic.requiresSeparatePackaging, false);
+  assert.equal(automatic.combineWithOthers, true);
+});
+
 test("changing measured dimensions invalidates product packing verification", () => {
   const original = normalizePackingPolicy(
     {

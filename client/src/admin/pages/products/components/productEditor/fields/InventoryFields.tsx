@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "react";
 import type { AdminProduct } from "../types";
+import FieldInfo from "../FieldInfo";
 
 interface InventoryFieldsProps {
   form: Partial<AdminProduct>;
@@ -21,18 +22,11 @@ function InventoryFields({
   const warehouseMode = form.inventoryMode === "warehouse";
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">
-          Inventory
-        </h3>
-
-        <p className="mt-1 text-xs text-gray-400">
-          Select legacy stock or stock tracked by fulfilment location.
-        </p>
-      </div>
-
       <label className="block max-w-sm text-sm font-medium text-gray-300">
-        Inventory source
+        <span className="flex items-center gap-1">
+          Inventory source
+          <FieldInfo content="Choose product-level legacy stock or stock tracked by fulfilment location." />
+        </span>
         <select
           name="inventoryMode"
           value={form.inventoryMode ?? "legacy"}
@@ -83,6 +77,10 @@ function InventoryFields({
 
         {warehouseMode && (
           <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-3 text-sm text-gray-300">
+            <span className="flex items-center gap-1">
+              Legacy inventory
+              <FieldInfo content="Existing product-level stock is retained separately and is not automatically moved into a warehouse." />
+            </span>
             Warehouse-managed stock is calculated from active warehouse
             assignments. Existing product-level stock is preserved separately and
             is not automatically moved into a warehouse.

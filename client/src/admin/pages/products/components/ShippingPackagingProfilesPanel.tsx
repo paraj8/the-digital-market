@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -11,16 +12,19 @@ import {
   Archive,
   AlertTriangle,
   Box,
+  BadgeCheck,
   CheckCircle2,
   Copy,
   Edit3,
+  FileText,
   Layers3,
   Mail,
+  MoreHorizontal,
   PackagePlus,
   Ruler,
   Scale,
   Search,
-  Star,
+  Settings2,
   Trash2,
   Warehouse,
   X,
@@ -31,12 +35,10 @@ import {
   createShippingPackagingProfile,
   deleteShippingPackagingProfile,
   duplicateShippingPackagingProfile,
-  getAssignedPackagingProducts,
   getShippingPackagingPolybagPresets,
   getShippingPackagingProfiles,
-  reassignShippingPackagingProduct,
-  setDefaultShippingPackagingProfile,
   updateShippingPackagingProfile,
+  unarchiveShippingPackagingProfile,
   verifyShippingPackagingProfile,
   type PackingRotationPolicy,
   type PackagingProfileType,
@@ -45,6 +47,7 @@ import {
   type ShippingPackagingProfileInput,
 } from "../../../api/shippingPackagingProfileApi";
 import { useAllActiveAdminWarehouses } from "../../../hooks/useAdminWarehouses";
+import FieldInfo from "./productEditor/FieldInfo";
 import {
   isPackingClassValue,
   PACKING_CLASSES,
@@ -102,6 +105,11 @@ const exactGrams = (kg: number | null | undefined) => {
     : String(Number(grams.toFixed(3)));
 };
 
+const formatGrams = (kg: number | null | undefined) =>
+  kg === null || kg === undefined
+    ? "Not set"
+    : `${exactGrams(kg)} g`;
+
 const optionalFormNumber = (value: string) =>
   value.trim() ? Number(value) : undefined;
 const formValue = (value: number | null | undefined) =>
@@ -150,7 +158,10 @@ const profileToForm = (profile: ProfileFormSource): typeof emptyForm => ({
   name: profile.name,
   type: profile.type,
   geometry: profile.geometry ?? "rigid",
-  polybagPresetKey: profile.nominalSizePresetKey ?? "",
+  polybagPresetKey: matchPolybagPresetKey(
+    profile.nominalDimensionsCm?.lengthCm,
+    profile.nominalDimensionsCm?.widthCm
+  ),
   nominalLength: formValue(profile.nominalDimensionsCm?.lengthCm),
   nominalWidth: formValue(profile.nominalDimensionsCm?.widthCm),
   internalLength: formValue(profile.internalDimensionsCm?.lengthCm),
@@ -234,6 +245,46 @@ const verificationRelevantFields = new Set<string>([
 
 type ProfileForm = typeof emptyForm;
 type ProfileFormField = keyof ProfileForm;
+
+type PackagingEditorTab =
+  | "general"
+  | "dimensions"
+  | "compatibility"
+  | "advanced"
+  | "verification";
+
+const packagingEditorTabs: {
+  id: PackagingEditorTab;
+  label: string;
+  Icon: typeof FileText;
+}[] = [
+  { id: "general", label: "General", Icon: FileText },
+  { id: "dimensions", label: "Dimensions", Icon: Ruler },
+  { id: "compatibility", label: "Compatibility", Icon: Layers3 },
+  { id: "advanced", label: "Advanced", Icon: Settings2 },
+  { id: "verification", label: "Verification", Icon: BadgeCheck },
+];
+
+const matchPolybagPresetKey = (
+  length: string | number | null | undefined,
+  width: string | number | null | undefined
+): PolybagPresetKey | "" => {
+  const lengthValue = Number(length);
+  const widthValue = Number(width);
+  if (!Number.isFinite(lengthValue) || !Number.isFinite(widthValue)) {
+    return "";
+  }
+  const preset = STANDARD_POLYBAG_PRESETS.find(
+    ({ nominalDimensionsCm }) =>
+      Math.abs(
+        lengthValue - nominalDimensionsCm.lengthCm
+      ) <= 0.005 &&
+      Math.abs(
+        widthValue - nominalDimensionsCm.widthCm
+      ) <= 0.005
+  );
+  return (preset?.key as PolybagPresetKey | undefined) ?? "";
+};
 
 const measuredValuesWouldBeReplaced = (
   current: ProfileForm,
@@ -325,19 +376,7 @@ const statusClass = (profile: ShippingPackagingProfile) => {
   return "border-violet-500/30 bg-violet-500/10 text-violet-200";
 };
 
-function ShippingPackagingProfilesPanel({
-  isProductEditorOpen = false,
-  assignedProfileCode,
-  onOpenAssignedProducts,
-  onCloseAssignedProducts,
-  onOpenProductEditor,
-}: {
-  isProductEditorOpen?: boolean;
-  assignedProfileCode?: string | null;
-  onOpenAssignedProducts?: (profileCode: string) => void;
-  onCloseAssignedProducts?: () => void;
-  onOpenProductEditor?: (productId: string) => void;
-}) {
+function ShippingPackagingProfilesPanel() {
   const queryClient = useQueryClient();
   const [profilePage, setProfilePage] = useState(1);
   const [searchDraft, setSearchDraft] = useState("");
@@ -355,6 +394,12 @@ function ShippingPackagingProfilesPanel({
   const [nameCustomized, setNameCustomized] = useState(false);
   const [codeCustomized, setCodeCustomized] = useState(false);
   const [editorChanged, setEditorChanged] = useState(false);
+  const [editorTab, setEditorTab] =
+    useState<PackagingEditorTab>("general");
+  const editorTabListRef = useRef<HTMLDivElement>(null);
+  const editorTabRefs = useRef<
+    Partial<Record<PackagingEditorTab, HTMLButtonElement>>
+  >({});
   const [formErrors, setFormErrors] = useState<
     Partial<Record<ProfileFormField, string>>
   >({});
@@ -367,16 +412,49 @@ function ShippingPackagingProfilesPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [notice, setNotice] = useState("");
-  const [localViewingAssignments, setLocalViewingAssignments] =
-    useState<ShippingPackagingProfile | null>(null);
-  const [assignedPage, setAssignedPage] = useState(1);
-  const [assignedSearchDraft, setAssignedSearchDraft] = useState("");
-  const [assignedSearch, setAssignedSearch] = useState("");
-  const [assignmentTargets, setAssignmentTargets] =
-    useState<Record<string, string>>({});
   const [deleting, setDeleting] =
     useState<ShippingPackagingProfile | null>(null);
-  const [replacementDefaultId, setReplacementDefaultId] = useState("");
+  const [openProfileMenuId, setOpenProfileMenuId] =
+    useState<string | null>(null);
+
+  useEffect(() => {
+    const container = editorTabListRef.current;
+    const selectedTab = editorTabRefs.current[editorTab];
+    if (!container || !selectedTab) return;
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(min-width: 768px)").matches
+    ) {
+      return;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const tabRect = selectedTab.getBoundingClientRect();
+    if (tabRect.left < containerRect.left) {
+      container.scrollLeft -= containerRect.left - tabRect.left;
+    } else if (tabRect.right > containerRect.right) {
+      container.scrollLeft += tabRect.right - containerRect.right;
+    }
+  }, [editorTab]);
+
+  useEffect(() => {
+    if (!openProfileMenuId) return;
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Element;
+      if (!target.closest("[data-profile-menu]")) {
+        setOpenProfileMenuId(null);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenProfileMenuId(null);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [openProfileMenuId]);
 
   const warehousesQuery = useAllActiveAdminWarehouses();
   const warehouses = useMemo(() => warehousesQuery.data ?? [], [warehousesQuery.data]);
@@ -403,57 +481,6 @@ function ShippingPackagingProfilesPanel({
     queryFn: getShippingPackagingPolybagPresets,
     retry: false,
   });
-  const eligibleProfileQuery = useQuery({
-    queryKey: ["admin-shipping-packaging-profiles", "reassignment-targets"],
-    queryFn: () =>
-      getShippingPackagingProfiles({
-        page: 1,
-        limit: 100,
-        status: "active",
-      }),
-    retry: false,
-  });
-  const assignmentProfileQuery = useQuery({
-    queryKey: [
-      "admin-shipping-packaging-profiles",
-      "assignment-context",
-      assignedProfileCode,
-    ],
-    queryFn: () =>
-      getShippingPackagingProfiles({
-        page: 1,
-        limit: 100,
-        search: assignedProfileCode!,
-        status: "all",
-      }),
-    enabled: Boolean(assignedProfileCode && onOpenAssignedProducts),
-    retry: false,
-  });
-  const viewingAssignments = onOpenAssignedProducts
-    ? assignedProfileCode
-      ? localViewingAssignments?.code === assignedProfileCode
-        ? localViewingAssignments
-        : assignmentProfileQuery.data?.records.find(
-            (profile) => profile.code === assignedProfileCode
-          ) ?? null
-      : null
-    : localViewingAssignments;
-  const assignedQuery = useQuery({
-    queryKey: [
-      "admin-shipping-packaging-profile-assignments",
-      viewingAssignments?._id,
-      assignedPage,
-      assignedSearch,
-    ],
-    queryFn: () =>
-      getAssignedPackagingProducts(viewingAssignments!._id, {
-        page: assignedPage,
-        limit: PAGE_SIZE,
-        search: assignedSearch,
-      }),
-    enabled: Boolean(viewingAssignments),
-    retry: false,
-  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -462,13 +489,6 @@ function ShippingPackagingProfilesPanel({
     }, 250);
     return () => window.clearTimeout(timer);
   }, [searchDraft]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setAssignedSearch(assignedSearchDraft.trim());
-      setAssignedPage(1);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [assignedSearchDraft]);
 
   const refresh = async () =>
     queryClient.invalidateQueries({ queryKey: ["admin-shipping-packaging-profiles"] });
@@ -519,9 +539,10 @@ function ShippingPackagingProfilesPanel({
   });
 
   const lifecycleMutation = useMutation({
-    mutationFn: async ({ action, profile }: { action: "activate" | "deactivate" | "archive" | "duplicate"; profile: ShippingPackagingProfile }) => {
+    mutationFn: async ({ action, profile }: { action: "activate" | "deactivate" | "archive" | "unarchive" | "duplicate"; profile: ShippingPackagingProfile }) => {
       if (action === "duplicate") return duplicateShippingPackagingProfile(profile._id);
       if (action === "archive") return archiveShippingPackagingProfile(profile._id);
+      if (action === "unarchive") return unarchiveShippingPackagingProfile(profile._id);
       const nextForm = { ...profileToForm(profile), isActive: action === "activate" };
       return updateShippingPackagingProfile(profile._id, {
         ...formToInput(nextForm),
@@ -534,61 +555,23 @@ function ShippingPackagingProfilesPanel({
     },
     onError: (error) => setNotice(getErrorMessage(error)),
   });
-  const defaultMutation = useMutation({
-    mutationFn: setDefaultShippingPackagingProfile,
-    onSuccess: async (profile) => {
-      setNotice(`${profile.code} is now the global default profile.`);
-      await refresh();
-    },
-    onError: (error) => setNotice(getErrorMessage(error)),
-  });
-  const reassignmentMutation = useMutation({
-    mutationFn: ({
-      sourceId,
-      assignment,
-    }: {
-      sourceId: string;
-      assignment: Parameters<typeof reassignShippingPackagingProduct>[1];
-    }) => reassignShippingPackagingProduct(sourceId, assignment),
-    onSuccess: async () => {
-      setAssignmentTargets({});
-      setNotice("Packaging assignment updated. Applicable unconsumed quotes were expired.");
-      await Promise.all([
-        refresh(),
-        queryClient.invalidateQueries({
-          queryKey: ["admin-shipping-packaging-profile-assignments"],
-        }),
-      ]);
-    },
-    onError: (error) => setNotice(getErrorMessage(error)),
-  });
   const deleteMutation = useMutation({
     mutationFn: async ({
       profile,
-      replacementId,
     }: {
       profile: ShippingPackagingProfile;
-      replacementId: string;
-    }) => {
-      return deleteShippingPackagingProfile(
-        profile._id,
-        profile.isDefault ? replacementId : undefined
-      );
-    },
-    onSuccess: async (_result, variables) => {
+    }) => deleteShippingPackagingProfile(profile._id),
+    onSuccess: async () => {
       setDeleting(null);
-      setReplacementDefaultId("");
-      setNotice(`${variables.profile.code} was deleted.`);
       await refresh();
     },
-    onError: (error, variables) => {
+    onError: (error) => {
       setNotice(getErrorMessage(error));
       if (
         isAxiosError<{ code?: string }>(error) &&
         error.response?.data?.code === "SHIPPING_PACKAGING_PROFILE_IN_USE"
       ) {
         setDeleting(null);
-        openAssignments(variables.profile);
       }
     },
   });
@@ -612,7 +595,10 @@ function ShippingPackagingProfilesPanel({
       }
       if (key === "code") setCodeCustomized(true);
       if (key === "nominalLength" || key === "nominalWidth") {
-        next.polybagPresetKey = "";
+        next.polybagPresetKey = matchPolybagPresetKey(
+          next.nominalLength,
+          next.nominalWidth
+        );
       }
       if (verificationRelevantFields.has(String(key))) {
         next.isDefaultForSize = false;
@@ -849,6 +835,40 @@ function ShippingPackagingProfilesPanel({
       }
     }
     setFormErrors(errors);
+    const firstError = Object.keys(errors)[0] as
+      | ProfileFormField
+      | undefined;
+    if (firstError) {
+      const tab: PackagingEditorTab =
+        firstError === "name" || firstError === "code"
+          ? "general"
+          : measuredFields.includes(
+              firstError as (typeof measuredFields)[number]
+            )
+            ? "dimensions"
+            : firstError === "warehouseIds" ||
+                firstError === "compatibleClasses"
+              ? "compatibility"
+              : "advanced";
+      setEditorTab(tab);
+      window.requestAnimationFrame(() => {
+        const selector =
+          firstError === "name"
+            ? '[aria-label="Profile name"]'
+            : firstError === "code"
+              ? '[aria-label="Profile code"]'
+              : firstError === "nominalLength"
+                ? '[aria-label="Nominal length (cm)"]'
+                : firstError === "nominalWidth"
+                  ? '[aria-label="Nominal width (cm)"]'
+                  : firstError === "emptyWeightGrams"
+                    ? '[aria-label="Empty packaging weight (g)"]'
+                    : firstError === "payloadWeightGrams"
+                      ? '[aria-label="Maximum payload weight (g)"]'
+                      : `#package-editor-${tab} input`;
+        document.querySelector<HTMLElement>(selector)?.focus();
+      });
+    }
     if (
       ["code", "usableOpeningWidth", "usableBagLength", "sealingAllowance",
         "maximumFillThickness", "maximumGirth", "externalAllowanceLength",
@@ -936,6 +956,7 @@ function ShippingPackagingProfilesPanel({
     setEditorChanged(false);
     setFormErrors({});
     setEditorConfirmation(null);
+    setEditorTab("general");
     setAdvancedOpen(false);
     setNotice(
       presetLoadError
@@ -955,6 +976,7 @@ function ShippingPackagingProfilesPanel({
     setEditorChanged(false);
     setFormErrors({});
     setEditorConfirmation(null);
+    setEditorTab("general");
     setAdvancedOpen(
       profile.geometry === "flexible_bag" &&
         [
@@ -994,61 +1016,19 @@ function ShippingPackagingProfilesPanel({
     });
   };
 
-  const openAssignments = (profile: ShippingPackagingProfile) => {
-    setLocalViewingAssignments(profile);
-    setAssignedPage(1);
-    setAssignedSearch("");
-    setAssignedSearchDraft("");
-    setAssignmentTargets({});
-    onOpenAssignedProducts?.(profile.code);
-  };
-  const closeAssignments = () => {
-    setLocalViewingAssignments(null);
-    onCloseAssignedProducts?.();
-  };
-  const assignmentKey = (record: {
-    productId: string;
-    variantId: string | null;
-    assignmentType: string;
-  }) =>
-    `${record.productId}:${record.variantId || "product"}:${record.assignmentType}`;
-  const reassign = (
-    record: NonNullable<typeof assignedQuery.data>["records"][number]
-  ) => {
-    if (!viewingAssignments) return;
-    const key = assignmentKey(record);
-    const targetProfileId = assignmentTargets[key] || null;
-    reassignmentMutation.mutate({
-      sourceId: viewingAssignments._id,
-      assignment: {
-        productId: record.productId,
-        variantId: record.variantId,
-        assignmentType: record.assignmentType,
-        targetProfileId,
-      },
-    });
-  };
   const beginDelete = (profile: ShippingPackagingProfile) => {
     setEditorConfirmation({
       title: `Delete ${profile.code}?`,
-      description: profile.isDefault
-        ? "First select another global default. Direct product assignments must be reassigned."
-        : "Direct product assignments must be reassigned before this profile can be deleted.",
+      description:
+        "Historical orders, completed quotes, and shipment snapshots will remain unchanged. Deletion is allowed only if no protected dependencies remain.",
       confirmLabel: "Continue to delete",
       action: () => {
         setDeleting(profile);
-        setReplacementDefaultId("");
       },
     });
   };
 
   const records = profileQuery.data?.records ?? [];
-  const eligibleTargets = (eligibleProfileQuery.data?.records ?? []).filter(
-    (profile) =>
-      profile.isActive &&
-      profile.isVerified &&
-      !profile.archivedAt
-  );
   const total = profileQuery.data?.pagination.total ?? 0;
   const activeCount = records.filter((record) => record.isActive).length;
   const attentionCount = records.filter((record) =>
@@ -1059,6 +1039,10 @@ function ShippingPackagingProfilesPanel({
   const formUnchanged =
     editing !== null &&
     isProfileFormUnchanged(form, profileToForm(editing));
+  const activeFilterCount =
+    (status !== "all" ? 1 : 0) +
+    (type ? 1 : 0) +
+    (warehouseFilter ? 1 : 0);
 
   return (
     <div className="space-y-5">
@@ -1069,7 +1053,7 @@ function ShippingPackagingProfilesPanel({
             Configure corrugated boxes and packaging polybags for automatic package selection.
           </p>
         </div>
-        <button type="button" onClick={beginCreate} className="min-h-11 rounded-lg bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500">
+        <button type="button" onClick={beginCreate} className="min-h-11 w-full rounded-lg bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 sm:w-auto">
           <span className="flex items-center gap-2"><PackagePlus size={17} /> Add package</span>
         </button>
       </header>
@@ -1077,18 +1061,7 @@ function ShippingPackagingProfilesPanel({
       {notice && (
         <p role="status" className="rounded-lg border border-white/10 bg-slate-900/60 p-3 text-sm text-gray-200">{notice}</p>
       )}
-      {assignedProfileCode &&
-        onOpenAssignedProducts &&
-        (assignmentProfileQuery.isError ||
-          (assignmentProfileQuery.isSuccess && !viewingAssignments)) && (
-          <p role="alert" className="rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-200">
-            {assignmentProfileQuery.isError
-              ? getErrorMessage(assignmentProfileQuery.error)
-              : `Packaging profile ${assignedProfileCode} could not be found.`}
-          </p>
-        )}
-
-      <section className="grid gap-3 sm:grid-cols-3" aria-label="Packaging profile summary">
+      <section className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-3 sm:gap-3" aria-label="Packaging profile summary">
         <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4"><div className="rounded-lg bg-white/5 p-2 text-violet-300"><Box size={18} /></div><div><p className="text-xs text-gray-400">Total</p><p className="mt-1 text-xl font-semibold text-white">{total}</p></div></div>
         <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4"><div className="rounded-lg bg-white/5 p-2 text-violet-300"><CheckCircle2 size={18} /></div><div><p className="text-xs text-gray-400">Active</p><p className="mt-1 text-xl font-semibold text-white">{activeCount}</p></div></div>
         <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-4"><div className="rounded-lg bg-white/5 p-2 text-violet-300"><XCircle size={18} /></div><div><p className="text-xs text-gray-400">Needs attention</p><p className="mt-1 text-xl font-semibold text-white">{attentionCount}</p></div></div>
@@ -1100,21 +1073,84 @@ function ShippingPackagingProfilesPanel({
           <Search size={15} className="absolute bottom-3 left-3 text-gray-500" />
           <input aria-label="Search profiles" type="search" value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} className="product-input mt-1 pl-9" placeholder="Name or code" />
         </label>
-        <label className="text-xs text-gray-400">Status
+        <label className="hidden text-xs text-gray-400 sm:block">Status
           <select aria-label="Profile status filter" value={status} onChange={(event) => { setStatus(event.target.value as typeof status); setProfilePage(1); }} className="product-input mt-1">
             <option value="all">All profiles</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="verified">Verified</option><option value="unverified">Unverified</option><option value="needs_reverification">Needs re-verification</option><option value="archived">Archived</option>
           </select>
         </label>
-        <label className="text-xs text-gray-400">Type
+        <label className="hidden text-xs text-gray-400 sm:block">Type
           <select aria-label="Profile type filter" value={type} onChange={(event) => { setType(event.target.value as PackagingProfileType | ""); setProfilePage(1); }} className="product-input mt-1">
             <option value="">All types</option><option value="carton">Corrugated box</option><option value="courier_bag">Packaging polybag</option><option value="other">Legacy package type</option>
           </select>
         </label>
-        <label className="text-xs text-gray-400">Warehouse
+        <label className="hidden text-xs text-gray-400 sm:block">Warehouse
           <select aria-label="Warehouse profile filter" value={warehouseFilter} onChange={(event) => { setWarehouseFilter(event.target.value); setProfilePage(1); }} className="product-input mt-1">
             <option value="">All warehouses</option>{warehouses.map((warehouse) => <option key={warehouse._id} value={warehouse._id}>{warehouse.name}</option>)}
           </select>
         </label>
+        <details className="rounded-lg border border-white/10 bg-slate-950/30 p-3 sm:hidden">
+          <summary className="cursor-pointer text-sm text-gray-300">
+            Filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}
+          </summary>
+          <div className="mt-3 space-y-3">
+            <label className="block text-xs text-gray-400">
+              Status
+              <select
+                aria-label="Mobile profile status filter"
+                value={status}
+                onChange={(event) => {
+                  setStatus(event.target.value as typeof status);
+                  setProfilePage(1);
+                }}
+                className="product-input mt-1"
+              >
+                <option value="all">All profiles</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+                <option value="verified">Verified</option>
+                <option value="unverified">Unverified</option>
+                <option value="needs_reverification">Needs re-verification</option>
+                <option value="archived">Archived</option>
+              </select>
+            </label>
+            <label className="block text-xs text-gray-400">
+              Type
+              <select
+                aria-label="Mobile profile type filter"
+                value={type}
+                onChange={(event) => {
+                  setType(event.target.value as PackagingProfileType | "");
+                  setProfilePage(1);
+                }}
+                className="product-input mt-1"
+              >
+                <option value="">All types</option>
+                <option value="carton">Corrugated box</option>
+                <option value="courier_bag">Packaging polybag</option>
+                <option value="other">Legacy package type</option>
+              </select>
+            </label>
+            <label className="block text-xs text-gray-400">
+              Warehouse
+              <select
+                aria-label="Mobile warehouse profile filter"
+                value={warehouseFilter}
+                onChange={(event) => {
+                  setWarehouseFilter(event.target.value);
+                  setProfilePage(1);
+                }}
+                className="product-input mt-1"
+              >
+                <option value="">All warehouses</option>
+                {warehouses.map((warehouse) => (
+                  <option key={warehouse._id} value={warehouse._id}>
+                    {warehouse.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </details>
       </section>
 
       {profileQuery.isLoading ? (
@@ -1128,12 +1164,13 @@ function ShippingPackagingProfilesPanel({
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {records.map((profile) => (
-            <article key={profile._id} data-testid="shipping-packaging-profile" className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+            <article key={profile._id} data-testid="shipping-packaging-profile" className="min-w-0 max-w-full rounded-xl border border-white/10 bg-slate-900/60 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 items-start gap-3">
                   <div className="rounded-lg border border-white/10 bg-slate-950/40 p-2.5 text-violet-300">{profile.type === "carton" ? <Box size={20} /> : <Layers3 size={20} />}</div>
                   <div className="min-w-0">
-                    <h2 className="truncate font-semibold text-white">{profile.name} ({profile.code})</h2>
+                    <h2 className="break-words font-semibold text-white">{profile.name}</h2>
+                    <p className="mt-1 break-all text-xs text-gray-500">{profile.code}</p>
                     <p className="mt-1 text-xs text-gray-400">
                       {profile.type === "carton"
                         ? "Corrugated box"
@@ -1146,8 +1183,6 @@ function ShippingPackagingProfilesPanel({
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   <span className={`rounded-full border px-2 py-1 text-xs ${statusClass(profile)}`}>{statusLabel(profile)}</span>
-                  {profile.isDefault && <span className="text-xs text-amber-200">Global default</span>}
-                  {profile.isDefaultForSize && <span className="text-xs text-cyan-200">Default size specification</span>}
                 </div>
               </div>
               <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -1157,63 +1192,213 @@ function ShippingPackagingProfilesPanel({
                     ? `${formatCm(profile.nominalDimensionsCm?.widthCm)} × ${formatCm(profile.nominalDimensionsCm?.lengthCm)} flat`
                     : `${formatCm(profile.externalDimensionsCm?.lengthCm)} × ${formatCm(profile.externalDimensionsCm?.widthCm)} × ${formatCm(profile.externalDimensionsCm?.heightCm)} external`}
                 </p>
-                <p className="flex items-center gap-2 text-xs text-gray-300"><Scale size={14} /> {exactGrams(profile.emptyPackagingWeightKg)} g tare · {exactGrams(profile.maxPayloadWeightKg)} g payload</p>
-                <p className="text-xs text-gray-300 sm:col-span-2">
-                  {profile.assignedProductCount} assigned entries
-                  {" · "}{profile.directAssignedProductCount} direct
-                  {" · "}{profile.variantOverrideCount} variant overrides
-                  {" · "}{profile.inheritedProductCount} inherited
-                </p>
+                <p className="flex items-center gap-2 text-xs text-gray-300"><Scale size={14} /> {formatGrams(profile.emptyPackagingWeightKg)} tare · {formatGrams(profile.maxPayloadWeightKg)} payload</p>
                 <p className="flex items-center gap-2 text-xs text-gray-400 sm:col-span-2"><Warehouse size={14} /> {profile.warehouseIds.map((id) => warehouseNames.get(id) || id).join(", ")}</p>
               </div>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" onClick={() => openAssignments(profile)} className="min-h-10 rounded-lg border border-cyan-500/30 px-3 text-sm text-cyan-100 hover:bg-cyan-500/10">
-                  View assigned products ({profile.assignedProductCount})
-                </button>
-                <button type="button" onClick={() => beginEdit(profile)} className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200 hover:bg-white/5"><span className="flex items-center gap-2"><Edit3 size={14} /> Edit</span></button>
+              <div className="mt-4 hidden flex-wrap gap-2 md:flex">
+                {profile.status !== "archived" && (
+                  <button type="button" onClick={() => beginEdit(profile)} className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200 hover:bg-white/5"><span className="flex items-center gap-2"><Edit3 size={14} /> Edit</span></button>
+                )}
                 <button type="button" disabled={lifecycleMutation.isPending} onClick={() => lifecycleMutation.mutate({ action: "duplicate", profile })} className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200 hover:bg-white/5"><span className="flex items-center gap-2"><Copy size={14} /> Duplicate</span></button>
-                {profile.verificationStatus !== "verified" && <button type="button" disabled={verifyMutation.isPending} onClick={() => verify(profile)} className="min-h-10 rounded-lg border border-emerald-500/30 px-3 text-sm text-emerald-200">Verify</button>}
-                {profile.isActive ? (
+                {profile.status !== "archived" && profile.verificationStatus !== "verified" && <button type="button" disabled={verifyMutation.isPending} onClick={() => verify(profile)} className="min-h-10 rounded-lg border border-emerald-500/30 px-3 text-sm text-emerald-200">Verify</button>}
+                {profile.status !== "archived" && profile.isActive ? (
                   <button type="button" disabled={lifecycleMutation.isPending} onClick={() => lifecycleMutation.mutate({ action: "deactivate", profile })} className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200">Deactivate</button>
-                ) : profile.verificationStatus === "verified" ? (
+                ) : profile.status !== "archived" && profile.verificationStatus === "verified" ? (
                   <button type="button" disabled={lifecycleMutation.isPending} onClick={() => lifecycleMutation.mutate({ action: "activate", profile })} className="min-h-10 rounded-lg border border-violet-500/30 px-3 text-sm text-violet-200">Activate</button>
                 ) : (
                   <button type="button" disabled className="min-h-10 cursor-not-allowed rounded-lg border border-white/10 px-3 text-sm text-gray-500" title="Verify before activation">Verify to activate</button>
                 )}
-                {!profile.isDefault && profile.isActive && profile.isVerified && (
-                  <button
-                    type="button"
-                    disabled={defaultMutation.isPending}
-                    onClick={() =>
-                      setEditorConfirmation({
-                        title: `Set ${profile.code} as the global default?`,
-                        description:
-                          "This changes the default package used when no more specific profile is selected.",
-                        confirmLabel: "Set global default",
-                        action: () => defaultMutation.mutate(profile._id),
-                      })
-                    }
-                    className="min-h-10 rounded-lg border border-amber-500/30 px-3 text-sm text-amber-200"
-                  >
-                    <span className="flex items-center gap-2"><Star size={14} /> Set as default</span>
-                  </button>
-                )}
-                {profile.status !== "archived" && (
-                  <button
-                    type="button"
-                    disabled={deleteMutation.isPending}
-                    onClick={() => beginDelete(profile)}
-                    className="min-h-10 rounded-lg border border-red-500/30 px-3 text-sm text-red-200"
-                  >
-                    <span className="flex items-center gap-2"><Trash2 size={14} /> Delete</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => beginDelete(profile)}
+                  className="min-h-10 rounded-lg border border-red-500/30 px-3 text-sm text-red-200"
+                >
+                  <span className="flex items-center gap-2"><Trash2 size={14} /> Delete</span>
+                </button>
                 {profile.status !== "archived" && <button type="button" disabled={lifecycleMutation.isPending} onClick={() => setEditorConfirmation({
                   title: `Archive ${profile.code}?`,
                   description: "Historical order, quote, and shipment snapshots will remain unchanged.",
                   confirmLabel: "Archive profile",
                   action: () => lifecycleMutation.mutate({ action: "archive", profile }),
                 })} className="min-h-10 rounded-lg px-3 text-sm text-slate-400 hover:bg-white/5"><span className="flex items-center gap-2"><Archive size={14} /> Archive</span></button>}
+                {profile.status === "archived" && (
+                  <button
+                    type="button"
+                    disabled={lifecycleMutation.isPending}
+                    onClick={() =>
+                      setEditorConfirmation({
+                        title: `Unarchive ${profile.code}?`,
+                        description:
+                          "The profile will return inactive and non-archived. It will require normal activation eligibility before use.",
+                        confirmLabel: "Unarchive profile",
+                        action: () =>
+                          lifecycleMutation.mutate({
+                            action: "unarchive",
+                            profile,
+                          }),
+                      })
+                    }
+                    className="min-h-10 rounded-lg border border-violet-500/30 px-3 text-sm text-violet-200"
+                  >
+                    Unarchive
+                  </button>
+                )}
+              </div>
+              <div className="mt-4 flex items-center gap-2 md:hidden">
+                {profile.status !== "archived" && (
+                  <button
+                    type="button"
+                    aria-label="Edit package"
+                    onClick={() => beginEdit(profile)}
+                    className="min-h-10 rounded-lg border border-white/10 px-3 text-sm text-gray-200"
+                  >
+                    Edit
+                  </button>
+                )}
+                <div
+                  data-profile-menu
+                  className="relative"
+                >
+                  <button
+                    type="button"
+                    aria-label={`More actions for ${profile.name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openProfileMenuId === profile._id}
+                    onClick={() =>
+                      setOpenProfileMenuId((current) =>
+                        current === profile._id ? null : profile._id
+                      )
+                    }
+                    className="flex min-h-10 w-10 items-center justify-center rounded-lg border border-white/10 text-gray-300"
+                  >
+                    <MoreHorizontal size={18} aria-hidden="true" />
+                  </button>
+                  {openProfileMenuId === profile._id && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 top-full z-40 mt-2 w-52 rounded-xl border border-white/10 bg-slate-900 p-2 shadow-2xl"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenProfileMenuId(null);
+                          lifecycleMutation.mutate({
+                            action: "duplicate",
+                            profile,
+                          });
+                        }}
+                        className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-gray-200 hover:bg-white/5"
+                      >
+                        Duplicate
+                      </button>
+                      {profile.status !== "archived" &&
+                        profile.verificationStatus !== "verified" && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenProfileMenuId(null);
+                              verify(profile);
+                            }}
+                            className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-emerald-200 hover:bg-white/5"
+                          >
+                            Verify
+                          </button>
+                        )}
+                      {profile.status !== "archived" &&
+                        (profile.isActive ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenProfileMenuId(null);
+                              lifecycleMutation.mutate({
+                                action: "deactivate",
+                                profile,
+                              });
+                            }}
+                            className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-gray-200 hover:bg-white/5"
+                          >
+                            Deactivate
+                          </button>
+                        ) : profile.verificationStatus === "verified" ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenProfileMenuId(null);
+                              lifecycleMutation.mutate({
+                                action: "activate",
+                                profile,
+                              });
+                            }}
+                            className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-violet-200 hover:bg-white/5"
+                          >
+                            Activate
+                          </button>
+                        ) : null)}
+                      {profile.status !== "archived" && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenProfileMenuId(null);
+                            setEditorConfirmation({
+                              title: `Archive ${profile.code}?`,
+                              description:
+                                "Historical order, quote, and shipment snapshots will remain unchanged.",
+                              confirmLabel: "Archive profile",
+                              action: () =>
+                                lifecycleMutation.mutate({
+                                  action: "archive",
+                                  profile,
+                                }),
+                            });
+                          }}
+                          className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-slate-300 hover:bg-white/5"
+                        >
+                          Archive
+                        </button>
+                      )}
+                      {profile.status === "archived" && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenProfileMenuId(null);
+                            setEditorConfirmation({
+                              title: `Unarchive ${profile.code}?`,
+                              description:
+                                "The profile will return inactive and non-archived.",
+                              confirmLabel: "Unarchive profile",
+                              action: () =>
+                                lifecycleMutation.mutate({
+                                  action: "unarchive",
+                                  profile,
+                                }),
+                            });
+                          }}
+                          className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-violet-200 hover:bg-white/5"
+                        >
+                          Unarchive
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenProfileMenuId(null);
+                          beginDelete(profile);
+                        }}
+                        className="min-h-10 w-full rounded-lg px-3 text-left text-sm text-red-200 hover:bg-white/5"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </article>
           ))}
@@ -1230,14 +1415,14 @@ function ShippingPackagingProfilesPanel({
           role="dialog"
           aria-modal="true"
           aria-labelledby="package-modal-title"
-          className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/70 p-3 backdrop-blur-sm sm:p-6"
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6"
         >
           <form
             noValidate
             onSubmit={submitProfile}
-            className="my-auto flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-950 shadow-2xl"
+            className="flex h-screen w-full max-w-full flex-col overflow-hidden border-white/10 bg-slate-950 shadow-2xl sm:h-auto sm:max-h-[calc(100dvh-3rem)] sm:max-w-3xl sm:rounded-2xl sm:border"
           >
-            <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950 px-4 py-3 sm:px-5">
+            <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:py-3">
               <div>
                 <h2 id="package-modal-title" className="text-lg font-semibold text-white">
                   {editing ? "Edit package" : "Add package"}
@@ -1257,7 +1442,66 @@ function ShippingPackagingProfilesPanel({
               </button>
             </header>
 
-            <div className="space-y-4 overflow-y-auto p-4 sm:space-y-5 sm:p-5">
+            <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+              <nav
+                aria-label="Packaging profile sections"
+                className="w-full min-w-0 shrink-0 border-b border-white/10 bg-slate-950/40 md:w-52 md:border-b-0 md:border-r"
+              >
+                <div
+                  ref={editorTabListRef}
+                  role="tablist"
+                  aria-label="Packaging profile details"
+                  className="flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-col md:overflow-visible"
+                >
+                  {packagingEditorTabs.map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      ref={(element) => {
+                        if (element) editorTabRefs.current[id] = element;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={editorTab === id}
+                      aria-controls={`package-editor-${id}`}
+                      onClick={() => setEditorTab(id)}
+                      className={`flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition md:min-h-12 md:w-full md:border-b-0 md:border-l-2 md:px-4 md:py-3 ${
+                        editorTab === id
+                          ? "border-violet-400 bg-violet-500/10 text-white"
+                          : "border-transparent text-gray-400 hover:bg-white/[0.04] hover:text-gray-200"
+                      }`}
+                    >
+                      <Icon size={17} aria-hidden="true" />
+                      <span>{label}</span>
+                      {Object.keys(formErrors).some((key) =>
+                        id === "general"
+                          ? key === "name" || key === "code"
+                          : id === "dimensions"
+                            ? measuredFields.includes(key as typeof measuredFields[number])
+                            : id === "compatibility"
+                              ? key === "warehouseIds" ||
+                                key === "compatibleClasses"
+                              : id === "advanced"
+                                ? key === "usableOpeningWidth" ||
+                                  key === "usableBagLength" ||
+                                  key === "sealingAllowance" ||
+                                  key === "maximumFillThickness" ||
+                                  key === "maximumGirth" ||
+                                  key === "externalAllowanceLength" ||
+                                  key === "externalAllowanceWidth" ||
+                                  key === "externalAllowanceHeight"
+                                : false
+                      ) && (
+                        <span
+                          aria-label="Contains validation errors"
+                          className="ml-auto h-2 w-2 rounded-full bg-red-400"
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </nav>
+
+              <div className="min-h-0 w-full min-w-0 max-w-full flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4 sm:space-y-5 sm:p-5">
               {notice && (
                 <p role="status" className="rounded-lg border border-white/10 bg-slate-900 p-3 text-sm text-gray-200">
                   {notice}
@@ -1269,6 +1513,12 @@ function ShippingPackagingProfilesPanel({
                 </div>
               )}
 
+              <div
+                id="package-editor-general"
+                role="tabpanel"
+                hidden={editorTab !== "general"}
+                className="space-y-4"
+              >
               <fieldset>
                 <legend className="mb-2 text-sm font-medium text-gray-300">Package type</legend>
                 <div className="grid grid-cols-2 gap-2">
@@ -1313,6 +1563,40 @@ function ShippingPackagingProfilesPanel({
                 {formErrors.name && <span className="mt-1 block text-red-300">{formErrors.name}</span>}
               </label>
 
+              <label className="block text-xs text-gray-400">
+                Profile code
+                <input
+                  aria-label="Profile code"
+                  aria-invalid={Boolean(formErrors.code)}
+                  maxLength={48}
+                  value={form.code}
+                  onChange={(event) =>
+                    updateForm("code", event.target.value.toUpperCase())
+                  }
+                  className="product-input mt-1"
+                />
+                {formErrors.code && (
+                  <span className="mt-1 block text-red-300">
+                    {formErrors.code}
+                  </span>
+                )}
+              </label>
+
+              {editing && (
+                <p className="text-xs text-gray-400">
+                  Status:{" "}
+                  <span className="text-gray-200">
+                    {editing.archivedAt
+                      ? "Archived"
+                      : editing.verificationStatus === "verified"
+                        ? editing.isActive
+                          ? "Active"
+                          : "Verified but inactive"
+                        : "Unverified"}
+                  </span>
+                </p>
+              )}
+
               {form.type === "courier_bag" ? (
                 <label className="block text-xs text-gray-400">
                   Packaging polybag size
@@ -1335,9 +1619,7 @@ function ShippingPackagingProfilesPanel({
                           Saved legacy size ({form.polybagPresetKey})
                         </option>
                       )}
-                    {editing && !form.polybagPresetKey && (
-                      <option value="">Saved custom size</option>
-                    )}
+                    <option value="">Custom</option>
                     {STANDARD_POLYBAG_PRESETS.map((preset) => (
                       <option key={preset.key} value={preset.key}>
                         {preset.label}
@@ -1373,7 +1655,14 @@ function ShippingPackagingProfilesPanel({
                   Legacy package dimensions are preserved below. Standard carton presets are available after changing the package type.
                 </p>
               )}
+              </div>
 
+              <div
+                id="package-editor-dimensions"
+                role="tabpanel"
+                hidden={editorTab !== "dimensions"}
+                className="space-y-4"
+              >
               <section className="space-y-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 sm:p-4">
                 <div className="flex items-start gap-3">
                   <div className="flex h-14 w-20 shrink-0 items-center justify-center rounded-lg border border-violet-500/20 bg-violet-500/5 text-violet-200">
@@ -1485,6 +1774,54 @@ function ShippingPackagingProfilesPanel({
                 )}
               </section>
 
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-xs text-gray-400">
+                  Empty package weight (g)
+                  <input
+                    aria-label="Empty packaging weight (g)"
+                    aria-invalid={Boolean(formErrors.emptyWeightGrams)}
+                    type="number"
+                    step="0.001"
+                    value={form.emptyWeightGrams}
+                    onChange={(event) =>
+                      updateForm("emptyWeightGrams", event.target.value)
+                    }
+                    className="product-input mt-1"
+                  />
+                  {formErrors.emptyWeightGrams && (
+                    <span className="mt-1 block text-red-300">
+                      {formErrors.emptyWeightGrams}
+                    </span>
+                  )}
+                </label>
+                <label className="text-xs text-gray-400">
+                  Maximum payload weight (g)
+                  <input
+                    aria-label="Maximum payload weight (g)"
+                    aria-invalid={Boolean(formErrors.payloadWeightGrams)}
+                    type="number"
+                    step="0.001"
+                    value={form.payloadWeightGrams}
+                    onChange={(event) =>
+                      updateForm("payloadWeightGrams", event.target.value)
+                    }
+                    className="product-input mt-1"
+                  />
+                  {formErrors.payloadWeightGrams && (
+                    <span className="mt-1 block text-red-300">
+                      {formErrors.payloadWeightGrams}
+                    </span>
+                  )}
+                </label>
+              </div>
+              </div>
+
+              <div
+                id="package-editor-compatibility"
+                role="tabpanel"
+                hidden={editorTab !== "compatibility"}
+                className="space-y-4"
+              >
               <fieldset>
                 <legend className="mb-2 text-sm font-medium text-gray-300">
                   Packaging class
@@ -1532,35 +1869,6 @@ function ShippingPackagingProfilesPanel({
                 )}
               </fieldset>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="text-xs text-gray-400">
-                  Empty package weight (g)
-                  <input
-                    aria-label="Empty packaging weight (g)"
-                    aria-invalid={Boolean(formErrors.emptyWeightGrams)}
-                    type="number"
-                    step="0.001"
-                    value={form.emptyWeightGrams}
-                    onChange={(event) => updateForm("emptyWeightGrams", event.target.value)}
-                    className="product-input mt-1"
-                  />
-                  {formErrors.emptyWeightGrams && <span className="mt-1 block text-red-300">{formErrors.emptyWeightGrams}</span>}
-                </label>
-                <label className="text-xs text-gray-400">
-                  Maximum payload weight (g)
-                  <input
-                    aria-label="Maximum payload weight (g)"
-                    aria-invalid={Boolean(formErrors.payloadWeightGrams)}
-                    type="number"
-                    step="0.001"
-                    value={form.payloadWeightGrams}
-                    onChange={(event) => updateForm("payloadWeightGrams", event.target.value)}
-                    className="product-input mt-1"
-                  />
-                  {formErrors.payloadWeightGrams && <span className="mt-1 block text-red-300">{formErrors.payloadWeightGrams}</span>}
-                </label>
-              </div>
-
               <fieldset>
                 <legend className="mb-2 text-sm font-medium text-gray-300">Warehouse availability</legend>
                 {warehousesQuery.isLoading ? (
@@ -1590,8 +1898,12 @@ function ShippingPackagingProfilesPanel({
                 )}
                 {formErrors.warehouseIds && <p className="mt-2 text-xs text-red-300">{formErrors.warehouseIds}</p>}
               </fieldset>
+              </div>
 
               <details
+                id="package-editor-advanced"
+                role="tabpanel"
+                hidden={editorTab !== "advanced"}
                 open={advancedOpen}
                 onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
                 className="rounded-xl border border-white/10"
@@ -1600,19 +1912,6 @@ function ShippingPackagingProfilesPanel({
                   Advanced configuration
                 </summary>
                 <div className="space-y-4 border-t border-white/10 p-4">
-                  <label className="block text-xs text-gray-400">
-                    Profile code
-                    <input
-                      aria-label="Profile code"
-                      aria-invalid={Boolean(formErrors.code)}
-                      maxLength={48}
-                      value={form.code}
-                      onChange={(event) => updateForm("code", event.target.value.toUpperCase())}
-                      className="product-input mt-1"
-                    />
-                    {formErrors.code && <span className="mt-1 block text-red-300">{formErrors.code}</span>}
-                  </label>
-
                   {form.geometry === "flexible_bag" && (
                     <div>
                       <h3 className="mb-2 text-xs font-medium text-gray-300">Measured envelope limits (cm)</h3>
@@ -1630,9 +1929,23 @@ function ShippingPackagingProfilesPanel({
                           ["externalAllowanceWidth", "External width allowance", "nonnegative"],
                           ["externalAllowanceHeight", "External height allowance", "nonnegative"],
                         ] as const).map(([key, label]) => (
-                          <label key={key} className="text-xs text-gray-400">
-                            {label} (cm)
+                          <div key={key}>
+                            <div className="flex items-center gap-1 text-xs text-gray-400">
+                              <label htmlFor={`package-${key}`}>
+                                {label} (cm)
+                              </label>
+                              <FieldInfo
+                                content={
+                                  key === "sealingAllowance"
+                                    ? "The extra material allowed for the seal."
+                                    : key === "maximumGirth"
+                                      ? "The maximum packed circumference supported by this bag."
+                                      : "A measured physical constraint used by the shipping planner."
+                                }
+                              />
+                            </div>
                             <input
+                              id={`package-${key}`}
                               aria-label={`${label} (cm)`}
                               aria-invalid={Boolean(formErrors[key])}
                               type="number"
@@ -1642,7 +1955,7 @@ function ShippingPackagingProfilesPanel({
                               className="product-input mt-1"
                             />
                             {formErrors[key] && <span className="mt-1 block text-red-300">{formErrors[key]}</span>}
-                          </label>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -1682,7 +1995,13 @@ function ShippingPackagingProfilesPanel({
                 </div>
               </details>
 
-              <section aria-label="Verification status" className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
+              <section
+                id="package-editor-verification"
+                role="tabpanel"
+                hidden={editorTab !== "verification"}
+                aria-label="Verification status"
+                className="rounded-xl border border-white/10 bg-slate-900/60 p-4"
+              >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h3 className="text-sm font-medium text-gray-200">Verification status</h3>
@@ -1709,28 +2028,11 @@ function ShippingPackagingProfilesPanel({
                     </button>
                   )}
                 </div>
-                {form.type === "courier_bag" &&
-                  form.polybagPresetKey &&
-                  editing?.verificationStatus === "verified" &&
-                  formUnchanged && (
-                    <label className="mt-4 flex items-start gap-2 border-t border-white/10 pt-3 text-sm text-gray-300">
-                      <input
-                        type="checkbox"
-                        checked={form.isDefaultForSize}
-                        onChange={(event) =>
-                          updateForm("isDefaultForSize", event.target.checked)
-                        }
-                      />
-                      Use as the default verified specification for{" "}
-                      {STANDARD_POLYBAG_PRESETS.find(
-                        (preset) => preset.key === form.polybagPresetKey
-                      )?.label ?? form.polybagPresetKey}
-                    </label>
-                  )}
               </section>
             </div>
+            </div>
 
-            <footer className="sticky bottom-0 z-10 flex shrink-0 flex-col-reverse gap-2 border-t border-white/10 bg-slate-950 px-4 py-3 sm:flex-row sm:justify-end sm:px-5">
+            <footer className="sticky bottom-0 z-10 flex shrink-0 flex-col-reverse gap-2 border-t border-white/10 bg-slate-950 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end sm:px-5">
               <button
                 type="button"
                 onClick={requestCloseEditor}
@@ -1791,183 +2093,6 @@ function ShippingPackagingProfilesPanel({
           </section>
         </div>
       )}
-      {viewingAssignments && !isProductEditorOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="assigned-products-title"
-          className="fixed inset-0 z-[85] flex items-center justify-center overflow-y-auto bg-black/70 p-3 backdrop-blur-sm sm:p-6"
-        >
-          <section className="my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-5xl overflow-y-auto rounded-2xl border border-white/10 bg-slate-950 shadow-2xl">
-            <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-950 px-5 py-4">
-              <div>
-                <h2 id="assigned-products-title" className="text-lg font-semibold text-white">
-                  Products using {viewingAssignments.name}
-                </h2>
-                <p className="mt-1 text-xs text-gray-400">
-                  Direct product assignments, variant overrides, and global-default inheritance include active and inactive products.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close assigned products"
-                onClick={closeAssignments}
-                className="rounded-lg p-2 text-gray-400 hover:bg-white/5"
-              >
-                <X size={18} />
-              </button>
-            </header>
-            <div className="space-y-4 p-5">
-              <label className="relative block text-xs text-gray-400">
-                Search assigned products
-                <Search size={15} className="absolute bottom-3 left-3 text-gray-500" />
-                <input
-                  type="search"
-                  value={assignedSearchDraft}
-                  onChange={(event) => setAssignedSearchDraft(event.target.value)}
-                  className="product-input mt-1 pl-9"
-                  placeholder="Product name or SKU"
-                />
-              </label>
-              {assignedQuery.isLoading ? (
-                <p className="text-sm text-gray-400">Loading assigned products...</p>
-              ) : assignedQuery.isError ? (
-                <div role="alert" className="rounded-lg border border-red-500/20 p-4 text-sm text-red-200">
-                  {getErrorMessage(assignedQuery.error)}
-                </div>
-              ) : assignedQuery.data?.records.length ? (
-                <div className="space-y-3">
-                  {assignedQuery.data.records.map((record) => {
-                    const key = assignmentKey(record);
-                    const compatibleTargets = eligibleTargets.filter(
-                      (target) =>
-                        target._id !== viewingAssignments._id &&
-                        (!record.compatibilityClass ||
-                          target.compatiblePackingClasses.includes(
-                            record.compatibilityClass
-                          ))
-                    );
-                    const variantName = record.variantAttributes
-                      ? Object.values(record.variantAttributes).join(" / ")
-                      : "";
-                    return (
-                      <article
-                        key={key}
-                        className="grid gap-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          {record.imageUrl ? (
-                            <img
-                              src={record.imageUrl}
-                              alt=""
-                              className="h-14 w-14 rounded-lg border border-white/10 object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-white/10 text-gray-500">
-                              <Box size={20} />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-white">
-                              {record.title}
-                              {variantName ? ` · ${variantName}` : ""}
-                            </p>
-                            <p className="mt-1 text-xs text-gray-400">SKU: {record.sku}</p>
-                            <p className="mt-1 text-xs text-gray-400">
-                              <span className="capitalize">{record.productStatus}</span>
-                              {" · "}
-                              {record.assignmentType === "variant_override"
-                                ? "Variant override"
-                                : record.assignmentType === "direct"
-                                  ? "Direct product assignment"
-                                  : "Inherited global default"}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex flex-col justify-center gap-2">
-                          <label className="text-xs text-gray-400">
-                            Replacement configuration
-                            <select
-                              aria-label={`Replacement profile for ${record.title}`}
-                              value={assignmentTargets[key] ?? ""}
-                              onChange={(event) =>
-                                setAssignmentTargets((current) => ({
-                                  ...current,
-                                  [key]: event.target.value,
-                                }))
-                              }
-                              className="product-input mt-1"
-                            >
-                              <option value="">Inherit global default</option>
-                              {compatibleTargets.map((target) => (
-                                <option key={target._id} value={target._id}>
-                                  {target.name} ({target.code})
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          {record.compatibilityClass && (
-                            <span className="text-[11px] text-gray-500">
-                              Required class: {record.compatibilityClass}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenProductEditor?.(record.productId)
-                            }
-                            disabled={!onOpenProductEditor}
-                            className="inline-flex min-h-10 items-center rounded-lg border border-white/10 px-3 text-sm text-gray-200 hover:bg-white/5 disabled:opacity-50"
-                          >
-                            Open product editor
-                          </button>
-                          <button
-                            type="button"
-                            disabled={reassignmentMutation.isPending}
-                            onClick={() => reassign(record)}
-                            className="min-h-10 rounded-lg bg-violet-600 px-3 text-sm font-medium text-white disabled:opacity-50"
-                          >
-                            Reassign
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="rounded-lg border border-dashed border-white/10 p-6 text-center text-sm text-gray-400">
-                  No matching product or variant assignments.
-                </p>
-              )}
-              <div className="flex items-center justify-between gap-3 text-sm text-gray-300">
-                <span>
-                  {assignedQuery.data?.pagination.total ?? 0} entries · page {assignedPage} of {assignedQuery.data?.pagination.totalPages || 1}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={assignedPage <= 1}
-                    onClick={() => setAssignedPage((page) => page - 1)}
-                    className="min-h-10 rounded-lg border border-white/10 px-3 disabled:opacity-40"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!assignedQuery.data || assignedPage >= assignedQuery.data.pagination.totalPages}
-                    onClick={() => setAssignedPage((page) => page + 1)}
-                    className="min-h-10 rounded-lg border border-white/10 px-3 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
       {deleting && (
         <div
           role="dialog"
@@ -1980,36 +2105,8 @@ function ShippingPackagingProfilesPanel({
               Delete {deleting.name}?
             </h2>
             <p className="mt-2 text-sm text-gray-300">
-              Historical orders, completed quotes, and shipment snapshots will remain unchanged. Direct product and variant assignments must be reassigned before deletion.
+              Historical orders, completed quotes, and shipment snapshots will remain unchanged.
             </p>
-            <p className="mt-2 text-xs text-gray-400">
-              {deleting.directAssignedProductCount} direct assignments · {deleting.variantOverrideCount} variant overrides
-              {deleting.isDefault
-                ? ` · ${deleting.inheritedProductCount} products inherit this default`
-                : ""}
-            </p>
-            {deleting.isDefault && (
-              <label className="mt-4 block text-xs text-gray-400">
-                Replacement global default
-                <select
-                  value={replacementDefaultId}
-                  onChange={(event) => setReplacementDefaultId(event.target.value)}
-                  className="product-input mt-1"
-                >
-                  <option value="">Select an active, verified profile</option>
-                  {eligibleTargets
-                    .filter((profile) => profile._id !== deleting._id)
-                    .map((profile) => (
-                      <option key={profile._id} value={profile._id}>
-                        {profile.name} ({profile.code})
-                      </option>
-                    ))}
-                </select>
-                <span className="mt-1 block text-[11px] text-gray-500">
-                  The replacement must cover every active warehouse.
-                </span>
-              </label>
-            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -2020,14 +2117,10 @@ function ShippingPackagingProfilesPanel({
               </button>
               <button
                 type="button"
-                disabled={
-                  deleteMutation.isPending ||
-                  (deleting.isDefault && !replacementDefaultId)
-                }
+                disabled={deleteMutation.isPending}
                 onClick={() =>
                   deleteMutation.mutate({
                     profile: deleting,
-                    replacementId: replacementDefaultId,
                   })
                 }
                 className="min-h-10 rounded-lg bg-red-600 px-4 text-sm font-medium text-white disabled:opacity-50"

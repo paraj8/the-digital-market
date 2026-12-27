@@ -36,16 +36,11 @@ describe("PackingRulesFields", () => {
     );
 
     expect(
-      (
-        screen.getByTestId("packing-rules").querySelector(
-          '[aria-label="Packing consolidation"]'
-        ) as HTMLSelectElement
-      )
-        .value
-    ).toBe("combine");
+      screen.queryByRole("combobox", { name: "Packing consolidation" })
+    ).toBeNull();
     expect(
-      screen.getByText(/Ordinary eligible products combine/)
-    ).toBeTruthy();
+      screen.queryByRole("textbox", { name: "Compatibility class" })
+    ).toBeNull();
     expect(
       (
         screen.getByLabelText(
@@ -55,29 +50,61 @@ describe("PackingRulesFields", () => {
     ).toBe(false);
   });
 
-  it("requires a class and sellable-unit basis before compatible rules can be verified", () => {
+  it("keeps rotation and stacking controls without exposing compatibility-class controls", () => {
     const onChange = vi.fn();
     render(
       <StatefulPackingRulesFields onChange={onChange} />
     );
 
     fireEvent.change(
-      screen
-        .getByTestId("packing-rules")
-        .querySelector('[aria-label="Packing consolidation"]') as Element,
-      {
-      target: { value: "compatible_class" },
-      }
+      screen.getByLabelText("Permitted rotation"),
+      { target: { value: "base" } }
     );
-    expect(screen.getAllByLabelText("Compatibility class")).toHaveLength(1);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ rotationPolicy: "base" })
+    );
     expect(
-      screen.getByText(/complete sellable unit and exclude the outer courier package/)
-    ).toBeTruthy();
+      screen.queryByRole("combobox", { name: "Packing consolidation" })
+    ).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Compatibility class" })
+    ).toBeNull();
     fireEvent.click(
       screen.getByLabelText(/I have physically verified these packing rules/)
     );
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ verifyPackingRules: true })
+    );
+  });
+
+  it("requires explicit confirmation before converting a legacy compatibility rule", () => {
+    const onChange = vi.fn();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(
+      <PackingRulesFields
+        policy={{
+          ...defaultPackingPolicy,
+          consolidationMode: "compatible_class",
+          compatibilityClass: "poly",
+          measurementBasisConfirmed: true,
+        }}
+        onChange={onChange}
+      />
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Review and convert legacy rule",
+      })
+    );
+
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        consolidationMode: "combine",
+        combineWithOthers: true,
+        requiresSeparatePackaging: false,
+        compatibilityClass: null,
+      })
     );
   });
 });

@@ -14,6 +14,7 @@ test("updates a product inheriting packaging defaults without a database", async
     isDigital: false,
     shippingRequired: true,
     shippingChargeType: "free",
+    packagingType: null,
     shippingMeasurementVerification: {
       status: "verified",
       fingerprint: "unchanged-measurement-fingerprint",
@@ -33,6 +34,7 @@ test("updates a product inheriting packaging defaults without a database", async
       maxStackLoadKg: null,
       measurementBasis: null,
     },
+    packagingType: "envelope",
     packagingProfileId: null,
     variants: [],
     images: [],
@@ -62,9 +64,17 @@ test("updates a product inheriting packaging defaults without a database", async
     async populate() {
       updatePayload = data;
       assert.equal(data.weight, 0.2);
+      assert.equal(data.packagingType, "envelope");
       assert.deepEqual(data.tags, ["gaming", "controller"]);
       return { ...product, ...data };
     },
+  });
+
+  test("product schema persists the product-level packaging type", () => {
+    assert.equal(
+      Product.schema.path("packagingType")?.options.enum.join(","),
+      "envelope,carton"
+    );
   });
 
   try {
@@ -93,6 +103,7 @@ test("updates a product inheriting packaging defaults without a database", async
     assert.equal(updated.title, "Updated controller");
     assert.equal(updated.weight, 0.2);
     assert.equal(updated.packagingProfileId, null);
+    assert.equal(updated.packagingType, "envelope");
     assert.deepEqual(updated.tags, ["gaming", "controller"]);
     assert.deepEqual(
       updated.shippingMeasurementVerification,

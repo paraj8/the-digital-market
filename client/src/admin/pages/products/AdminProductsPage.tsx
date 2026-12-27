@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { FiPlus, FiShuffle } from "react-icons/fi";
@@ -53,12 +53,15 @@ function AdminProductsPage() {
   const createRequested = searchParams.get("create") === "true";
   const requestedEditId = searchParams.get("edit");
   const editRequested = Boolean(requestedEditId);
-  const assignedProfileCode = searchParams.get("assignments");
   const requestedSection = searchParams.get("section");
   const activeSection: AdminProductSection =
     adminProductSections.includes(requestedSection as AdminProductSection)
       ? (requestedSection as AdminProductSection)
       : "products";
+  const sectionTabListRef = useRef<HTMLDivElement>(null);
+  const sectionTabRefs = useRef<
+    Partial<Record<AdminProductSection, HTMLButtonElement>>
+  >({});
   const [isArrangementMode, setIsArrangementMode] =
     useState(false);
   const isProductModalOpen = createRequested || editRequested;
@@ -72,27 +75,23 @@ function AdminProductsPage() {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       next.set("section", section);
-      if (section !== "shipping-packaging") {
-        next.delete("assignments");
-      }
       return next;
     });
   };
-  const openAssignedProducts = (profileCode: string) => {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      next.set("section", "shipping-packaging");
-      next.set("assignments", profileCode);
-      return next;
-    });
-  };
-  const closeAssignedProducts = () => {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      next.delete("assignments");
-      return next;
-    });
-  };
+
+  useEffect(() => {
+    const container = sectionTabListRef.current;
+    const selectedTab = sectionTabRefs.current[activeSection];
+    if (!container || !selectedTab) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const tabRect = selectedTab.getBoundingClientRect();
+    if (tabRect.left < containerRect.left) {
+      container.scrollLeft -= containerRect.left - tabRect.left;
+    } else if (tabRect.right > containerRect.right) {
+      container.scrollLeft += tabRect.right - containerRect.right;
+    }
+  }, [activeSection]);
 
   /* ===================================== */
   /* MODAL STATE */
@@ -465,6 +464,7 @@ const [viewProductId, setViewProductId] =
           ? error.message
           : "Failed to save product. Please try again.";
       toast.error(message);
+      throw error;
     }
   };
 
@@ -504,16 +504,20 @@ const [viewProductId, setViewProductId] =
   <div className="space-y-6">
 
     <div
+      ref={sectionTabListRef}
       role="tablist"
       aria-label="Product management sections"
-      className="flex flex-wrap gap-2"
+      className="flex min-w-0 max-w-full gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <button
+        ref={(element) => {
+          if (element) sectionTabRefs.current["shipping-readiness"] = element;
+        }}
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-readiness"}
         onClick={() => navigateToSection("shipping-readiness")}
-        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+        className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-readiness"
             ? "bg-violet-600 text-white"
             : "border border-white/10 text-gray-300 hover:bg-white/5"
@@ -522,11 +526,14 @@ const [viewProductId, setViewProductId] =
         Shipping Overview
       </button>
       <button
+        ref={(element) => {
+          if (element) sectionTabRefs.current["shipping-packaging"] = element;
+        }}
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-packaging"}
         onClick={() => navigateToSection("shipping-packaging")}
-        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+        className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-packaging"
             ? "bg-violet-600 text-white"
             : "border border-white/10 text-gray-300 hover:bg-white/5"
@@ -535,11 +542,14 @@ const [viewProductId, setViewProductId] =
         Packaging Profiles
       </button>
       <button
+        ref={(element) => {
+          if (element) sectionTabRefs.current.products = element;
+        }}
         type="button"
         role="tab"
         aria-selected={activeSection === "products"}
         onClick={() => navigateToSection("products")}
-        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+        className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium ${
           activeSection === "products"
             ? "bg-violet-600 text-white"
             : "border border-white/10 text-gray-300 hover:bg-white/5"
@@ -548,11 +558,16 @@ const [viewProductId, setViewProductId] =
         Products
       </button>
       <button
+        ref={(element) => {
+          if (element) {
+            sectionTabRefs.current["shipping-measurements"] = element;
+          }
+        }}
         type="button"
         role="tab"
         aria-selected={activeSection === "shipping-measurements"}
         onClick={() => navigateToSection("shipping-measurements")}
-        className={`min-h-11 rounded-lg px-4 text-sm font-medium ${
+        className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium ${
           activeSection === "shipping-measurements"
             ? "bg-violet-600 text-white"
             : "border border-white/10 text-gray-300 hover:bg-white/5"
@@ -569,13 +584,7 @@ const [viewProductId, setViewProductId] =
         onOpenProductEditor={handleEditProductById}
       />
     ) : activeSection === "shipping-packaging" ? (
-      <ShippingPackagingProfilesPanel
-        isProductEditorOpen={isProductModalOpen}
-        assignedProfileCode={assignedProfileCode}
-        onOpenAssignedProducts={openAssignedProducts}
-        onCloseAssignedProducts={closeAssignedProducts}
-        onOpenProductEditor={handleEditProductById}
-      />
+      <ShippingPackagingProfilesPanel />
     ) : (
       <>
     {/* =====================================

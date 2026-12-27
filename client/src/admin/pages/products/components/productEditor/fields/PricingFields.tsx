@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "react";
 import type { AdminProduct } from "../types";
+import FieldInfo from "../FieldInfo";
 
 interface PricingFieldsProps {
   form: Partial<AdminProduct>;
@@ -16,17 +17,7 @@ function PricingFields({
 }: PricingFieldsProps) {
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">
-          Pricing
-        </h3>
-
-        <p className="mt-1 text-xs text-gray-400">
-          Configure product pricing and GST.
-        </p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid min-w-0 grid-cols-1 gap-4 min-[360px]:grid-cols-2 lg:grid-cols-4">
         {/* Cost Price */}
         <div>
           <label className="mb-2 block text-sm font-medium text-gray-300">
@@ -107,8 +98,9 @@ function PricingFields({
           className="h-4 w-4 accent-violet-600"
         />
 
-        <span className="text-sm text-gray-300">
+        <span className="flex items-center gap-1 text-sm text-gray-300">
           GST is included in the product price
+          <FieldInfo content="When enabled, the entered price already includes GST." />
         </span>
       </label>
     </section>

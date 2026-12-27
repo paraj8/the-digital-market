@@ -1,9 +1,10 @@
 import type { ChangeEvent } from "react";
-import { useState } from "react";
 import type { AdminProduct } from "../types";
+import SearchableCategorySelect from "../SearchableCategorySelect";
 
 interface BasicInfoFieldsProps {
   form: Partial<AdminProduct>;
+  sku?: string;
 
   onChange: (
     event: ChangeEvent<
@@ -21,28 +22,19 @@ interface BasicInfoFieldsProps {
 
 function BasicInfoFields({
   form,
+  sku,
   onChange,
   categories = [],
 }: BasicInfoFieldsProps) {
-  const [categorySearch, setCategorySearch] = useState("");
-  const filteredCategories = categories.filter((category) =>
-    category.name.toLowerCase().includes(categorySearch.trim().toLowerCase())
-  );
+  const selectedCategory =
+    typeof form.category === "object" && form.category !== null
+      ? form.category
+      : null;
   return (
     <section className="space-y-4">
-      <div>
-        <h3 className="text-sm font-semibold text-white">
-          Basic Information
-        </h3>
-
-        <p className="mt-1 text-xs text-gray-400">
-          Enter the basic details of your product.
-        </p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
         {/* Product Title */}
-        <div className="sm:col-span-2">
+        <div className="min-w-0 sm:col-span-2">
           <label className="mb-2 block text-sm font-medium text-gray-300">
             Product Title
           </label>
@@ -66,72 +58,34 @@ function BasicInfoFields({
         </div>
 
         {/* Category */}
-        <div>
+        <div className="min-w-0">
           <label className="mb-2 block text-sm font-medium text-gray-300">
             Category
           </label>
 
-          <input
-            type="search"
-            value={categorySearch}
-            onChange={(event) => setCategorySearch(event.target.value)}
-            placeholder="Search categories"
-            className="product-input mb-2"
-            aria-label="Search categories"
+          <SearchableCategorySelect
+            categories={categories}
+            value={
+              selectedCategory?._id ??
+              (typeof form.category === "string"
+                ? form.category
+                : "")
+            }
+            selectedName={selectedCategory?.name}
+            onChange={(categoryId) =>
+              onChange({
+                target: {
+                  name: "category",
+                  value: categoryId,
+                  type: "select-one",
+                },
+              } as ChangeEvent<HTMLSelectElement>)
+            }
           />
-
-          <div className="relative">
-            <select
-              name="category"
-              value={
-                typeof form.category === "object" &&
-                form.category !== null
-                  ? form.category._id
-                  : form.category ?? ""
-              }
-              onChange={onChange}
-              className="
-                w-full appearance-none rounded-xl
-                border border-white/10
-                bg-white/5 px-4 py-3 pr-10
-                text-sm text-white
-                outline-none transition
-                focus:border-violet-500
-              "
-            >
-              <option
-                value=""
-                className="bg-slate-900"
-              >
-                Select category
-              </option>
-
-              {filteredCategories.map((category) => (
-                <option
-                  key={category._id}
-                  value={category._id}
-                  className="bg-slate-900"
-                >
-                  {category.name}
-                </option>
-              ))}
-            </select>
-
-            <span
-              className="
-                pointer-events-none
-                absolute right-4 top-1/2
-                -translate-y-1/2
-                text-gray-500
-              "
-            >
-              ▼
-            </span>
-          </div>
         </div>
 
         {/* Brand */}
-        <div>
+        <div className="min-w-0">
           <label className="mb-2 block text-sm font-medium text-gray-300">
             Brand
           </label>
@@ -154,29 +108,17 @@ function BasicInfoFields({
           />
         </div>
 
-        {/* SKU Information */}
-        <div className="sm:col-span-2">
-          <div
-            className="
-              rounded-xl
-              border border-white/10
-              bg-white/[0.03]
-              px-4 py-3
-            "
-          >
-            <p className="text-xs font-medium text-gray-400">
-              SKU
-            </p>
-
-            <p className="mt-1 text-sm text-gray-500">
-              SKU is automatically generated when
-              the product is created.
-            </p>
+        {sku && (
+          <div className="min-w-0 sm:col-span-2">
+            <div className="inline-flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
+              <span className="text-xs font-medium text-gray-500">SKU</span>
+              <span className="min-w-0 break-all text-sm text-gray-200">{sku}</span>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Short Description */}
-        <div className="sm:col-span-2">
+        <div className="min-w-0 sm:col-span-2">
           <label className="mb-2 block text-sm font-medium text-gray-300">
             Short Description
           </label>
@@ -200,7 +142,7 @@ function BasicInfoFields({
         </div>
 
         {/* Description */}
-        <div className="sm:col-span-2">
+        <div className="min-w-0 sm:col-span-2">
           <label className="mb-2 block text-sm font-medium text-gray-300">
             Description
           </label>
