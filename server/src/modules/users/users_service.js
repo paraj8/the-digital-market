@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const mongoose = require("mongoose");
 const crypto = require("crypto");
 const User = require("./users_model");
 const AccountOtp = require("./account_otp_model");
@@ -7,13 +8,34 @@ const Address = require("../address/address_model");
 const Cart = require("../carts/cart_model");
 const Wishlist = require("../wishlist/wishlist_model");
 const Order = require("../orders/order_model");
-const ProductPresence = require("../analytics/product_presence_model");
 const sendEmail = require("../../services/email_service");
 const generateOTP = require("../../utils/generateOTP");
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
+
+const cleanupAccountProductPresence = async (
+  userId,
+  db = mongoose.connection.db
+) => {
+  if (!db) return { collectionPresent: false, deletedCount: 0 };
+
+  const collections = await db
+    .listCollections({ name: "productpresences" }, { nameOnly: true })
+    .toArray();
+  if (collections.length === 0) {
+    return { collectionPresent: false, deletedCount: 0 };
+  }
+
+  const result = await db.collection("productpresences").deleteMany({
+    user: userId,
+  });
+  return {
+    collectionPresent: true,
+    deletedCount: result.deletedCount ?? 0,
+  };
+};
 
 const createError = (message, statusCode = 400) => {
   const error = new Error(message);
@@ -316,7 +338,7 @@ const deleteAccount = async (
   await Promise.all([
     Cart.deleteMany({ user: userId }),
     Wishlist.deleteMany({ user: userId }),
-    ProductPresence.deleteMany({ user: userId }),
+    cleanupAccountProductPresence(userId),
     Address.deleteMany({
       user: userId,
       _id: { $nin: orderAddressIds },
@@ -352,4 +374,5 @@ module.exports = {
   sendEmailChangeOtp,
   verifyEmailChangeOtp,
   deleteAccount,
+  cleanupAccountProductPresence,
 };

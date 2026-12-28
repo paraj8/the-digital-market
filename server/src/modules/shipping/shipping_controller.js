@@ -2,17 +2,9 @@ const { createShippingService } = require("./shipping_service");
 const { isShippingCheckoutEnabled } = require("./shipping_config");
 const { ShippingError } = require("./shipping_errors");
 const { createDelhiveryAdapter } = require("./providers/delhivery/delhivery_adapter");
-const { createTrackingEventService } = require("./tracking_event_service");
 const crypto = require("crypto");
-const {
-  createTrackingWebhookService,
-} = require("./tracking_webhook_service");
 
 const shippingService = createShippingService();
-const trackingWebhookService = createTrackingWebhookService({
-  providers: [createDelhiveryAdapter()],
-  trackingEventProcessor: createTrackingEventService(),
-});
 
 const handleError = (res, error) => {
   const known = error instanceof ShippingError;
@@ -153,31 +145,11 @@ const createQuote = async (req, res) => {
   }
 };
 
-const receiveTrackingWebhook = async (req, res) => {
-  try {
-    const acknowledgement = await trackingWebhookService.receive({
-      providerId: req.params.providerId,
-      headers: req.headers,
-      rawBody: req.rawBody,
-    });
-    const response = res.status(acknowledgement.statusCode);
-    if (acknowledgement.contentType) {
-      response.type(acknowledgement.contentType);
-    }
-    return typeof acknowledgement.body === "string"
-      ? response.send(acknowledgement.body)
-      : response.json(acknowledgement.body);
-  } catch (error) {
-    return handleError(res, error);
-  }
-};
-
 module.exports = {
   getCheckoutStatus,
   checkServiceability,
   checkPinCodeServiceability,
   checkPinCodeTransitEstimate,
   createQuote,
-  receiveTrackingWebhook,
   handleError,
 };

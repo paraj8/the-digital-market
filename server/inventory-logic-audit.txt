@@ -1,0 +1,4641 @@
+]633;E;for file in src/modules/inventory/inventory_service.js src/modules/products/admin/admin_product_service.js src/modules/products/products_service.js src/modules/orders/order_services/order_inventory_service.js\x3b do     echo ""\x3b     echo "========== $file =========="\x3b     cat "$file"\x3b done > inventory-logic-audit.txt;9bf35050-1291-4fad-9eb7-897f1daeb684]633;C
+========== src/modules/inventory/inventory_service.js ==========
+const mongoose = require("mongoose");
+const Product = require("../products/products_model");
+const Warehouse = require("../warehouses/warehouse_model");
+const Inventory = require("./inventory_model");
+const InventoryAdjustment = require("./inventory_adjustment_model");
+const Order = require("../orders/order_model");
+const WarehouseReturnCase = require("../returns/warehouse_return_case_model");
+const {
+  createReturnInventoryDisabledError,
+  isReturnInventoryRestorationEnabled,
+} = require("../returns/return_inventory_feature_flag");
+
+const MAX_QUANTITY = 1_000_000;
+
+const getInventoryAvailableQuantity = (inventory) =>
+  Math.max(0, inventory.quantity - (inventory.reservedQuantity ?? 0));
+
+const createInventoryError = (message, statusCode = 400) => {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+};
+
+const parseObjectId = (value, label) => {
+  const normalizedValue =
+    value instanceof mongoose.Types.ObjectId
+      ? String(value)
+      : value;
+  if (
+    typeof normalizedValue !== "string" ||
+    !/^[a-f\d]{24}$/i.test(normalizedValue)
+  ) {
+    throw createInventoryError(`Invalid ${label}.`);
+  }
+  return new mongoose.Types.ObjectId(normalizedValue);
+};
+
+const validateQuantity = (value, label = "quantity") => {
+  if (
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > MAX_QUANTITY
+  ) {
+    throw createInventoryError(
+      `${label} must be a whole number between 0 and ${MAX_QUANTITY}.`
+    );
+  }
+  return value;
+};
+
+const parseAssignments = (value) => {
+  let assignments = value;
+  if (typeof assignments === "string") {
+    try {
+      assignments = JSON.parse(assignments);
+    } catch {
+      throw createInventoryError("Invalid warehouse inventory data.");
+    }
+  }
+  if (!Array.isArray(assignments) || assignments.length > 5000) {
+    throw createInventoryError("Warehouse inventory must be an array.");
+  }
+
+  const normalized = assignments.map((assignment) => {
+    if (!assignment || typeof assignment !== "object") {
+      throw createInventoryError("Invalid warehouse inventory assignment.");
+    }
+    if (
+      typeof assignment.quantity === "boolean" ||
+      (typeof assignment.quantity === "string" &&
+        assignment.quantity.trim() === "")
+    ) {
+      throw createInventoryError("Inventory quantity must be a whole number.");
+    }
+    const variantAttributes =
+      assignment.variantAttributes &&
+      typeof assignment.variantAttributes === "object" &&
+      !Array.isArray(assignment.variantAttributes)
+        ? Object.fromEntries(
+            Object.entries(assignment.variantAttributes).map(
+              ([name, value]) => [String(name), String(value)]
+            )
+          )
+        : null;
+    return {
+      warehouseId: parseObjectId(assignment.warehouseId, "warehouse ID"),
+      variantId: assignment.variantId
+        ? parseObjectId(assignment.variantId, "variant ID")
+        : null,
+      variantAttributes,
+      quantity: validateQuantity(Number(assignment.quantity)),
+    };
+  });
+  const keys = normalized.map(
+    ({ warehouseId, variantId, variantAttributes }) =>
+      `${warehouseId}:${variantId ?? (variantAttributes
+        ? JSON.stringify(Object.entries(variantAttributes).sort())
+        : "base")}`
+  );
+  if (new Set(keys).size !== keys.length) {
+    throw createInventoryError(
+      "A warehouse can only be assigned once per product or variant."
+    );
+  }
+  return normalized;
+};
+
+const getVariantForAssignment = (product, variantId) => {
+  if (product.hasVariants) {
+    const variant = variantId ? product.variants.id(variantId) : null;
+    if (!variant) {
+      throw createInventoryError(
+        "Each warehouse assignment must identify a valid product variant."
+      );
+    }
+    return variant;
+  }
+
+  if (variantId) {
+    throw createInventoryError(
+      "This product does not have variants."
+    );
+  }
+  return null;
+};
+
+const inventoryKey = (warehouseId, variantId) =>
+  `${warehouseId}:${variantId ?? "base"}`;
+
+const createAdjustment = async ({
+  product,
+  variant,
+  warehouse,
+  previousQuantity,
+  newQuantity,
+  adjustmentType,
+  reason = "",
+  order = null,
+  adminUser = null,
+  sourceReturnCase = null,
+  sourceReturnLineKey = null,
+  adjustmentModel = InventoryAdjustment,
+  session,
+}) => {
+  if (previousQuantity === newQuantity) {
+    return null;
+  }
+
+  const [adjustment] = await adjustmentModel.create(
+    [
+      {
+        product: product._id,
+        productTitle: product.title,
+        productSku: product.sku,
+        variantId: variant?._id ?? null,
+        variantSku: variant?.sku ?? "",
+        variantAttributes: variant?.attributes ?? {},
+        warehouse: warehouse._id,
+        warehouseName: warehouse.name,
+        warehouseCode: warehouse.code,
+        previousQuantity,
+        newQuantity,
+        adjustmentType,
+        reason,
+        order,
+        adminUser,
+        sourceReturnCase,
+        sourceReturnLineKey,
+      },
+    ],
+    { session }
+  );
+  return adjustment;
+};
+
+const refreshProductStockSummary = async (productId, session) => {
+  const product = await Product.findById(productId).session(session);
+  if (!product) {
+    throw createInventoryError("Product not found.", 404);
+  }
+  if (product.inventoryMode !== "warehouse") {
+    return product;
+  }
+
+  const totals = await Inventory.aggregate([
+    {
+      $match: {
+        product: product._id,
+        isActive: true,
+      },
+    },
+    {
+      $lookup: {
+        from: Warehouse.collection.name,
+        localField: "warehouse",
+        foreignField: "_id",
+        as: "warehouseRecord",
+      },
+    },
+    { $unwind: "$warehouseRecord" },
+    { $match: { "warehouseRecord.isActive": true } },
+    {
+      $group: {
+        _id: "$variantId",
+        quantity: {
+          $sum: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  "$quantity",
+                  { $ifNull: ["$reservedQuantity", 0] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  ])
+    .session(session)
+    .exec();
+  const quantities = new Map(
+    totals.map((entry) => [
+      entry._id ? String(entry._id) : "base",
+      entry.quantity,
+    ])
+  );
+
+  if (product.hasVariants) {
+    let total = 0;
+    for (const variant of product.variants) {
+      const quantity = quantities.get(String(variant._id)) ?? 0;
+      variant.stock = quantity;
+      total += quantity;
+    }
+    product.stock = total;
+  } else {
+    product.stock = quantities.get("base") ?? 0;
+  }
+
+  await product.save({ session });
+  return product;
+};
+
+const getProductInventory = async (productId) => {
+  const rows = await Inventory.find({
+    product: productId,
+    isActive: true,
+  })
+    .populate(
+      "warehouse",
+      "name code contactPerson phone email addressLine1 addressLine2 city state postalCode country isActive"
+    )
+    .sort({ warehouse: 1, variantId: 1 })
+    .lean();
+  return rows.map((row) => ({
+    ...row,
+    reservedQuantity: row.reservedQuantity ?? 0,
+    availableQuantity: getInventoryAvailableQuantity(row),
+  }));
+};
+
+const getAvailableStock = async (
+  productId,
+  variantId = null,
+  session = null
+) => {
+  const productObjectId = new mongoose.Types.ObjectId(String(productId));
+  const variantObjectId = variantId
+    ? new mongoose.Types.ObjectId(String(variantId))
+    : null;
+  const aggregate = Inventory.aggregate([
+    {
+      $match: {
+        product: productObjectId,
+        variantId: variantObjectId,
+        isActive: true,
+      },
+    },
+    {
+      $lookup: {
+        from: Warehouse.collection.name,
+        localField: "warehouse",
+        foreignField: "_id",
+        as: "warehouseRecord",
+      },
+    },
+    { $unwind: "$warehouseRecord" },
+    { $match: { "warehouseRecord.isActive": true } },
+    {
+      $group: {
+        _id: null,
+        quantity: {
+          $sum: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  "$quantity",
+                  { $ifNull: ["$reservedQuantity", 0] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  ]);
+  if (session) {
+    aggregate.session(session);
+  }
+  const [result] = await aggregate.exec();
+  return result?.quantity ?? 0;
+};
+
+const syncProductAssignments = async ({
+  product,
+  assignments: rawAssignments,
+  adminUser,
+  session,
+}) => {
+  if (product.inventoryMode !== "warehouse") {
+    throw createInventoryError(
+      "Enable warehouse inventory before assigning stock."
+    );
+  }
+  if (!product.trackInventory || product.allowBackorder) {
+    throw createInventoryError(
+      "Warehouse-managed products must track stock and cannot allow backorders."
+    );
+  }
+
+  const parsedAssignments = parseAssignments(rawAssignments);
+  const assignments = parsedAssignments.map((assignment) => {
+    let variant = null;
+    if (product.hasVariants) {
+      if (assignment.variantId) {
+        variant = getVariantForAssignment(
+          product,
+          assignment.variantId
+        );
+        if (
+          assignment.variantAttributes &&
+          Object.entries(assignment.variantAttributes).some(
+            ([name, value]) =>
+              String(variant.attributes.get(name) ?? "") !== value
+          )
+        ) {
+          throw createInventoryError(
+            "Warehouse assignment variant details do not match the product."
+          );
+        }
+      } else if (assignment.variantAttributes) {
+        const attributeEntries = Object.entries(
+          assignment.variantAttributes
+        );
+        variant = product.variants.find((candidate) => {
+          const attributes = Object.fromEntries(candidate.attributes);
+          return (
+            Object.keys(attributes).length === attributeEntries.length &&
+            attributeEntries.every(
+              ([name, value]) => attributes[name] === value
+            )
+          );
+        });
+        if (!variant) {
+          throw createInventoryError(
+            "Warehouse assignment does not match a valid product variant."
+          );
+        }
+      } else {
+        throw createInventoryError(
+          "Each warehouse assignment must identify a valid product variant."
+        );
+      }
+    } else if (assignment.variantId || assignment.variantAttributes) {
+      throw createInventoryError("This product does not have variants.");
+    }
+
+    return {
+      ...assignment,
+      variantId: variant?._id ?? null,
+    };
+  });
+  const resolvedKeys = assignments.map((assignment) =>
+    inventoryKey(assignment.warehouseId, assignment.variantId)
+  );
+  if (new Set(resolvedKeys).size !== resolvedKeys.length) {
+    throw createInventoryError(
+      "A warehouse can only be assigned once per product or variant."
+    );
+  }
+  const warehouseIds = [...new Set(assignments.map((entry) => String(entry.warehouseId)))];
+  const warehouses = warehouseIds.length
+    ? await Warehouse.find({ _id: { $in: warehouseIds } }).session(session)
+    : [];
+  const warehousesById = new Map(
+    warehouses.map((warehouse) => [String(warehouse._id), warehouse])
+  );
+  for (const assignment of assignments) {
+    if (!warehousesById.has(String(assignment.warehouseId))) {
+      throw createInventoryError("Warehouse not found.", 404);
+    }
+    getVariantForAssignment(product, assignment.variantId);
+  }
+
+  const existing = await Inventory.find({ product: product._id }).session(session);
+  const existingByKey = new Map(
+    existing.map((entry) => [
+      inventoryKey(entry.warehouse, entry.variantId),
+      entry,
+    ])
+  );
+  const submittedKeys = new Set();
+
+  for (const assignment of assignments) {
+    const key = inventoryKey(
+      assignment.warehouseId,
+      assignment.variantId
+    );
+    submittedKeys.add(key);
+    const warehouse = warehousesById.get(String(assignment.warehouseId)) ??
+      await Warehouse.findById(assignment.warehouseId).session(session);
+    if (!warehouse) {
+      throw createInventoryError("Warehouse not found.", 404);
+    }
+    const current = existingByKey.get(key);
+    const previousQuantity = current?.quantity ?? 0;
+    const reservedQuantity = current?.reservedQuantity ?? 0;
+    if (assignment.quantity < reservedQuantity) {
+      throw createInventoryError(
+        `Warehouse stock cannot be reduced below the ${reservedQuantity} reserved units.`,
+        409
+      );
+    }
+
+    if (
+      !warehouse.isActive &&
+      assignment.quantity > previousQuantity
+    ) {
+      throw createInventoryError(
+        `Inactive warehouse ${warehouse.name} cannot receive additional stock.`
+      );
+    }
+
+    let inventory = current;
+    if (!inventory) {
+      if (assignment.quantity === 0) {
+        continue;
+      }
+      [inventory] = await Inventory.create(
+        [
+          {
+            product: product._id,
+            variantId: assignment.variantId,
+            warehouse: assignment.warehouseId,
+            quantity: assignment.quantity,
+            updatedBy: adminUser,
+          },
+        ],
+        { session }
+      );
+    } else {
+      inventory.quantity = assignment.quantity;
+      inventory.isActive = true;
+      inventory.updatedBy = adminUser;
+      await inventory.save({ session });
+    }
+
+    if (previousQuantity !== assignment.quantity) {
+      const variant = getVariantForAssignment(
+        product,
+        assignment.variantId
+      );
+      await createAdjustment({
+        product,
+        variant,
+        warehouse,
+        previousQuantity,
+        newQuantity: assignment.quantity,
+        adjustmentType: "product_assignment",
+        reason: "Updated from product editor",
+        adminUser,
+        session,
+      });
+    }
+  }
+
+  for (const [key, inventory] of existingByKey) {
+    if (submittedKeys.has(key) || !inventory.isActive) {
+      continue;
+    }
+    if (inventory.quantity > 0) {
+      throw createInventoryError(
+        "Set an assignment to zero stock before removing it."
+      );
+    }
+    inventory.isActive = false;
+    inventory.updatedBy = adminUser;
+    await inventory.save({ session });
+  }
+
+  return refreshProductStockSummary(product._id, session);
+};
+
+const adjustInventory = async ({
+  productId,
+  variantId,
+  warehouseId,
+  delta,
+  reason,
+  adminUser,
+  session,
+}) => {
+  const product = await Product.findById(productId).session(session);
+  if (!product) {
+    throw createInventoryError("Product not found.", 404);
+  }
+  if (product.inventoryMode !== "warehouse") {
+    throw createInventoryError(
+      "Assign this product to warehouse inventory before adjusting stock."
+    );
+  }
+  if (!product.trackInventory || product.allowBackorder) {
+    throw createInventoryError(
+      "Warehouse-managed products must track stock and cannot allow backorders."
+    );
+  }
+  const variant = getVariantForAssignment(product, variantId);
+  if (!Number.isInteger(delta) || delta === 0) {
+    throw createInventoryError(
+      "Adjustment delta must be a non-zero whole number."
+    );
+  }
+  const warehouse = await Warehouse.findById(warehouseId).session(session);
+  if (!warehouse) {
+    throw createInventoryError("Warehouse not found.", 404);
+  }
+  if (warehouse.isActive !== true && delta > 0) {
+    throw createInventoryError(
+      "Inactive warehouses cannot receive additional stock."
+    );
+  }
+
+  const identity = {
+    product: product._id,
+    variantId: variant?._id ?? null,
+    warehouse: warehouse._id,
+  };
+  let inventory = await Inventory.findOne(identity).session(session);
+  const previousQuantity = inventory?.quantity ?? 0;
+  const newQuantity = validateQuantity(
+    previousQuantity + delta,
+    "Adjusted quantity"
+  );
+  if (delta === 0) {
+    throw createInventoryError("Adjustment must change the stock quantity.");
+  }
+  if (inventory) {
+    const filter = {
+      _id: inventory._id,
+      ...(delta < 0
+        ? {
+            $expr: {
+              $gte: [
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+                Math.abs(delta),
+              ],
+            },
+          }
+        : { quantity: { $lte: MAX_QUANTITY - delta } }),
+    };
+    inventory = await Inventory.findOneAndUpdate(
+      filter,
+      {
+        $inc: { quantity: delta },
+        $set: { isActive: true, updatedBy: adminUser },
+      },
+      { new: true, runValidators: true, session }
+    );
+    if (!inventory) {
+      throw createInventoryError(
+        "Stock changed before this adjustment was applied. Reload and retry.",
+        409
+      );
+    }
+  } else {
+    if (delta < 0) {
+      throw createInventoryError("Cannot reduce stock from an unassigned warehouse.");
+    }
+    [inventory] = await Inventory.create(
+      [
+        {
+          ...identity,
+          quantity: delta,
+          updatedBy: adminUser,
+        },
+      ],
+      { session }
+    );
+  }
+
+  await createAdjustment({
+    product,
+    variant,
+    warehouse,
+    previousQuantity,
+    newQuantity,
+    adjustmentType: "manual_adjustment",
+    reason,
+    adminUser,
+    session,
+  });
+  await refreshProductStockSummary(product._id, session);
+  return inventory;
+};
+
+const planWarehouseAllocations = (warehouseStocks, requestedQuantity) => {
+  validateQuantity(requestedQuantity, "Requested quantity");
+  if (requestedQuantity < 1) {
+    throw createInventoryError("Requested quantity must be at least one.");
+  }
+  const available = warehouseStocks
+    .filter((stock) => stock.warehouse?.isActive && stock.quantity > 0)
+    .sort((left, right) => {
+      if (left.quantity !== right.quantity) {
+        return left.quantity - right.quantity;
+      }
+      return left.warehouse.code.localeCompare(right.warehouse.code);
+    });
+
+  const singleWarehouse = available.find(
+    (stock) => stock.quantity >= requestedQuantity
+  );
+  if (singleWarehouse) {
+    return [{ ...singleWarehouse, quantity: requestedQuantity }];
+  }
+
+  const split = [];
+  let remaining = requestedQuantity;
+  for (const stock of [...available].sort(
+    (left, right) =>
+      right.quantity - left.quantity ||
+      left.warehouse.code.localeCompare(right.warehouse.code)
+  )) {
+    const quantity = Math.min(stock.quantity, remaining);
+    split.push({ ...stock, quantity });
+    remaining -= quantity;
+    if (remaining === 0) {
+      return split;
+    }
+  }
+
+  throw createInventoryError(
+    `Insufficient warehouse stock. ${requestedQuantity - remaining} of ${requestedQuantity} units are available.`,
+    409
+  );
+};
+
+const snapshotWarehouseAllocation = (warehouse, quantity) => ({
+  warehouseId: warehouse._id,
+  warehouseName: warehouse.name,
+  warehouseCode: warehouse.code,
+  contactPerson: warehouse.contactPerson,
+  phone: warehouse.phone,
+  email: warehouse.email ?? "",
+  addressLine1: warehouse.addressLine1,
+  addressLine2: warehouse.addressLine2 ?? "",
+  city: warehouse.city,
+  state: warehouse.state,
+  postalCode: warehouse.postalCode,
+  country: warehouse.country,
+  quantity,
+});
+
+const deductWarehouseItem = async ({
+  product,
+  variantId,
+  quantity,
+  order,
+  session,
+}) => {
+  const inventoryRows = await Inventory.find({
+    product: product._id,
+    variantId: variantId ?? null,
+    isActive: true,
+    $expr: {
+      $gt: [
+        {
+          $subtract: [
+            "$quantity",
+            { $ifNull: ["$reservedQuantity", 0] },
+          ],
+        },
+        0,
+      ],
+    },
+  }).session(session);
+  const warehouseIds = inventoryRows.map((entry) => entry.warehouse);
+  const warehouses = await Warehouse.find({
+    _id: { $in: warehouseIds },
+    isActive: true,
+  }).session(session);
+  const warehousesById = new Map(
+    warehouses.map((warehouse) => [String(warehouse._id), warehouse])
+  );
+  const stocks = inventoryRows
+    .map((entry) => ({
+      entry,
+      quantity: getInventoryAvailableQuantity(entry),
+      warehouse: warehousesById.get(String(entry.warehouse)),
+    }))
+    .filter((stock) => stock.warehouse);
+  const allocations = planWarehouseAllocations(stocks, quantity);
+  const snapshots = [];
+  const variant = variantId ? product.variants.id(variantId) : null;
+
+  for (const allocation of allocations) {
+    const inventory = await Inventory.findOneAndUpdate(
+      {
+        _id: allocation.entry._id,
+        isActive: true,
+        $expr: {
+          $gte: [
+            {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    "$quantity",
+                    { $ifNull: ["$reservedQuantity", 0] },
+                  ],
+                },
+              ],
+            },
+            allocation.quantity,
+          ],
+        },
+      },
+      { $inc: { quantity: -allocation.quantity } },
+      { new: true, session }
+    );
+    if (!inventory) {
+      throw createInventoryError(
+        "Warehouse stock changed during order processing. Retry payment verification.",
+        409
+      );
+    }
+
+    snapshots.push(
+      snapshotWarehouseAllocation(
+        allocation.warehouse,
+        allocation.quantity
+      )
+    );
+    await createAdjustment({
+      product,
+      variant,
+      warehouse: allocation.warehouse,
+      previousQuantity: allocation.entry.quantity,
+      newQuantity: allocation.entry.quantity - allocation.quantity,
+      adjustmentType: "order_deduction",
+      reason: "Paid order inventory deduction",
+      order: order._id,
+      session,
+    });
+  }
+
+  return snapshots;
+};
+
+const restoreWarehouseItem = async ({
+  product,
+  variantId,
+  allocations,
+  order,
+  session,
+}) => {
+  const variant = variantId ? product.variants.id(variantId) : null;
+  if (variantId && !variant) {
+    throw createInventoryError(
+      `Cannot restore stock: variant for ${product.title} no longer exists.`,
+      409
+    );
+  }
+
+  for (const allocation of allocations) {
+    const warehouse = await Warehouse.findById(
+      allocation.warehouseId
+    ).session(session);
+    if (!warehouse) {
+      throw createInventoryError(
+        `Cannot restore stock: warehouse ${allocation.warehouseCode} no longer exists.`,
+        409
+      );
+    }
+    const identity = {
+      product: product._id,
+      variantId: variant?._id ?? null,
+      warehouse: warehouse._id,
+    };
+    let inventory = await Inventory.findOne(identity).session(session);
+    const previousQuantity = inventory?.quantity ?? 0;
+    const restoredQuantity = validateQuantity(
+      previousQuantity + allocation.quantity,
+      "Restored quantity"
+    );
+    if (inventory) {
+      inventory = await Inventory.findOneAndUpdate(
+        {
+          _id: inventory._id,
+          quantity: { $lte: MAX_QUANTITY - allocation.quantity },
+        },
+        {
+          $inc: { quantity: allocation.quantity },
+          $set: { isActive: true, updatedBy: null },
+        },
+        { new: true, session }
+      );
+      if (!inventory) {
+        throw createInventoryError(
+          "Stock changed before order restoration completed. Retry the cancellation.",
+          409
+        );
+      }
+    } else {
+      [inventory] = await Inventory.create(
+        [
+          {
+            ...identity,
+            quantity: restoredQuantity,
+            isActive: true,
+          },
+        ],
+        { session }
+      );
+    }
+    await createAdjustment({
+      product,
+      variant,
+      warehouse,
+      previousQuantity,
+      newQuantity: restoredQuantity,
+      adjustmentType: "order_restoration",
+      reason: "Cancelled order inventory restoration",
+      order: order._id,
+      session,
+    });
+  }
+};
+
+const createReturnInventoryRestorer = ({
+  productModel = Product,
+  warehouseModel = Warehouse,
+  inventoryModel = Inventory,
+  adjustmentModel = InventoryAdjustment,
+  orderModel = Order,
+  returnCaseModel = WarehouseReturnCase,
+  refreshProductSummary = refreshProductStockSummary,
+  featureEnabled = isReturnInventoryRestorationEnabled,
+} = {}) => async ({
+  productId,
+  variantId,
+  warehouseId,
+  quantity,
+  returnCaseId,
+  returnLineKey,
+  orderId,
+  adminUser,
+  reason,
+  session,
+}) => {
+  if (!featureEnabled()) {
+    throw createReturnInventoryDisabledError();
+  }
+  if (!session) {
+    throw createInventoryError(
+      "Return inventory restoration requires a MongoDB transaction."
+    );
+  }
+  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+    throw createInventoryError(
+      "Return restoration quantity must be a positive whole number."
+    );
+  }
+  if (
+    typeof returnLineKey !== "string" ||
+    !returnLineKey.trim() ||
+    typeof reason !== "string" ||
+    !reason.trim() ||
+    !adminUser
+  ) {
+    throw createInventoryError(
+      "Return line key, approval reason, and administrator are required."
+    );
+  }
+
+  const parsedOrderId = parseObjectId(orderId, "order ID");
+  const parsedReturnCaseId = parseObjectId(
+    returnCaseId,
+    "return case ID"
+  );
+  const orderQuery = orderModel.findById(parsedOrderId);
+  const order = await orderQuery.session(session);
+  if (
+    !order ||
+    order.orderStatus === "cancelled" ||
+    order.inventoryStatus !== "deducted"
+  ) {
+    throw createInventoryError(
+      "Order cancellation restoration conflicts with this return restoration.",
+      409
+    );
+  }
+  const orderLock = await orderModel.updateOne(
+    {
+      _id: parsedOrderId,
+      orderStatus: { $ne: "cancelled" },
+      inventoryStatus: "deducted",
+    },
+    { $inc: { __v: 1 } },
+    { session, timestamps: false }
+  );
+  if (!orderLock.matchedCount) {
+    throw createInventoryError(
+      "Order inventory state changed before return restoration. Reconcile cancellation first.",
+      409
+    );
+  }
+
+  const returnCaseQuery = returnCaseModel.findById(parsedReturnCaseId);
+  const returnCase = await returnCaseQuery.session(session);
+  if (
+    !returnCase ||
+    String(returnCase.order) !== String(order._id) ||
+    returnCase.status !== "inventory_adjustment_pending" ||
+    !returnCase.receiptClosedAt ||
+    !returnCase.inspections.length ||
+    String(returnCase.receivingWarehouse) !== String(warehouseId)
+  ) {
+    throw createInventoryError(
+      "The return case is not approved for inventory restoration.",
+      409
+    );
+  }
+  const returnLine = returnCase.lines.find((line) => {
+    const key = [
+      line.sourcePackageNumber,
+      line.sourceOrderItemIndex,
+      String(line.product),
+      String(line.variantId ?? ""),
+    ].join(":");
+    return key === returnLineKey;
+  });
+  if (
+    !returnLine ||
+    String(returnLine.product) !== String(productId) ||
+    String(returnLine.variantId ?? "") !== String(variantId ?? "") ||
+    returnLine.sellableQuantity !== quantity ||
+    returnLine.inventoryAdjustment ||
+    returnCase.lines.some(
+      (line) =>
+        line.receivedQuantity > line.authorizedReturnQuantity ||
+        line.missingQuantity !==
+          line.authorizedReturnQuantity - line.receivedQuantity ||
+        line.receivedQuantity !==
+        line.sellableQuantity +
+          line.damagedQuantity +
+          line.mismatchedQuantity
+    )
+  ) {
+    throw createInventoryError(
+      "Inspected sellable return quantity does not match the approved return line.",
+      409
+    );
+  }
+
+  const existingAdjustmentQuery = adjustmentModel.findOne({
+    sourceReturnCase: parsedReturnCaseId,
+    sourceReturnLineKey: returnLineKey,
+  });
+  const existingAdjustment = await existingAdjustmentQuery.session(session);
+  if (existingAdjustment) {
+    if (
+      String(existingAdjustment.sourceReturnCase) !==
+        String(parsedReturnCaseId) ||
+      existingAdjustment.sourceReturnLineKey !== returnLineKey ||
+      String(existingAdjustment.product) !== String(productId) ||
+      String(existingAdjustment.variantId ?? "") !== String(variantId ?? "") ||
+      String(existingAdjustment.warehouse) !== String(warehouseId) ||
+      existingAdjustment.adjustmentType !== "warehouse_return_restoration" ||
+      existingAdjustment.newQuantity - existingAdjustment.previousQuantity !==
+        quantity
+    ) {
+      throw createInventoryError(
+        "An existing inventory ledger entry conflicts with this return line. Manual reconciliation is required.",
+        409
+      );
+    }
+    return existingAdjustment;
+  }
+
+  const productQuery = productModel.findById(
+    parseObjectId(productId, "product ID")
+  );
+  const product = await productQuery.session(session);
+  if (
+    !product ||
+    product.isActive !== true ||
+    product.inventoryMode !== "warehouse" ||
+    !product.trackInventory ||
+    product.allowBackorder
+  ) {
+    throw createInventoryError(
+      "Only active, warehouse-managed tracked products can receive returned sellable stock.",
+      409
+    );
+  }
+  const variant = getVariantForAssignment(product, variantId);
+  if (variant && variant.isActive === false) {
+    throw createInventoryError(
+      "Inactive product variants cannot receive returned sellable stock.",
+      409
+    );
+  }
+  const warehouseQuery = warehouseModel.findById(
+    parseObjectId(warehouseId, "receiving warehouse ID")
+  );
+  const warehouse = await warehouseQuery.session(session);
+  if (!warehouse || warehouse.isActive !== true) {
+    throw createInventoryError(
+      "The receiving warehouse must be active.",
+      409
+    );
+  }
+
+  const identity = {
+    product: product._id,
+    variantId: variant?._id ?? null,
+    warehouse: warehouse._id,
+  };
+  const inventoryQuery = inventoryModel.findOne(identity);
+  let inventory = await inventoryQuery.session(session);
+  const previousQuantity = inventory?.quantity ?? 0;
+  const newQuantity = validateQuantity(
+    previousQuantity + quantity,
+    "Restored quantity"
+  );
+  if (inventory) {
+    inventory = await inventoryModel.findOneAndUpdate(
+      {
+        _id: inventory._id,
+        quantity: { $lte: MAX_QUANTITY - quantity },
+      },
+      {
+        $inc: { quantity },
+        $set: { isActive: true, updatedBy: adminUser },
+      },
+      { new: true, runValidators: true, session }
+    );
+    if (!inventory) {
+      throw createInventoryError(
+        "Inventory changed before return restoration completed. Retry after reconciliation.",
+        409
+      );
+    }
+  } else {
+    [inventory] = await inventoryModel.create(
+      [
+        {
+          ...identity,
+          quantity,
+          isActive: true,
+          updatedBy: adminUser,
+        },
+      ],
+      { session }
+    );
+  }
+  const adjustment = await createAdjustment({
+    product,
+    variant,
+    warehouse,
+    previousQuantity,
+    newQuantity,
+    adjustmentType: "warehouse_return_restoration",
+    reason: reason.trim(),
+    order: order._id,
+    adminUser,
+    sourceReturnCase: parsedReturnCaseId,
+    sourceReturnLineKey: returnLineKey,
+    adjustmentModel,
+    session,
+  });
+  await refreshProductSummary(product._id, session);
+  return adjustment;
+};
+
+const restoreReturnInventory = createReturnInventoryRestorer();
+
+const refreshWarehouseProductSummaries = async (
+  warehouseId,
+  session
+) => {
+  const productIds = await Inventory.distinct("product", {
+    warehouse: warehouseId,
+  }).session(session);
+  for (const productId of productIds) {
+    await refreshProductStockSummary(productId, session);
+  }
+};
+
+const listInventory = async ({
+  warehouseId,
+  search,
+  status = "all",
+  page = 1,
+  limit = 20,
+}) => {
+  const currentPage = Number(page);
+  const pageSize = Number(limit);
+  if (
+    !Number.isInteger(currentPage) ||
+    currentPage < 1 ||
+    !Number.isInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > 100
+  ) {
+    throw createInventoryError("Invalid pagination values.");
+  }
+  if (!["all", "low-stock", "out-of-stock"].includes(status)) {
+    throw createInventoryError("Invalid inventory status filter.");
+  }
+
+  const match = { isActive: true };
+  if (warehouseId) {
+    match.warehouse = parseObjectId(warehouseId, "warehouse ID");
+  }
+  const escapedSearch =
+    typeof search === "string" ? search.trim().slice(0, 100) : "";
+
+  const pipeline = [
+    { $match: match },
+    {
+      $lookup: {
+        from: Product.collection.name,
+        localField: "product",
+        foreignField: "_id",
+        as: "productRecord",
+      },
+    },
+    { $unwind: "$productRecord" },
+    {
+      $lookup: {
+        from: Warehouse.collection.name,
+        localField: "warehouse",
+        foreignField: "_id",
+        as: "warehouseRecord",
+      },
+    },
+    { $unwind: "$warehouseRecord" },
+    {
+      $addFields: {
+        reservedQuantity: { $ifNull: ["$reservedQuantity", 0] },
+        availableQuantity: {
+          $max: [
+            0,
+            {
+              $subtract: [
+                "$quantity",
+                { $ifNull: ["$reservedQuantity", 0] },
+              ],
+            },
+          ],
+        },
+        variant: {
+          $first: {
+            $filter: {
+              input: { $ifNull: ["$productRecord.variants", []] },
+              as: "candidate",
+              cond: { $eq: ["$$candidate._id", "$variantId"] },
+            },
+          },
+        },
+      },
+    },
+  ];
+
+  if (escapedSearch) {
+    const regex = new RegExp(
+      escapedSearch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "i"
+    );
+    pipeline.push({
+      $match: {
+        $or: [
+          { "productRecord.title": regex },
+          { "productRecord.sku": regex },
+          { "variant.sku": regex },
+          { "warehouseRecord.name": regex },
+          { "warehouseRecord.code": regex },
+        ],
+      },
+    });
+  }
+  if (status === "out-of-stock") {
+    pipeline.push({ $match: { availableQuantity: 0 } });
+  }
+  if (status === "low-stock") {
+    pipeline.push({
+      $match: {
+        $expr: {
+          $and: [
+            { $gt: ["$availableQuantity", 0] },
+            {
+              $lte: [
+                "$availableQuantity",
+                { $ifNull: ["$productRecord.lowStockThreshold", 5] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  }
+  pipeline.push({
+    $facet: {
+      data: [
+        {
+          $sort: {
+            "productRecord.title": 1,
+            "warehouseRecord.name": 1,
+            variantId: 1,
+          },
+        },
+        { $skip: (currentPage - 1) * pageSize },
+        { $limit: pageSize },
+        {
+          $project: {
+            _id: 1,
+            quantity: 1,
+            reservedQuantity: 1,
+            availableQuantity: 1,
+            isActive: 1,
+            updatedAt: 1,
+            variantId: 1,
+            product: {
+              _id: "$productRecord._id",
+              title: "$productRecord.title",
+              sku: "$productRecord.sku",
+              isActive: "$productRecord.isActive",
+              lowStockThreshold: "$productRecord.lowStockThreshold",
+            },
+            variant: {
+              _id: "$variant._id",
+              sku: "$variant.sku",
+              attributes: "$variant.attributes",
+            },
+            warehouse: {
+              _id: "$warehouseRecord._id",
+              name: "$warehouseRecord.name",
+              code: "$warehouseRecord.code",
+              isActive: "$warehouseRecord.isActive",
+            },
+          },
+        },
+      ],
+      pagination: [{ $count: "total" }],
+    },
+  });
+
+  const [result] = await Inventory.aggregate(pipeline).exec();
+  const total = result?.pagination?.[0]?.total ?? 0;
+  return {
+    inventory: result?.data ?? [],
+    pagination: {
+      total,
+      page: currentPage,
+      limit: pageSize,
+      totalPages: Math.ceil(total / pageSize),
+    },
+  };
+};
+
+const buildDashboardAlertPipeline = (status, limit) => {
+  const stockItems = {
+    $cond: [
+      { $eq: ["$hasVariants", true] },
+      {
+        $map: {
+          input: { $ifNull: ["$variants", []] },
+          as: "variant",
+          in: {
+            variantId: "$$variant._id",
+            sku: "$$variant.sku",
+            attributes: "$$variant.attributes",
+            quantity: { $ifNull: ["$$variant.stock", 0] },
+          },
+        },
+      },
+      [
+        {
+          variantId: null,
+          sku: "$sku",
+          attributes: {},
+          quantity: { $ifNull: ["$stock", 0] },
+        },
+      ],
+    ],
+  };
+  const thresholdMatch =
+    status === "low-stock"
+      ? {
+          $expr: {
+            $and: [
+              { $gt: ["$stockItem.quantity", 0] },
+              {
+                $lte: [
+                  "$stockItem.quantity",
+                  { $ifNull: ["$lowStockThreshold", 5] },
+                ],
+              },
+            ],
+          },
+        }
+      : { "stockItem.quantity": 0 };
+
+  return [
+    { $match: { isActive: true, trackInventory: { $ne: false } } },
+    {
+      $project: {
+        _id: 1,
+        title: 1,
+        sku: 1,
+        inventoryMode: 1,
+        lowStockThreshold: 1,
+        stockItems,
+      },
+    },
+    { $unwind: "$stockItems" },
+    { $addFields: { stockItem: "$stockItems" } },
+    { $match: thresholdMatch },
+    {
+      $facet: {
+        count: [{ $count: "total" }],
+        items: [
+          { $sort: { "stockItem.quantity": 1, title: 1, _id: 1 } },
+          { $limit: limit },
+          {
+            $lookup: {
+              from: Inventory.collection.name,
+              let: { productId: "$_id", variantId: "$stockItem.variantId" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ["$product", "$$productId"] },
+                        { $eq: ["$variantId", "$$variantId"] },
+                        { $eq: ["$isActive", true] },
+                      ],
+                    },
+                  },
+                },
+                {
+                  $lookup: {
+                    from: Warehouse.collection.name,
+                    localField: "warehouse",
+                    foreignField: "_id",
+                    as: "warehouseRecord",
+                  },
+                },
+                { $unwind: "$warehouseRecord" },
+                { $match: { "warehouseRecord.isActive": true } },
+                {
+                  $project: {
+                    _id: 0,
+                    quantity: 1,
+                    name: "$warehouseRecord.name",
+                    code: "$warehouseRecord.code",
+                  },
+                },
+              ],
+              as: "warehouses",
+            },
+          },
+          {
+            $project: {
+              _id: 0,
+              productId: "$_id",
+              title: 1,
+              sku: "$stockItem.sku",
+              variantId: "$stockItem.variantId",
+              attributes: "$stockItem.attributes",
+              quantity: "$stockItem.quantity",
+              threshold: { $ifNull: ["$lowStockThreshold", 5] },
+              warehouses: 1,
+              inventoryMode: { $ifNull: ["$inventoryMode", "legacy"] },
+            },
+          },
+        ],
+      },
+    },
+  ];
+};
+
+const getDashboardInventoryAlerts = async (limit = 6) => {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+    throw createInventoryError("Invalid inventory alert limit.");
+  }
+  const [lowStockResult = {}, outOfStockResult = {}] = await Promise.all([
+    Product.aggregate(buildDashboardAlertPipeline("low-stock", limit))
+      .allowDiskUse(true)
+      .exec(),
+    Product.aggregate(buildDashboardAlertPipeline("out-of-stock", limit))
+      .allowDiskUse(true)
+      .exec(),
+  ]);
+  const [lowStock = {}, outOfStock = {}] = [
+    lowStockResult,
+    outOfStockResult,
+  ];
+  return {
+    lowStock: lowStock.items || [],
+    outOfStock: outOfStock.items || [],
+    lowStockCount: lowStock.count?.[0]?.total || 0,
+    outOfStockCount: outOfStock.count?.[0]?.total || 0,
+  };
+};
+
+const listAdjustments = async ({
+  productId,
+  warehouseId,
+  page = 1,
+  limit = 20,
+}) => {
+  const currentPage = Number(page);
+  const pageSize = Number(limit);
+  if (
+    !Number.isInteger(currentPage) ||
+    currentPage < 1 ||
+    !Number.isInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > 100
+  ) {
+    throw createInventoryError("Invalid pagination values.");
+  }
+  const filter = {};
+  if (productId) {
+    filter.product = parseObjectId(productId, "product ID");
+  }
+  if (warehouseId) {
+    filter.warehouse = parseObjectId(warehouseId, "warehouse ID");
+  }
+  const [adjustments, total] = await Promise.all([
+    InventoryAdjustment.find(filter)
+      .populate("adminUser", "fullName email")
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((currentPage - 1) * pageSize)
+      .limit(pageSize)
+      .lean(),
+    InventoryAdjustment.countDocuments(filter),
+  ]);
+  return {
+    adjustments,
+    pagination: {
+      total,
+      page: currentPage,
+      limit: pageSize,
+      totalPages: Math.ceil(total / pageSize),
+    },
+  };
+};
+
+module.exports = {
+  MAX_QUANTITY,
+  getInventoryAvailableQuantity,
+  createInventoryError,
+  parseObjectId,
+  validateQuantity,
+  parseAssignments,
+  getVariantForAssignment,
+  getProductInventory,
+  getAvailableStock,
+  syncProductAssignments,
+  adjustInventory,
+  planWarehouseAllocations,
+  snapshotWarehouseAllocation,
+  deductWarehouseItem,
+  restoreWarehouseItem,
+  createReturnInventoryRestorer,
+  restoreReturnInventory,
+  refreshProductStockSummary,
+  refreshWarehouseProductSummaries,
+  listInventory,
+  buildDashboardAlertPipeline,
+  getDashboardInventoryAlerts,
+  listAdjustments,
+};
+
+========== src/modules/products/admin/admin_product_service.js ==========
+const Product = require(
+  "../products_model"
+);
+const mongoose = require("mongoose");
+const Order = require("../../orders/order_model");
+const Inventory = require("../../inventory/inventory_model");
+const InventoryReservation = require("../../inventory/inventory_reservation_model");
+const Shipment = require("../../shipping/shipment_model");
+const Cart = require("../../carts/cart_model");
+const Wishlist = require("../../wishlist/wishlist_model");
+const ShippingPackagingProfile = require(
+  "../../shipping/shipping_packaging_profile_model"
+);
+const ShippingQuote = require(
+  "../../shipping/shipping_quote_model"
+);
+const {
+  isPackagingProfileVerified,
+} = require("../../shipping/shipping_packaging_profile_service");
+const inventoryService = require("../../inventory/inventory_service");
+const {
+  getEffectivePackingPolicy,
+  normalizePackingPolicy,
+} = require("../../shipping/shipping_packing_policy");
+const {
+  isPackagingProfileCompatible,
+  isPackagingTypeCompatible,
+} = require("../../shipping/effective_packaging_configuration");
+
+const productArrangementService = require(
+  "../product_arrangement_service"
+);
+
+const slugify = require(
+  "slugify"
+);
+
+const {
+  uploadImage,
+  deleteImage,
+} = require(
+  "../../../services/cloudinary_service"
+);
+
+const parseInventoryMode = (value, fallback = "legacy") => {
+  const mode = value === undefined ? fallback : value;
+  if (mode !== "legacy" && mode !== "warehouse") {
+    throw new Error("Invalid inventory mode");
+  }
+  return mode;
+};
+
+const createProductOperationError = (message, statusCode = 409) => {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+};
+
+const toAttributesObject = (attributes) => {
+  if (attributes instanceof Map) {
+    return Object.fromEntries(attributes);
+  }
+  if (attributes && typeof attributes === "object" && !Array.isArray(attributes)) {
+    return { ...attributes };
+  }
+  return {};
+};
+
+const getInventoryModeTransitionPreview = async (
+  product,
+  requestedMode,
+  assignments
+) => {
+  if (product.inventoryMode === requestedMode) {
+    return null;
+  }
+
+  const [activeReservation, unresolvedOrder, activeShipment, quotedQuote] =
+    await Promise.all([
+      InventoryReservation.exists({
+        status: { $in: ["active", "reconciliation_required"] },
+        "allocations.product": product._id,
+      }),
+      Order.exists({
+        "items.product": product._id,
+        orderStatus: { $nin: ["delivered", "cancelled"] },
+      }),
+      Shipment.exists({
+        "packages.productId": product._id,
+        bookingState: { $nin: ["cancelled"] },
+      }),
+      ShippingQuote.exists({
+        status: "quoted",
+        boundOrder: null,
+        $or: [
+          { "allocations.productId": product._id },
+          { "request.productId": product._id },
+        ],
+      }),
+    ]);
+
+  if (activeReservation) {
+    throw createProductOperationError(
+      "Inventory mode cannot be changed while active inventory reservations exist."
+    );
+  }
+  if (unresolvedOrder) {
+    throw createProductOperationError(
+      "Inventory mode cannot be changed while unresolved orders contain this product."
+    );
+  }
+  if (activeShipment) {
+    throw createProductOperationError(
+      "Inventory mode cannot be changed while an active shipment contains this product."
+    );
+  }
+
+  if (requestedMode === "legacy") {
+    const rows = await Inventory.find({
+      product: product._id,
+      isActive: true,
+    }).lean();
+    const reservedRows = rows.filter(
+      (row) => (row.reservedQuantity ?? 0) > 0
+    );
+    if (reservedRows.length > 0) {
+      throw createProductOperationError(
+        "Inventory mode cannot be changed while warehouse stock has active reservations."
+      );
+    }
+    if (product.hasVariants) {
+      const totals = new Map();
+      for (const row of rows) {
+        const key = String(row.variantId ?? "");
+        totals.set(key, (totals.get(key) ?? 0) + row.quantity);
+      }
+      const variants = product.variants.map((variant) => ({
+        id: String(variant._id),
+        name: Object.entries(toAttributesObject(variant.attributes))
+          .map(([name, value]) => `${name}: ${value}`)
+          .join(" / ") || variant.sku,
+        currentStock:
+          (totals.get(String(variant._id)) ?? 0) ||
+          (variant.legacyStock ?? variant.stock ?? 0),
+        proposedStock:
+          (totals.get(String(variant._id)) ?? 0) ||
+          (variant.legacyStock ?? variant.stock ?? 0),
+      }));
+      return {
+        from: "warehouse",
+        to: "legacy",
+        currentStock: variants.reduce((sum, variant) => sum + variant.currentStock, 0),
+        proposedStock: variants.reduce((sum, variant) => sum + variant.currentStock, 0),
+        variants,
+        activeQuotedCheckout: Boolean(quotedQuote),
+      };
+    }
+    const warehouseStock = rows.reduce((sum, row) => sum + row.quantity, 0);
+    const currentStock =
+      warehouseStock > 0
+        ? warehouseStock
+        : product.legacyStock ?? product.stock ?? 0;
+    return {
+      from: "warehouse",
+      to: "legacy",
+      currentStock,
+      proposedStock: currentStock,
+      variants: [],
+      activeQuotedCheckout: Boolean(quotedQuote),
+    };
+  }
+
+  if (!Array.isArray(assignments) || assignments.length === 0) {
+    throw createProductOperationError(
+      "Assign warehouse quantities before switching to warehouse inventory."
+    );
+  }
+  if (product.hasVariants) {
+    const totals = new Map();
+    for (const assignment of assignments) {
+      let variant = null;
+      if (assignment.variantId) {
+        variant = product.variants.id(assignment.variantId);
+      } else if (assignment.variantAttributes) {
+        const entries = Object.entries(assignment.variantAttributes);
+        variant = product.variants.find((candidate) => {
+          const attributes = toAttributesObject(candidate.attributes);
+          return entries.every(([name, value]) => attributes[name] === value);
+        });
+      }
+      if (!variant) {
+        throw createProductOperationError(
+          "Each warehouse assignment must identify a valid product variant."
+        );
+      }
+      const key = String(variant._id);
+      totals.set(key, (totals.get(key) ?? 0) + assignment.quantity);
+    }
+    const variants = product.variants.map((variant) => {
+      const existing = variant.legacyStock ?? variant.stock ?? 0;
+      const proposed = totals.get(String(variant._id)) ?? 0;
+      if (existing !== proposed) {
+        throw createProductOperationError(
+          `Warehouse stock for ${variant.sku} must reconcile exactly: current ${existing}, proposed ${proposed}.`,
+          409
+        );
+      }
+      return {
+        id: String(variant._id),
+        name: variant.sku,
+        currentStock: existing,
+        proposedStock: proposed,
+      };
+    });
+    return {
+      from: "legacy",
+      to: "warehouse",
+      currentStock: variants.reduce((sum, variant) => sum + variant.currentStock, 0),
+      proposedStock: variants.reduce((sum, variant) => sum + variant.proposedStock, 0),
+      variants,
+      activeQuotedCheckout: Boolean(quotedQuote),
+    };
+  }
+
+  const currentStock = product.legacyStock ?? product.stock ?? 0;
+  const proposedStock = assignments.reduce(
+    (sum, assignment) => sum + assignment.quantity,
+    0
+  );
+  if (currentStock !== proposedStock) {
+    throw createProductOperationError(
+      `Warehouse stock must reconcile exactly: current ${currentStock}, proposed ${proposedStock}.`
+    );
+  }
+  return {
+    from: "legacy",
+    to: "warehouse",
+    currentStock,
+    proposedStock,
+    variants: [],
+    activeQuotedCheckout: Boolean(quotedQuote),
+  };
+};
+
+const parseBooleanField = (value, fieldName) => {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  throw new Error(`Invalid ${fieldName} value`);
+};
+
+const normalizePackagingProfileId = (value, label) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const id = String(value);
+  if (!mongoose.isValidObjectId(id)) {
+    throw new Error(`${label} is invalid`);
+  }
+  return id;
+};
+
+const normalizeProductTags = (value) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return [];
+
+  const expand = (input) => {
+    if (Array.isArray(input)) return input.flatMap(expand);
+    if (typeof input !== "string") {
+      throw new Error("Invalid tags data");
+    }
+
+    const tag = input.trim();
+    if (!tag) return [];
+    if (
+      (tag.startsWith("[") && tag.endsWith("]")) ||
+      (tag.startsWith('"') && tag.endsWith('"'))
+    ) {
+      try {
+        const parsed = JSON.parse(tag);
+        if (Array.isArray(parsed)) return parsed.flatMap(expand);
+        if (
+          typeof parsed === "string" &&
+          parsed.trim().startsWith("[") &&
+          parsed.trim().endsWith("]")
+        ) {
+          return expand(parsed);
+        }
+      } catch {
+        // Keep legitimate literal punctuation when the value is not a tag array.
+      }
+    }
+    return [tag];
+  };
+
+  const seen = new Set();
+  return expand(value)
+    .map((tag) => tag.trim())
+    .filter((tag) => {
+      const key = tag.toLocaleLowerCase();
+      if (!tag || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+};
+
+const weightKgFromGrams = (value) => {
+  const weightInGrams =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(weightInGrams) && weightInGrams > 0
+    ? weightInGrams / 1000
+    : null;
+};
+
+const shippingConfigurationSnapshot = (product) => {
+  const variants = (product.variants || []).map((variant) => ({
+    id: variant._id ? String(variant._id) : null,
+    weight: variant.weight ?? null,
+    weightUnit: variant.weightUnit ?? "kg",
+    length: variant.length ?? null,
+    width: variant.width ?? null,
+    height: variant.height ?? null,
+    packingPolicyOverride: variant.packingPolicyOverride === true,
+    packingPolicy: variant.packingPolicy ?? null,
+    packagingProfileOverride: variant.packagingProfileOverride === true,
+    packagingProfileId: variant.packagingProfileId
+      ? String(variant.packagingProfileId)
+      : null,
+  }));
+  return JSON.stringify({
+    isDigital: product.isDigital === true,
+    shippingRequired: product.shippingRequired !== false,
+    weight: product.weight ?? null,
+    weightUnit: product.weightUnit ?? "kg",
+    length: product.length ?? null,
+    width: product.width ?? null,
+    height: product.height ?? null,
+    shippingChargeType: product.shippingChargeType ?? "free",
+    packagingType: product.packagingType ?? null,
+    packingPolicy: product.packingPolicy ?? null,
+    packagingProfileId: product.packagingProfileId
+      ? String(product.packagingProfileId)
+      : null,
+    variants,
+  });
+};
+
+const validatePackagingProfileAssignments = async (
+  data,
+  currentProduct = null
+) => {
+  const productProfileId =
+    data.packagingProfileId !== undefined
+      ? data.packagingProfileId
+      : currentProduct?.packagingProfileId
+        ? String(currentProduct.packagingProfileId)
+        : null;
+  const requestedIds = new Set(
+    productProfileId ? [String(productProfileId)] : []
+  );
+  const variants = Array.isArray(data.variants)
+    ? data.variants
+    : currentProduct?.variants || [];
+  for (const variant of variants) {
+    if (variant.packagingProfileOverride === true && variant.packagingProfileId) {
+      requestedIds.add(String(variant.packagingProfileId));
+    }
+  }
+  if (requestedIds.size === 0) return;
+
+  const profiles = await ShippingPackagingProfile.find({
+    _id: { $in: [...requestedIds] },
+    isActive: true,
+    archivedAt: null,
+  }).lean();
+  const profileById = new Map(
+    profiles.map((profile) => [String(profile._id), profile])
+  );
+  for (const profileId of requestedIds) {
+    const profile = profileById.get(profileId);
+    if (!profile || !isPackagingProfileVerified(profile)) {
+      const unchangedProductAssignment =
+        currentProduct?.packagingProfileId &&
+        String(currentProduct.packagingProfileId) === profileId &&
+        data.packagingProfileId === undefined;
+      const unchangedVariantAssignment = (currentProduct?.variants || []).some(
+        (variant) =>
+          variant.packagingProfileOverride === true &&
+          String(variant.packagingProfileId || "") === profileId &&
+          (data.variants || []).some(
+            (next) =>
+              String(next._id || "") === String(variant._id) &&
+              next.packagingProfileOverride === true &&
+              String(next.packagingProfileId || "") === profileId
+          )
+      );
+      if (unchangedProductAssignment || unchangedVariantAssignment) continue;
+      throw new Error(
+        "Packaging overrides must reference an active, verified profile."
+      );
+    }
+  }
+
+  const productPolicy = data.packingPolicy ?? currentProduct?.packingPolicy;
+  const productForPolicy = {
+    isDigital: data.isDigital ?? currentProduct?.isDigital,
+    shippingRequired:
+      data.shippingRequired ?? currentProduct?.shippingRequired,
+    packagingType: data.packagingType ?? currentProduct?.packagingType,
+    packingPolicy: productPolicy,
+  };
+  const assertCompatibility = (profile, product, variant = null) => {
+    const policy = getEffectivePackingPolicy(product, variant);
+    if (!isPackagingTypeCompatible(profile, product.packagingType)) {
+      throw new Error(
+        `Packaging profile ${profile.code} does not match the selected ${product.packagingType} packaging type.`
+      );
+    }
+    if (!isPackagingProfileCompatible(profile, policy)) {
+      throw new Error(
+        `Packaging profile ${profile.code} is incompatible with packing class ${policy.compatibilityClass}.`
+      );
+    }
+  };
+  if (productProfileId) {
+    const profile = profileById.get(String(productProfileId));
+    if (profile) {
+      assertCompatibility(profile, productForPolicy);
+    }
+  }
+  for (const variant of variants) {
+    if (
+      variant.packagingProfileOverride !== true ||
+      !variant.packagingProfileId
+    ) {
+      continue;
+    }
+    const profile = profileById.get(String(variant.packagingProfileId));
+    if (profile) {
+      assertCompatibility(profile, productForPolicy, variant);
+    }
+  }
+};
+
+const collectPackagingProfileIds = (product) => {
+  const ids = new Set();
+  if (product?.packagingProfileId) {
+    ids.add(String(product.packagingProfileId));
+  }
+  for (const variant of product?.variants || []) {
+    if (
+      variant.packagingProfileOverride === true &&
+      variant.packagingProfileId
+    ) {
+      ids.add(String(variant.packagingProfileId));
+    }
+  }
+  return ids;
+};
+
+const lockPackagingProfileAssignments = async (
+  beforeProduct,
+  afterProduct,
+  session
+) => {
+  const beforeIds = collectPackagingProfileIds(beforeProduct);
+  const afterIds = collectPackagingProfileIds(afterProduct);
+  const ids = [...new Set([...beforeIds, ...afterIds])];
+  if (ids.length === 0) return;
+  const profiles = await ShippingPackagingProfile.find({
+    _id: { $in: ids },
+  })
+    .session(session)
+    .lean();
+  const profileById = new Map(
+    profiles.map((profile) => [String(profile._id), profile])
+  );
+  for (const id of afterIds) {
+    const profile = profileById.get(id);
+    if (!profile || !profile.isActive || profile.archivedAt ||
+        !isPackagingProfileVerified(profile)) {
+      throw new Error(
+        "Packaging overrides must reference an active, verified profile."
+      );
+    }
+  }
+  for (const id of ids) {
+    if (!profileById.has(id)) {
+      if (afterIds.has(id)) {
+        throw new Error("Assigned packaging profile was not found.");
+      }
+      continue;
+    }
+    await ShippingPackagingProfile.updateOne(
+      { _id: id },
+      { $inc: { assignmentVersion: 1 } },
+      { session }
+    );
+  }
+};
+
+const normalizeProductBooleanFields = (data, current = {}) => {
+  for (const field of [
+    "isDigital",
+    "gstIncluded",
+    "trackInventory",
+    "allowBackorder",
+    "hasVariants",
+    "isActive",
+    "isFeatured",
+    "returnable",
+    "codAvailable",
+  ]) {
+    if (data[field] === undefined) continue;
+    if (data[field] === null || data[field] === "") {
+      delete data[field];
+      continue;
+    }
+    data[field] = parseBooleanField(data[field], field);
+  }
+};
+
+const normalizeShippingFields = (data, current = {}) => {
+  delete data.shippingMeasurementVerification;
+  if (data.packagingType !== undefined) {
+    if (data.packagingType === "" || data.packagingType === null) {
+      data.packagingType = null;
+    } else if (!["envelope", "carton"].includes(data.packagingType)) {
+      throw new Error("Choose Envelope or Carton packaging for physical products");
+    }
+  } else if (current.packagingType) {
+    data.packagingType = current.packagingType;
+  }
+  const packagingProfileId = normalizePackagingProfileId(
+    data.packagingProfileId,
+    "Packaging profile"
+  );
+  if (packagingProfileId !== undefined) {
+    data.packagingProfileId = packagingProfileId;
+  }
+  if (data.isDigital === null || data.isDigital === "") {
+    delete data.isDigital;
+  }
+  if (data.isDigital !== undefined && data.isDigital !== null && data.isDigital !== "") {
+    data.isDigital = parseBooleanField(data.isDigital, "isDigital");
+  }
+  const isDigital =
+    data.isDigital ?? current.isDigital ?? false;
+
+  if (data.weightInGrams !== undefined) {
+    const weightKg = weightKgFromGrams(data.weightInGrams);
+    if (!isDigital && weightKg === null) {
+      throw new Error("Physical products require a positive weight in grams");
+    }
+    if (isDigital) {
+      delete data.weightInGrams;
+      data.weight = 0;
+    } else {
+      data.weight = weightKg;
+      data.weightUnit = "kg";
+    }
+  } else if (!isDigital && data.weight !== undefined) {
+    // Backward compatibility: legacy API clients continue to send kilograms.
+    // This path intentionally does not reinterpret existing stored values.
+    const weightKg =
+      typeof data.weight === "number"
+        ? data.weight
+        : typeof data.weight === "string" && data.weight.trim() !== ""
+          ? Number(data.weight)
+          : NaN;
+    if (!Number.isFinite(weightKg) || weightKg <= 0) {
+      throw new Error("Physical products require a positive weight in kilograms");
+    }
+    data.weightUnit = "kg";
+  }
+
+  if (!isDigital && data.weightInGrams === undefined && data.weight === undefined) {
+    const currentWeight = Number(current.weight);
+    if (!Number.isFinite(currentWeight) || currentWeight <= 0) {
+      throw new Error("Physical products require a positive weight in grams");
+    }
+  }
+
+  delete data.weightInGrams;
+  if (isDigital) {
+    data.shippingRequired = false;
+    data.shippingChargeType = "free";
+  } else {
+    data.shippingRequired = true;
+    if (
+      data.packagingType === null ||
+      data.packagingType === ""
+    ) {
+      throw new Error("Choose Envelope or Carton packaging for physical products");
+    }
+    const requestedChargeType = data.shippingChargeType;
+    if (
+      requestedChargeType !== undefined &&
+      !["free", "charge"].includes(requestedChargeType)
+    ) {
+      throw new Error("Invalid shippingChargeType value");
+    }
+    if (requestedChargeType === undefined) {
+      data.shippingChargeType = current.shippingChargeType || "free";
+    }
+  }
+};
+
+const normalizeProductInventoryFlags = (data, current = {}) => {
+  for (const field of ["trackInventory", "allowBackorder"]) {
+    if (data[field] === undefined) {
+      continue;
+    }
+    if (typeof data[field] === "string") {
+      if (!["true", "false"].includes(data[field])) {
+        throw new Error(`Invalid ${field} value`);
+      }
+      data[field] = data[field] === "true";
+    } else if (typeof data[field] !== "boolean") {
+      throw new Error(`Invalid ${field} value`);
+    }
+  }
+  const trackInventory = data.trackInventory ?? current.trackInventory ?? true;
+  const allowBackorder = data.allowBackorder ?? current.allowBackorder ?? false;
+  if (!trackInventory || allowBackorder) {
+    const error = new Error(
+      "Warehouse-managed products must track stock and cannot allow backorders."
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+};
+
+const parseWarehouseAssignments = (data) => {
+  const rawAssignments = data.warehouseInventory;
+  delete data.warehouseInventory;
+  return rawAssignments === undefined
+    ? undefined
+    : inventoryService.parseAssignments(rawAssignments);
+};
+
+const preserveLegacyStockSnapshot = (data, product) => {
+  data.legacyStock = product.legacyStock ?? product.stock;
+  if (!Array.isArray(data.variants)) {
+    return;
+  }
+  data.variants = data.variants.map((variant) => {
+    const oldVariant = variant._id
+      ? product.variants.id(variant._id)
+      : null;
+    return {
+      ...variant,
+      legacyStock: oldVariant
+        ? oldVariant.legacyStock ?? oldVariant.stock
+        : null,
+    };
+  });
+};
+
+const preserveWarehouseSummary = (data, product) => {
+  data.inventoryMode = "warehouse";
+  data.stock = product.stock;
+  data.legacyStock = product.legacyStock;
+  if (Array.isArray(data.variants)) {
+    data.variants = data.variants.map((variant) => {
+      const currentVariant = variant._id
+        ? product.variants.id(variant._id)
+        : null;
+      return {
+        ...variant,
+        stock: currentVariant?.stock ?? 0,
+        legacyStock: currentVariant
+          ? currentVariant.legacyStock
+          : null,
+      };
+    });
+  }
+};
+
+const ensureRemovedVariantsAreSafe = async (
+  product,
+  variants,
+  session
+) => {
+  if (!Array.isArray(variants)) {
+    return;
+  }
+  const retainedIds = new Set(
+    variants.map((variant) => String(variant._id ?? "")).filter(Boolean)
+  );
+  const removedIds = product.variants
+    .filter((variant) => !retainedIds.has(String(variant._id)))
+    .map((variant) => variant._id);
+  if (removedIds.length === 0) {
+    return;
+  }
+
+  let inventoryQuery = Inventory.exists({
+    product: product._id,
+    variantId: { $in: removedIds },
+  });
+  let orderQuery = Order.exists({
+    items: {
+      $elemMatch: {
+        product: product._id,
+        variantId: { $in: removedIds },
+      },
+    },
+  });
+  if (session) {
+    inventoryQuery = inventoryQuery.session(session);
+    orderQuery = orderQuery.session(session);
+  }
+  const [inventoryReference, orderReference] = await Promise.all([
+    inventoryQuery,
+    orderQuery,
+  ]);
+  if (inventoryReference || orderReference) {
+    throw new Error(
+      "A variant with inventory or order history cannot be removed."
+    );
+  }
+};
+
+/* =========================================
+   GENERATE SKU
+========================================= */
+
+const generateSKU = async () => {
+  let sku;
+  let exists = true;
+
+  while (exists) {
+    sku =
+      "PRD-" +
+      Math.random()
+        .toString(36)
+        .substring(2, 8)
+        .toUpperCase();
+
+    exists = await Product.exists({
+      sku,
+    });
+  }
+
+  return sku;
+};
+
+const parseArrayField = (data, fieldName) => {
+  if (typeof data[fieldName] === "string") {
+    try {
+      data[fieldName] = JSON.parse(data[fieldName]);
+    } catch {
+      throw new Error(`Invalid ${fieldName} data`);
+    }
+  }
+
+  if (
+    data[fieldName] !== undefined &&
+    !Array.isArray(data[fieldName])
+  ) {
+    throw new Error(`Invalid ${fieldName} data`);
+  }
+};
+
+const parseImageOrderField = (data) => {
+  if (data.imageOrder === undefined) return null;
+  parseArrayField(data, "imageOrder");
+  if (!data.imageOrder.every((key) => typeof key === "string")) {
+    throw new Error("Invalid imageOrder data");
+  }
+  const imageOrder = data.imageOrder;
+  delete data.imageOrder;
+  return imageOrder;
+};
+
+const validateImageOrder = (imageOrder, existingImages, newImageCount) => {
+  if (imageOrder === null) return;
+  const expected = [
+    ...existingImages.map((image) => `existing:${image.publicId}`),
+    ...Array.from({ length: newImageCount }, (_, index) => `new:${index}`),
+  ];
+  if (
+    imageOrder.length !== expected.length ||
+    new Set(imageOrder).size !== imageOrder.length ||
+    expected.some((key) => !imageOrder.includes(key))
+  ) {
+    throw new Error("Image order does not match the selected product images");
+  }
+};
+
+const applyImageOrder = (imageOrder, existingImages, newImages) => {
+  const images = [...existingImages, ...newImages];
+  if (imageOrder === null) return images;
+  const imageByKey = new Map([
+    ...existingImages.map((image) => [`existing:${image.publicId}`, image]),
+    ...newImages.map((image, index) => [`new:${index}`, image]),
+  ]);
+  return imageOrder.map((key) => imageByKey.get(key));
+};
+
+const normalizeVariantData = async (
+  data,
+  productSku,
+  productId,
+  adminUserId = null
+) => {
+  if (data.hasVariants !== undefined) {
+    data.hasVariants = parseBooleanField(data.hasVariants, "hasVariants");
+  }
+
+  parseArrayField(data, "variantAttributes");
+  parseArrayField(data, "variants");
+
+  const hasVariantInput =
+    data.variantAttributes !== undefined || data.variants !== undefined;
+  const currentProduct = productId
+    ? await Product.findById(productId).select(
+      "isDigital weight length width height packingPolicy packagingProfileId packagingType variants"
+      )
+    : null;
+  if (data.packingPolicy !== undefined || !productId) {
+    data.packingPolicy = normalizePackingPolicy(data.packingPolicy, {
+      previous: currentProduct?.packingPolicy,
+      measurements: {
+        weight: Number(data.weight ?? currentProduct?.weight),
+        length: Number(data.length ?? currentProduct?.length),
+        width: Number(data.width ?? currentProduct?.width),
+        height: Number(data.height ?? currentProduct?.height),
+      },
+      verifiedBy: adminUserId,
+    });
+  }
+
+  if (!hasVariantInput) {
+    if (data.hasVariants) {
+      throw new Error("Variant attributes and variants are required");
+    }
+    return;
+  }
+
+  const attributes = data.variantAttributes ?? [];
+  const variants = data.variants ?? [];
+  const currentVariantIds = new Set(
+    (currentProduct?.variants ?? []).map((variant) =>
+      String(variant._id)
+    )
+  );
+  const isDigital =
+    data.isDigital !== undefined
+      ? parseBooleanField(data.isDigital, "isDigital")
+      : currentProduct?.isDigital ?? false;
+  const normalizedAttributes = attributes.map((attribute) => ({
+    name: String(attribute?.name ?? "").trim(),
+    values: Array.isArray(attribute?.values)
+      ? attribute.values.map((value) => String(value).trim()).filter(Boolean)
+      : [],
+  }));
+  const names = normalizedAttributes.map((attribute) =>
+    attribute.name.toLowerCase()
+  );
+
+  if (
+    normalizedAttributes.some(
+      (attribute) => !attribute.name || attribute.values.length === 0
+    ) ||
+    new Set(names).size !== names.length
+  ) {
+    throw new Error("Variant attributes must have unique names and values");
+  }
+
+  for (const attribute of normalizedAttributes) {
+    const values = attribute.values.map((value) => value.toLowerCase());
+    if (new Set(values).size !== values.length) {
+      throw new Error(`Duplicate values for variant attribute ${attribute.name}`);
+    }
+  }
+
+  if (data.hasVariants && normalizedAttributes.length === 0) {
+    throw new Error("Add at least one product variant attribute");
+  }
+  if (data.hasVariants && variants.length === 0) {
+    throw new Error("Generate at least one product variant");
+  }
+
+  const normalizedVariants = variants.map((variant, index) => {
+    if (variant._id && !currentVariantIds.has(String(variant._id))) {
+      throw new Error("Variant ID does not belong to this product");
+    }
+
+    const variantAttributes =
+      variant?.attributes && typeof variant.attributes === "object"
+        ? Object.fromEntries(
+            Object.entries(variant.attributes).map(([name, value]) => [
+              name.trim(),
+              String(value).trim(),
+            ])
+          )
+        : {};
+    const expectedNames = normalizedAttributes.map(
+      (attribute) => attribute.name
+    );
+
+    if (
+      variantAttributes &&
+      (Object.keys(variantAttributes).length !== expectedNames.length ||
+        expectedNames.some(
+          (name) =>
+            !normalizedAttributes
+              .find((attribute) => attribute.name === name)
+              ?.values.includes(variantAttributes[name])
+        ))
+    ) {
+      throw new Error("Every variant must use a valid value for each attribute");
+    }
+
+    const price = Number(variant.price);
+    const salePrice = Number(variant.salePrice ?? 0);
+    const costPrice = Number(variant.costPrice ?? 0);
+    const stock = Number(variant.stock ?? 0);
+    if (
+      variant.isActive !== undefined &&
+      typeof variant.isActive !== "boolean"
+    ) {
+      throw new Error("Variant active status must be a boolean");
+    }
+    const isActive = variant.isActive !== false;
+
+    if (
+      !Number.isFinite(price) ||
+      price < 0 ||
+      (data.hasVariants && isActive && price <= 0) ||
+      !Number.isFinite(salePrice) ||
+      salePrice < 0 ||
+      (salePrice > 0 && salePrice > price) ||
+      !Number.isFinite(costPrice) ||
+      costPrice < 0 ||
+      !Number.isInteger(stock) ||
+      stock < 0
+    ) {
+      throw new Error("Variant pricing or stock is invalid");
+    }
+
+    const oldVariant = variant._id
+      ? currentProduct?.variants?.id?.(variant._id) ??
+        (currentProduct?.variants ?? []).find(
+          (candidate) => String(candidate._id) === String(variant._id)
+        )
+      : null;
+
+    let variantWeight;
+    if (variant.weightInGrams !== undefined) {
+      variantWeight = weightKgFromGrams(variant.weightInGrams) ?? undefined;
+    } else if (variant.weight !== undefined) {
+      const weightKg =
+        typeof variant.weight === "number"
+          ? variant.weight
+          : typeof variant.weight === "string" && variant.weight.trim() !== ""
+            ? Number(variant.weight)
+            : NaN;
+      if (Number.isFinite(weightKg) && weightKg > 0) {
+        variantWeight = weightKg;
+      }
+    }
+
+    const normalizeDimension = (value) =>
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && value.trim() !== ""
+          ? Number(value)
+          : NaN;
+    const variantLength = Number.isFinite(normalizeDimension(variant.length))
+      ? normalizeDimension(variant.length)
+      : null;
+    const variantWidth = Number.isFinite(normalizeDimension(variant.width))
+      ? normalizeDimension(variant.width)
+      : null;
+    const variantHeight = Number.isFinite(normalizeDimension(variant.height))
+      ? normalizeDimension(variant.height)
+      : null;
+
+    const resolvedWeight =
+      variantWeight ??
+      (Number(oldVariant?.weight) > 0 ? Number(oldVariant.weight) : null);
+    const resolvedLength =
+      variantLength && variantLength > 0
+        ? variantLength
+        : Number(oldVariant?.length) > 0
+          ? Number(oldVariant.length)
+          : null;
+    const resolvedWidth =
+      variantWidth && variantWidth > 0
+        ? variantWidth
+        : Number(oldVariant?.width) > 0
+          ? Number(oldVariant.width)
+          : null;
+    const resolvedHeight =
+      variantHeight && variantHeight > 0
+        ? variantHeight
+        : Number(oldVariant?.height) > 0
+          ? Number(oldVariant.height)
+          : null;
+
+    if (
+      !isDigital &&
+      data.hasVariants &&
+      !oldVariant
+    ) {
+      if (!variantWeight || !variantLength || !variantWidth || !variantHeight ||
+          variantLength <= 0 || variantWidth <= 0 || variantHeight <= 0) {
+        throw new Error(
+          `Active variant ${variant.sku || index + 1} requires positive weight and dimensions`
+        );
+      }
+    }
+
+    let packingPolicyOverride =
+      variant.packingPolicyOverride !== undefined
+        ? parseBooleanField(
+            variant.packingPolicyOverride,
+            "packingPolicyOverride"
+          )
+        : oldVariant?.packingPolicyOverride === true;
+    let packingPolicy;
+    if (packingPolicyOverride) {
+      packingPolicy = normalizePackingPolicy(variant.packingPolicy, {
+        previous: oldVariant?.packingPolicy,
+        measurements: {
+          weight: resolvedWeight,
+          length: resolvedLength,
+          width: resolvedWidth,
+          height: resolvedHeight,
+        },
+        verifiedBy: adminUserId,
+      });
+    } else {
+      packingPolicyOverride = false;
+    }
+    const packagingProfileOverride =
+      variant.packagingProfileOverride !== undefined
+        ? parseBooleanField(
+            variant.packagingProfileOverride,
+            "packagingProfileOverride"
+          )
+        : oldVariant?.packagingProfileOverride === true;
+    const variantPackagingProfileId = packagingProfileOverride
+      ? normalizePackagingProfileId(
+          variant.packagingProfileId !== undefined
+            ? variant.packagingProfileId
+            : oldVariant?.packagingProfileId,
+          "Variant packaging profile"
+        )
+      : null;
+
+    return {
+      ...(variant._id ? { _id: variant._id } : {}),
+      attributes: variantAttributes,
+      sku: String(variant.sku ?? "").trim().toUpperCase() ||
+        `${productSku}-V${index + 1}`,
+      costPrice,
+      price,
+      salePrice,
+      stock,
+      legacyStock:
+        variant.legacyStock !== undefined
+          ? Number(variant.legacyStock)
+          : oldVariant?.legacyStock ?? oldVariant?.stock ?? null,
+      isActive,
+      weight: isDigital ? null : resolvedWeight,
+      weightUnit: "kg",
+      length: isDigital ? null : resolvedLength,
+      width: isDigital ? null : resolvedWidth,
+      height: isDigital ? null : resolvedHeight,
+      ...(oldVariant?.shippingMeasurementVerification
+        ? {
+            shippingMeasurementVerification:
+              oldVariant.shippingMeasurementVerification,
+          }
+        : {}),
+      packingPolicyOverride,
+      ...(packingPolicy ? { packingPolicy } : {}),
+      packagingProfileOverride,
+      packagingProfileId: variantPackagingProfileId,
+    };
+  });
+
+  if (
+    data.hasVariants &&
+    !normalizedVariants.some((variant) => variant.isActive)
+  ) {
+    throw new Error("At least one product variant must be active");
+  }
+
+  const combinations = normalizedVariants.map((variant) =>
+    JSON.stringify(
+      normalizedAttributes.map((attribute) => [
+        attribute.name,
+        variant.attributes[attribute.name] ?? "",
+      ])
+    )
+  );
+  const skuValues = normalizedVariants.map((variant) => variant.sku);
+  if (
+    new Set(combinations).size !== combinations.length ||
+    new Set(skuValues).size !== skuValues.length
+  ) {
+    throw new Error("Variant combinations and SKUs must be unique");
+  }
+
+  const skuConflictQuery = {
+    $or: [
+      { sku: { $in: skuValues } },
+      { "variants.sku": { $in: skuValues } },
+    ],
+  };
+  if (productId) {
+    skuConflictQuery._id = { $ne: productId };
+  }
+  const conflictingProduct = await Product.findOne(skuConflictQuery);
+  if (
+    conflictingProduct ||
+    skuValues.includes(String(productSku).toUpperCase())
+  ) {
+    throw new Error("A product or variant already uses one of these SKUs");
+  }
+
+  if (data.variantAttributes !== undefined) {
+    data.variantAttributes = normalizedAttributes;
+  }
+  if (data.variants !== undefined) {
+    data.variants = normalizedVariants;
+  }
+};
+
+/* =========================================
+   CREATE PRODUCT
+========================================= */
+
+const createProduct = async (
+  data,
+  files = [],
+  adminUser = null
+) => {
+  delete data.legacyStock;
+  normalizeProductBooleanFields(data);
+  if (data.tags !== undefined) {
+    data.tags = normalizeProductTags(data.tags);
+  }
+  const imageOrder = parseImageOrderField(data);
+  normalizeShippingFields(data);
+  validateImageOrder(imageOrder, [], files.length);
+  const inventoryMode = parseInventoryMode(data.inventoryMode);
+  if (requestedMode === "legacy") {
+    delete data.warehouseInventory;
+  }
+  const assignments =
+    requestedMode === "legacy"
+      ? undefined
+      : parseWarehouseAssignments(data);
+  if (inventoryMode === "warehouse") {
+    normalizeProductInventoryFlags(data);
+    if (!assignments?.length) {
+      throw new Error(
+        "Assign at least one active warehouse when enabling warehouse inventory."
+      );
+    }
+    data.inventoryMode = "warehouse";
+  } else if (assignments?.length) {
+    throw new Error(
+      "Warehouse stock assignments require warehouse inventory mode."
+    );
+  }
+
+  const slug = slugify(data.title, {
+    lower: true,
+    strict: true,
+  });
+
+  const existingProduct =
+    await Product.findOne({
+      slug,
+    });
+
+  if (existingProduct) {
+    throw new Error(
+      "Product already exists"
+    );
+  }
+
+  let images = [];
+
+  if (files.length > 0) {
+    const uploadedImages =
+      await Promise.all(
+        files.map((file) =>
+          uploadImage(
+            file.buffer,
+            "the-digital-market/products"
+          )
+        )
+      );
+
+    images =
+      uploadedImages.map(
+        (image) => ({
+          url: image.url,
+          publicId: image.publicId,
+        })
+      );
+  }
+
+  const sku =
+    await generateSKU();
+
+  await normalizeVariantData(data, sku, null, adminUser);
+  await validatePackagingProfileAssignments(data);
+
+  if (
+    data.category &&
+    typeof data.category === "object" &&
+    data.category._id
+  ) {
+    data.category = data.category._id;
+  }
+
+  try {
+    return await productArrangementService.runInTransaction(
+      async (session) => {
+        await lockPackagingProfileAssignments(null, data, session);
+        await productArrangementService.initializeProductScopes(
+          data.category,
+          session
+        );
+
+        let [product] = await Product.create(
+          [
+            {
+              ...data,
+              slug,
+              sku,
+              images: applyImageOrder(imageOrder, [], images),
+            },
+          ],
+          { session }
+        );
+
+        if (inventoryMode === "warehouse") {
+          product = await inventoryService.syncProductAssignments({
+            product,
+            assignments,
+            adminUser,
+            session,
+          });
+        }
+
+        await productArrangementService.appendProduct(
+          product._id,
+          product.category,
+          session
+        );
+
+        return product;
+      }
+    );
+  } catch (error) {
+    await Promise.all(
+      images.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (cleanupError) {
+          console.error(
+            "Failed to clean up product image after creation failure:",
+            cleanupError.message
+          );
+        }
+      })
+    );
+    throw error;
+  }
+};
+
+/* =========================================
+   GET ALL PRODUCTS - ADMIN
+========================================= */
+
+const getAllProducts = async (
+  query
+) => {
+  const {
+    search,
+    category,
+    brand,
+    status,
+    stockStatus,
+    page = 1,
+    limit = 50,
+  } = query;
+
+  const filters = {
+    isDeleted: { $ne: true },
+  };
+
+  /* -----------------------------------------
+     SEARCH
+  ----------------------------------------- */
+
+  if (search) {
+    filters.$text = {
+      $search: search,
+    };
+  }
+
+  /* -----------------------------------------
+     CATEGORY
+  ----------------------------------------- */
+
+  if (category) {
+    filters.category = category;
+  }
+
+  /* -----------------------------------------
+     BRAND
+  ----------------------------------------- */
+
+  if (brand) {
+    filters.brand = brand;
+  }
+
+  /* -----------------------------------------
+     STATUS
+  ----------------------------------------- */
+
+  if (status === "active") {
+    filters.isActive = true;
+  }
+
+  if (status === "inactive") {
+    filters.isActive = false;
+  }
+
+  /* -----------------------------------------
+     STOCK STATUS
+  ----------------------------------------- */
+
+  if (stockStatus === "out-of-stock") {
+    filters.stock = 0;
+  }
+
+  if (stockStatus === "low-stock") {
+    filters.$expr = {
+      $and: [
+        {
+          $gt: ["$stock", 0],
+        },
+        {
+          $lte: [
+            "$stock",
+            {
+              $ifNull: [
+                "$lowStockThreshold",
+                5,
+              ],
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  /* -----------------------------------------
+     PAGINATION
+  ----------------------------------------- */
+
+  const currentPage = Math.max(
+    Number(page) || 1,
+    1
+  );
+
+  const pageLimit = Math.min(
+    Math.max(Number(limit) || 50, 1),
+    100
+  );
+
+  /* -----------------------------------------
+     QUERY
+  ----------------------------------------- */
+
+  const total =
+    await Product.countDocuments(
+      filters
+    );
+
+  const products =
+    await Product.find(filters)
+      .populate("category")
+      .sort({
+        createdAt: -1,
+      })
+      .skip(
+        (currentPage - 1) *
+          pageLimit
+      )
+      .limit(pageLimit);
+
+  return {
+    products,
+    pagination: {
+      total,
+      page: currentPage,
+      limit: pageLimit,
+      totalPages: Math.ceil(
+        total / pageLimit
+      ),
+    },
+  };
+};
+
+/* =========================================
+   GET PRODUCT BY ID - ADMIN
+========================================= */
+
+const getProductById = async (
+  id
+) => {
+  const product =
+    await Product.findById(id)
+      .populate("category");
+
+  if (!product) {
+    throw new Error(
+      "Product not found"
+    );
+  }
+  const result = product.toObject({ flattenMaps: true });
+  if (product.inventoryMode === "warehouse") {
+    result.warehouseInventory = (
+      await inventoryService.getProductInventory(product._id)
+    ).map((entry) => ({
+      warehouseId: String(entry.warehouse?._id ?? entry.warehouse),
+      warehouse: entry.warehouse,
+      variantId: entry.variantId ? String(entry.variantId) : null,
+      quantity: entry.quantity,
+      reservedQuantity: entry.reservedQuantity ?? 0,
+      availableQuantity: entry.availableQuantity ?? entry.quantity,
+      initialQuantity: entry.quantity,
+    }));
+  } else {
+    result.warehouseInventory = [];
+  }
+  return result;
+};
+
+/* =========================================
+   UPDATE PRODUCT
+========================================= */
+
+const updateProduct = async (
+  id,
+  data,
+  files = [],
+  adminUser = null
+) => {
+  const product =
+    await Product.findById(id);
+
+  if (!product) {
+    throw new Error(
+      "Product not found"
+    );
+  }
+  const imageOrder = parseImageOrderField(data);
+  const shippingConfigurationBefore =
+    shippingConfigurationSnapshot(product);
+
+  normalizeProductBooleanFields(data, product);
+  if (data.tags !== undefined) {
+    data.tags = normalizeProductTags(data.tags);
+  }
+  normalizeShippingFields(data, product);
+
+  const requestedMode = parseInventoryMode(
+    data.inventoryMode,
+    product.inventoryMode
+  );
+  if (requestedMode === "legacy") {
+    delete data.warehouseInventory;
+  }
+  const assignments =
+    requestedMode === "legacy"
+      ? undefined
+      : parseWarehouseAssignments(data);
+  const inventoryTransition =
+    await getInventoryModeTransitionPreview(
+      product,
+      requestedMode,
+      assignments
+    );
+  const transitioningToWarehouse =
+    product.inventoryMode !== "warehouse" &&
+    requestedMode === "warehouse";
+  if (
+    assignments?.length &&
+    requestedMode !== "warehouse"
+  ) {
+    throw new Error(
+      "Warehouse stock assignments require warehouse inventory mode."
+    );
+  }
+  if (
+    transitioningToWarehouse &&
+    !assignments?.length
+  ) {
+    throw new Error(
+      "Assign warehouse quantities before enabling warehouse inventory."
+    );
+  }
+  if (requestedMode === "warehouse") {
+    normalizeProductInventoryFlags(data, product);
+    data.inventoryMode = "warehouse";
+  } else {
+    delete data.legacyStock;
+  }
+
+  await normalizeVariantData(
+    data,
+    product.sku,
+    product._id,
+    adminUser
+  );
+  await validatePackagingProfileAssignments(data, product);
+
+  if (transitioningToWarehouse) {
+    if (product.hasVariants && !Array.isArray(data.variants)) {
+      data.variants = product.variants.map((variant) => ({
+        _id: variant._id,
+        attributes: toAttributesObject(variant.attributes),
+        sku: variant.sku,
+        costPrice: variant.costPrice,
+        price: variant.price,
+        salePrice: variant.salePrice,
+        stock: variant.stock,
+        isActive: variant.isActive,
+        legacyStock: variant.legacyStock ?? variant.stock,
+      }));
+    } else {
+      preserveLegacyStockSnapshot(data, product);
+    }
+  } else if (
+    product.inventoryMode === "warehouse" &&
+    inventoryTransition?.to === "legacy"
+  ) {
+    data.inventoryMode = "legacy";
+    data.stock = inventoryTransition.proposedStock;
+    data.legacyStock = inventoryTransition.proposedStock;
+    if (product.hasVariants && !Array.isArray(data.variants)) {
+      data.variants = product.variants.map((variant) => ({
+        _id: variant._id,
+        attributes: toAttributesObject(variant.attributes),
+        sku: variant.sku,
+        costPrice: variant.costPrice,
+        price: variant.price,
+        salePrice: variant.salePrice,
+        stock: variant.stock,
+        isActive: variant.isActive,
+        legacyStock: variant.legacyStock ?? variant.stock,
+      }));
+    }
+    if (product.hasVariants && Array.isArray(data.variants)) {
+      data.variants = data.variants.map((variant) => {
+        const previewVariant = inventoryTransition.variants.find(
+          (candidate) => String(candidate.id) === String(variant._id)
+        );
+        return {
+          ...variant,
+          stock: previewVariant?.proposedStock ?? 0,
+          legacyStock: previewVariant?.proposedStock ?? 0,
+        };
+      });
+    }
+  } else if (product.inventoryMode === "warehouse") {
+    preserveWarehouseSummary(data, product);
+  }
+
+  if (
+    !transitioningToWarehouse &&
+    product.inventoryMode === "warehouse" &&
+    inventoryTransition?.to !== "legacy"
+  ) {
+    preserveWarehouseSummary(data, product);
+  }
+
+  /* =======================================
+     SLUG
+  ======================================= */
+
+  if (data.title) {
+    const newSlug =
+      slugify(data.title, {
+        lower: true,
+        strict: true,
+      });
+
+    const existingProduct =
+      await Product.findOne({
+        slug: newSlug,
+        _id: {
+          $ne: id,
+        },
+      });
+
+    if (existingProduct) {
+      throw new Error(
+        "Another product already uses this title"
+      );
+    }
+
+    data.slug = newSlug;
+  }
+
+  /* =======================================
+     CATEGORY
+  ======================================= */
+
+  if (
+    data.category &&
+    typeof data.category ===
+      "object"
+  ) {
+    if (data.category._id) {
+      data.category =
+        data.category._id;
+    } else {
+      delete data.category;
+    }
+  }
+
+  const categoryChanged =
+    data.category !== undefined &&
+    String(data.category) !== String(product.category);
+  const shouldSyncAssignments =
+    requestedMode === "warehouse" &&
+    (assignments !== undefined || transitioningToWarehouse);
+  const shouldReconcileWarehouseToLegacy =
+    inventoryTransition?.from === "warehouse" &&
+    inventoryTransition?.to === "legacy";
+  if (data.category !== undefined && !categoryChanged) {
+    delete data.category;
+  }
+
+  /* =======================================
+     EXISTING IMAGES
+  ======================================= */
+
+  let existingImages =
+    product.images || [];
+
+  if (
+    data.existingImages !==
+    undefined
+  ) {
+    try {
+      let parsedImages =
+        data.existingImages;
+
+      if (
+        typeof parsedImages ===
+        "string"
+      ) {
+        parsedImages =
+          JSON.parse(parsedImages);
+      }
+
+      if (
+        Array.isArray(parsedImages)
+      ) {
+        existingImages =
+          parsedImages
+            .filter(
+              (image) =>
+                image &&
+                image.url &&
+                image.publicId
+            )
+            .map((image) => ({
+              ...(image._id
+                ? {
+                    _id:
+                      image._id,
+                  }
+                : {}),
+              url: image.url,
+              publicId:
+                image.publicId,
+            }));
+      }
+    } catch {
+      throw new Error(
+        "Invalid existingImages data"
+      );
+    }
+
+    delete data.existingImages;
+  }
+  validateImageOrder(imageOrder, existingImages, files.length);
+
+  /* =======================================
+     IDENTIFY REMOVED IMAGES
+  ======================================= */
+
+  const keptPublicIds =
+    new Set(
+      existingImages
+        .map(
+          (image) =>
+            image.publicId
+        )
+        .filter(Boolean)
+    );
+
+  const removedImages =
+    (product.images || []).filter(
+      (image) =>
+        image.publicId &&
+        !keptPublicIds.has(
+          image.publicId
+        )
+    );
+
+  /* =======================================
+     UPLOAD NEW IMAGES
+  ======================================= */
+
+  let newImages = [];
+
+  if (files.length > 0) {
+    const uploadedImages =
+      await Promise.all(
+        files.map((file) =>
+          uploadImage(
+            file.buffer,
+            "the-digital-market/products"
+          )
+        )
+      );
+
+    newImages =
+      uploadedImages.map(
+        (image) => ({
+          url: image.url,
+          publicId:
+            image.publicId,
+        })
+      );
+  }
+
+  /* =======================================
+     FINAL IMAGES
+  ======================================= */
+
+  data.images = applyImageOrder(imageOrder, existingImages, newImages);
+
+  /* =======================================
+     PROTECTED FIELDS
+  ======================================= */
+
+  delete data._id;
+  delete data.sku;
+  delete data.views;
+  delete data.salesCount;
+  delete data.ratingsAverage;
+  delete data.ratingsCount;
+  delete data.createdAt;
+  delete data.updatedAt;
+
+  /* =======================================
+     UPDATE
+  ======================================= */
+
+  let updatedProduct;
+  const shippingConfigurationAfter = shippingConfigurationSnapshot({
+    ...product.toObject(),
+    ...data,
+    variants: data.variants ?? product.variants,
+  });
+  const packagingConfigurationChanged =
+    shippingConfigurationBefore !== shippingConfigurationAfter;
+
+  try {
+    const performUpdate = async (session = null) => {
+      const currentProduct = session
+        ? await Product.findById(id).session(session)
+        : product;
+      if (!currentProduct) {
+        throw new productArrangementService.ArrangementError(
+          "Product not found.",
+          404,
+          "PRODUCT_NOT_FOUND"
+        );
+      }
+
+      if (packagingConfigurationChanged) {
+        await lockPackagingProfileAssignments(
+          currentProduct,
+          {
+            ...currentProduct.toObject(),
+            ...data,
+            variants: data.variants ?? currentProduct.variants,
+          },
+          session
+        );
+      }
+
+      await ensureRemovedVariantsAreSafe(
+        currentProduct,
+        data.variants,
+        session
+      );
+
+      const currentCategoryId = currentProduct.category;
+      const categoryChangedInTransaction =
+        categoryChanged &&
+        String(currentCategoryId) !== String(data.category);
+      if (categoryChangedInTransaction) {
+        await productArrangementService.initializeCategoryScopes(
+          currentCategoryId,
+          data.category,
+          session
+        );
+      }
+
+      const updateOptions = {
+        new: true,
+        runValidators: true,
+        ...(session ? { session } : {}),
+      };
+      let updated = await Product.findByIdAndUpdate(
+        id,
+        data,
+        updateOptions
+      ).populate("category");
+
+      if (!updated) {
+        throw new productArrangementService.ArrangementError(
+          "Product not found.",
+          404,
+          "PRODUCT_NOT_FOUND"
+        );
+      }
+
+      if (categoryChangedInTransaction) {
+        await productArrangementService.moveProductCategory(
+          currentProduct._id,
+          currentCategoryId,
+          updated.category._id,
+          session
+        );
+      }
+
+      if (shouldSyncAssignments) {
+        updated = await inventoryService.syncProductAssignments({
+          product: updated,
+          assignments,
+          adminUser,
+          session,
+        });
+      }
+      if (shouldReconcileWarehouseToLegacy) {
+        await Inventory.deleteMany(
+          {
+            product: currentProduct._id,
+            isActive: true,
+            reservedQuantity: { $lte: 0 },
+          },
+          { session }
+        );
+      }
+      if (packagingConfigurationChanged) {
+        await ShippingQuote.updateMany(
+          {
+            status: "quoted",
+            boundOrder: null,
+            $or: [
+              { "allocations.productId": currentProduct._id },
+              { "request.productId": currentProduct._id },
+            ],
+          },
+          { $set: { status: "expired" } },
+          { session }
+        );
+      }
+      return updated;
+    };
+
+    updatedProduct =
+      packagingConfigurationChanged ||
+      categoryChanged ||
+      shouldSyncAssignments ||
+      shouldReconcileWarehouseToLegacy
+        ? await productArrangementService.runInTransaction(performUpdate)
+        : await performUpdate();
+    if (shouldSyncAssignments) {
+      updatedProduct = await Product.findById(id).populate("category");
+    }
+  } catch (error) {
+    await Promise.all(
+      newImages.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (cleanupError) {
+          console.error(
+            "Failed to clean up product image after update failure:",
+            cleanupError.message
+          );
+        }
+      })
+    );
+    throw error;
+  }
+
+  if (removedImages.length > 0) {
+    await Promise.all(
+      removedImages.map(async (image) => {
+        try {
+          await deleteImage(image.publicId);
+        } catch (error) {
+          console.error(
+            "Failed to delete removed Cloudinary image:",
+            error.message
+          );
+        }
+      })
+    );
+  }
+
+  return updatedProduct;
+};
+
+/* =========================================
+   DELETE PRODUCT
+========================================= */
+
+const getProductDeletionPreview = async (id) => {
+  if (!mongoose.isValidObjectId(id)) {
+    throw createProductOperationError("Invalid product ID.", 400);
+  }
+  const product = await Product.findById(id).lean();
+  if (!product) {
+    throw createProductOperationError("Product not found.", 404);
+  }
+
+  const inventoryRows = await Inventory.find({ product: product._id })
+    .populate("warehouse", "name code")
+    .lean();
+  const [activeReservations, unresolvedOrders, activeShipments, carts, wishlists] =
+    await Promise.all([
+      InventoryReservation.find({
+        status: { $in: ["active", "reconciliation_required"] },
+        "allocations.product": product._id,
+      }).select("order allocations").lean(),
+      Order.find({
+        "items.product": product._id,
+        orderStatus: { $nin: ["delivered", "cancelled"] },
+      }).select("_id orderNumber orderStatus paymentStatus").lean(),
+      Shipment.find({
+        "packages.productId": product._id,
+        bookingState: { $nin: ["cancelled"] },
+      }).select("_id shipmentKey bookingState").lean(),
+      Cart.countDocuments({ product: product._id }),
+      Wishlist.countDocuments({ product: product._id }),
+    ]);
+
+  const warehouseMap = new Map();
+  for (const row of inventoryRows) {
+    const warehouse = row.warehouse;
+    const key = String(warehouse?._id ?? row.warehouse);
+    if (!warehouseMap.has(key)) {
+      warehouseMap.set(key, {
+        warehouseId: key,
+        name: warehouse?.name ?? "Missing warehouse",
+        code: warehouse?.code ?? "UNKNOWN",
+        variants: new Map(),
+      });
+    }
+    const entry = warehouseMap.get(key);
+    const variant = product.variants?.find(
+      (candidate) => String(candidate._id) === String(row.variantId)
+    );
+    const variantName = variant
+      ? Object.entries(toAttributesObject(variant.attributes))
+          .map(([name, value]) => `${name}: ${value}`)
+          .join(" / ") || variant.sku
+      : "Base product";
+    const previous = entry.variants.get(variantName);
+    entry.variants.set(variantName, {
+      variantId: row.variantId ? String(row.variantId) : null,
+      name: variantName,
+      quantity: (previous?.quantity ?? 0) + row.quantity,
+      reservedQuantity:
+        (previous?.reservedQuantity ?? 0) + (row.reservedQuantity ?? 0),
+    });
+  }
+  const warehouses = [...warehouseMap.values()].map((entry) => ({
+    ...entry,
+    variants: [...entry.variants.values()],
+  }));
+
+  const blocked =
+    activeReservations.length > 0 ||
+    unresolvedOrders.length > 0 ||
+    activeShipments.length > 0 ||
+    carts > 0 ||
+    wishlists > 0;
+  return {
+    product: {
+      id: String(product._id),
+      title: product.title,
+      inventoryMode: product.inventoryMode ?? "legacy",
+      remainingStock:
+        product.inventoryMode === "warehouse"
+          ? inventoryRows.reduce((sum, row) => sum + row.quantity, 0)
+          : product.hasVariants
+            ? (product.variants ?? []).reduce(
+                (sum, variant) =>
+                  sum + (variant.legacyStock ?? variant.stock ?? 0),
+                0
+              )
+            : product.legacyStock ?? product.stock ?? 0,
+    },
+    warehouses,
+    activeReservations,
+    unresolvedOrders,
+    activeShipments,
+    cartReferences: carts,
+    wishlistReferences: wishlists,
+    blocked,
+    canDelete: !blocked,
+    cleanup: {
+      inventoryRecords: inventoryRows.length,
+      warehouseAssignments: warehouses.length,
+      preserveInventoryAdjustments: true,
+      preserveHistoricalOrdersAndShipments: true,
+    },
+  };
+};
+
+const deleteProduct = async (id, actorId = null) => {
+  const preview = await getProductDeletionPreview(id);
+  if (!preview.canDelete) {
+    const blockers = [];
+    if (preview.activeReservations.length) blockers.push("active reservations");
+    if (preview.unresolvedOrders.length) blockers.push("unresolved orders");
+    if (preview.activeShipments.length) blockers.push("active shipments");
+    if (preview.cartReferences) blockers.push("shopping carts");
+    if (preview.wishlistReferences) blockers.push("wishlists");
+    throw createProductOperationError(
+      `Product deletion is blocked by ${blockers.join(", ")}. Resolve or remove these dependencies first.`,
+      409
+    );
+  }
+
+  await productArrangementService.runInTransaction(async (session) => {
+    const currentProduct = await Product.findById(id).session(session);
+    if (!currentProduct) {
+      throw new productArrangementService.ArrangementError(
+        "Product not found.",
+        404,
+        "PRODUCT_NOT_FOUND"
+      );
+    }
+    await productArrangementService.removeProduct(currentProduct, session);
+    currentProduct.isDeleted = true;
+    currentProduct.isActive = false;
+    currentProduct.deletedAt = new Date();
+    currentProduct.deletedBy = actorId || null;
+    await currentProduct.save({ session });
+    await Inventory.deleteMany({ product: currentProduct._id }, { session });
+  });
+
+  return {
+    message: "Product archived and eligible inventory removed successfully.",
+    preview,
+  };
+};
+
+module.exports = {
+  createProduct,
+  getAllProducts,
+  getProductById,
+  updateProduct,
+  deleteProduct,
+  getProductDeletionPreview,
+  normalizeProductTags,
+  normalizeShippingFields,
+  weightKgFromGrams,
+  normalizeProductBooleanFields,
+  parseBooleanField,
+  parseImageOrderField,
+  validateImageOrder,
+  applyImageOrder,
+};
+========== src/modules/products/products_service.js ==========
+const mongoose = require("mongoose");
+const Product = require("./products_model");
+const Category = require("../categories/categories_model");
+const ProductArrangement = require("./product_arrangement_model");
+const ProductArrangementEntry = require("./product_arrangement_entry_model");
+
+const toPublicProduct = (product) => {
+  const result =
+    typeof product?.toObject === "function"
+      ? product.toObject({ flattenMaps: true })
+      : { ...product };
+  delete result.inventoryMode;
+  delete result.legacyStock;
+  delete result.warehouseInventory;
+  if (Array.isArray(result.variants)) {
+    result.variants = result.variants.map((variant) => {
+      const publicVariant = { ...variant };
+      delete publicVariant.legacyStock;
+      return publicVariant;
+    });
+  }
+  return result;
+};
+
+const parseCategoryIds = (category) => {
+  if (
+    category === undefined ||
+    category === null ||
+    category === ""
+  ) {
+    return [];
+  }
+
+  const rawIds = (Array.isArray(category) ? category : [category])
+    .flatMap((value) => String(value).split(","))
+    .map((value) => value.trim());
+
+  const nonEmptyIds = rawIds.filter(Boolean);
+
+  if (nonEmptyIds.some((id) => !/^[a-f\d]{24}$/i.test(id))) {
+    const error = new Error("Invalid category ID.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return [
+    ...new Set(nonEmptyIds.map((id) => id.toLowerCase())),
+  ].map((id) => new mongoose.Types.ObjectId(id));
+};
+
+const parseStringFilterValues = (value) => {
+  const values = (Array.isArray(value) ? value : [value])
+    .flatMap((item) =>
+      typeof item === "string" ? item.split(",") : []
+    )
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  return [...new Set(values)];
+};
+
+const parseNumberFilterValue = (value) => {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return undefined;
+  }
+
+  const parsedValue = Number(value);
+  return Number.isFinite(parsedValue) ? parsedValue : undefined;
+};
+
+const buildProductFilters = (query = {}) => {
+  const {
+    search,
+    category,
+    brand,
+    featured,
+    deals,
+    inStock,
+    returnable,
+    cod,
+    digital,
+    rating,
+    minPrice,
+    maxPrice,
+  } = query;
+  const filters = {
+    isActive: true,
+    isDeleted: { $ne: true },
+  };
+
+  if (typeof search === "string" && search.trim()) {
+    filters.$text = {
+      $search: search.trim(),
+    };
+  }
+
+  const categoryIds = parseCategoryIds(category);
+  if (categoryIds.length === 1) {
+    filters.category = categoryIds[0];
+  } else if (categoryIds.length > 1) {
+    filters.category = { $in: categoryIds };
+  }
+
+  const brands = parseStringFilterValues(brand);
+  if (brands.length === 1) {
+    filters.brand = brands[0];
+  } else if (brands.length > 1) {
+    filters.brand = { $in: brands };
+  }
+
+  if (featured === "true") {
+    filters.isFeatured = true;
+  }
+
+  if (deals === "true") {
+    filters.salePrice = {
+      $gt: 0,
+    };
+  }
+
+  if (inStock === "true") {
+    filters.stock = {
+      $gt: 0,
+    };
+  }
+
+  if (returnable === "true") {
+    filters.returnable = true;
+  }
+
+  if (cod === "true") {
+    filters.codAvailable = true;
+  }
+
+  if (digital === "true") {
+    filters.isDigital = true;
+  }
+
+  const ratingThresholds = parseStringFilterValues(rating)
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value >= 0 && value <= 5);
+  if (ratingThresholds.length > 0) {
+    // "N stars and up" thresholds combined with OR reduce to the lowest threshold.
+    filters.ratingsAverage = {
+      $gte: Math.min(...ratingThresholds),
+    };
+  }
+
+  const parsedMinPrice = parseNumberFilterValue(minPrice);
+  const parsedMaxPrice = parseNumberFilterValue(maxPrice);
+  if (
+    parsedMinPrice !== undefined ||
+    parsedMaxPrice !== undefined
+  ) {
+    filters.price = {};
+
+    if (parsedMinPrice !== undefined) {
+      filters.price.$gte = parsedMinPrice;
+    }
+
+    if (parsedMaxPrice !== undefined) {
+      filters.price.$lte = parsedMaxPrice;
+    }
+  }
+
+  return { filters, categoryIds };
+};
+
+const getProductsInArrangementOrder = async (
+  filters,
+  scope,
+  skip,
+  limit
+) => {
+  const scopeFilter = {
+    scopeType: scope.scopeType,
+    scopeId: scope.scopeId,
+  };
+  const arrangement = await ProductArrangement.findOne(scopeFilter)
+    .select("initialized")
+    .lean();
+
+  if (!arrangement?.initialized) {
+    return null;
+  }
+
+  const products = await Product.aggregate([
+    {
+      $match: filters,
+    },
+    {
+      $lookup: {
+        from: ProductArrangementEntry.collection.name,
+        let: { productId: "$_id" },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  { $eq: ["$productId", "$$productId"] },
+                  { $eq: ["$scopeType", scope.scopeType] },
+                  { $eq: ["$scopeId", scope.scopeId] },
+                ],
+              },
+            },
+          },
+          {
+            $project: {
+              _id: 0,
+              position: 1,
+            },
+          },
+          { $limit: 1 },
+        ],
+        as: "arrangementEntries",
+      },
+    },
+    {
+      $addFields: {
+        hasArrangementPosition: {
+          $gt: [{ $size: "$arrangementEntries" }, 0],
+        },
+        arrangementPosition: {
+          $arrayElemAt: ["$arrangementEntries.position", 0],
+        },
+      },
+    },
+    {
+      $sort: {
+        hasArrangementPosition: -1,
+        arrangementPosition: 1,
+        createdAt: -1,
+        _id: 1,
+      },
+    },
+    { $skip: skip },
+    { $limit: limit },
+    {
+      $unset: [
+        "arrangementEntries",
+        "hasArrangementPosition",
+        "arrangementPosition",
+      ],
+    },
+  ]).allowDiskUse(true).exec();
+
+  return Product.populate(products, {
+    path: "category",
+    model: Category,
+  });
+};
+
+/* =========================================
+   GET ALL ACTIVE PRODUCTS
+========================================= */
+
+const getAllProducts = async (query) => {
+  const {
+    sort,
+    page = 1,
+    limit = 12,
+  } = query;
+  const { filters, categoryIds } = buildProductFilters(query);
+
+  let sortOption = {
+    createdAt: -1,
+  };
+
+  switch (sort) {
+    case "priceLow":
+      sortOption = { price: 1 };
+      break;
+
+    case "priceHigh":
+      sortOption = { price: -1 };
+      break;
+
+    case "featured":
+      sortOption = {
+        isFeatured: -1,
+        createdAt: -1,
+      };
+      break;
+
+    case "rating":
+      sortOption = {
+        ratingsAverage: -1,
+      };
+      break;
+
+    case "bestSelling":
+      sortOption = {
+        salesCount: -1,
+      };
+      break;
+
+    case "newest":
+      sortOption = {
+        createdAt: -1,
+      };
+      break;
+
+    case "oldest":
+      sortOption = {
+        createdAt: 1,
+      };
+      break;
+
+    case "name":
+      sortOption = {
+        title: 1,
+      };
+      break;
+
+    default:
+      sortOption = {
+        createdAt: -1,
+      };
+  }
+
+  const currentPage = Math.max(
+    Number(page) || 1,
+    1
+  );
+
+  const pageLimit = Math.min(
+    Math.max(Number(limit) || 12, 1),
+    100
+  );
+
+  const total = await Product.countDocuments(filters);
+  const skip = (currentPage - 1) * pageLimit;
+  const hasExplicitSort =
+    sort !== undefined && sort !== null && sort !== "";
+  let products;
+
+  if (!hasExplicitSort && categoryIds.length <= 1) {
+    const scope =
+      categoryIds.length === 1
+        ? {
+            scopeType: "category",
+            scopeId: categoryIds[0],
+          }
+        : {
+            scopeType: "global",
+            scopeId: null,
+          };
+
+    products = await getProductsInArrangementOrder(
+      filters,
+      scope,
+      skip,
+      pageLimit
+    );
+  }
+
+  if (!products) {
+    const fallbackSort =
+      !hasExplicitSort
+        ? { createdAt: -1, _id: 1 }
+        : sortOption;
+
+    products = await Product.find(filters)
+      .populate("category")
+      .sort(fallbackSort)
+      .skip(skip)
+      .limit(pageLimit);
+  }
+
+  products = products.map(toPublicProduct);
+
+  return {
+    products,
+    pagination: {
+      total,
+      page: currentPage,
+      limit: pageLimit,
+      totalPages: Math.ceil(
+        total / pageLimit
+      ),
+    },
+  };
+};
+
+/* =========================================
+   GET ACTIVE PRODUCT BY ID
+========================================= */
+
+const getProductById = async (id) => {
+  const product =
+    await Product.findOne({
+      _id: id,
+      isActive: true,
+      isDeleted: { $ne: true },
+    }).populate("category");
+
+  if (!product) {
+    throw new Error(
+      "Product not found"
+    );
+  }
+
+  return toPublicProduct(product);
+};
+
+/* =========================================
+   GET ACTIVE PRODUCT BY SLUG
+========================================= */
+
+const getProductBySlug = async (
+  slug
+) => {
+  const product =
+    await Product.findOne({
+      slug,
+      isActive: true,
+      isDeleted: { $ne: true },
+    }).populate("category");
+
+  if (!product) {
+    throw new Error(
+      "Product not found"
+    );
+  }
+
+  return toPublicProduct(product);
+};
+
+/* =========================================
+   GET FILTER OPTIONS
+========================================= */
+
+const getFilterOptions = async () => {
+  const brands =
+    await Product.distinct(
+      "brand",
+      {
+        isActive: true,
+        brand: {
+          $ne: "",
+        },
+      }
+    );
+
+  const categories =
+    await Product.distinct(
+      "category",
+      {
+        isActive: true,
+      }
+    );
+
+  const Category = require(
+    "../categories/categories_model"
+  );
+
+  const categoryList =
+    await Category.find({
+      _id: {
+        $in: categories,
+      },
+      isActive: true,
+    })
+      .select("name slug")
+      .sort({
+        sortOrder: 1,
+        name: 1,
+      });
+
+  const price =
+    await Product.aggregate([
+      {
+        $match: {
+          isActive: true,
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          min: {
+            $min: "$price",
+          },
+          max: {
+            $max: "$price",
+          },
+        },
+      },
+    ]);
+
+  return {
+    brands: brands.sort(),
+
+    categories: categoryList,
+
+    priceRange:
+      price.length > 0
+        ? {
+            min: 100,
+            max: Math.min(
+              price[0].max,
+              150000
+            ),
+          }
+        : {
+            min: 100,
+            max: 150000,
+          },
+
+    ratings: [4, 3, 2, 1],
+
+    sortOptions: [
+      {
+        label: "Newest",
+        value: "newest",
+      },
+      {
+        label:
+          "Price: Low to High",
+        value: "priceLow",
+      },
+      {
+        label:
+          "Price: High to Low",
+        value: "priceHigh",
+      },
+      {
+        label: "Highest Rated",
+        value: "rating",
+      },
+      {
+        label: "Best Selling",
+        value: "bestSelling",
+      },
+      {
+        label: "Featured",
+        value: "featured",
+      },
+    ],
+  };
+};
+
+module.exports = {
+  buildProductFilters,
+  toPublicProduct,
+  getAllProducts,
+  getProductById,
+  getProductBySlug,
+  getFilterOptions,
+};
+========== src/modules/orders/order_services/order_inventory_service.js ==========
+const Product = require("../../products/products_model");
+const Cart = require("../../carts/cart_model");
+const inventoryService = require("../../inventory/inventory_service");
+
+const resolveVariant = (product, item) =>
+  item.variant ||
+  (item.variantId
+    ? product.variants.id(item.variantId)
+    : null);
+
+const checkAvailableStock = async (
+  product,
+  variant,
+  quantity,
+  itemTitle,
+  session = null
+) => {
+  const stock =
+    product.inventoryMode === "warehouse"
+      ? await inventoryService.getAvailableStock(
+          product._id,
+          variant?._id ?? null,
+          session
+        )
+      : variant
+        ? variant.stock
+        : product.stock;
+  if (
+    (product.inventoryMode === "warehouse" ||
+      (product.trackInventory && !product.allowBackorder)) &&
+    (stock <= 0 || quantity > stock)
+  ) {
+    const error = new Error(
+      stock > 0
+        ? `Only ${stock} units available for ${itemTitle}`
+        : `${itemTitle} is out of stock`
+    );
+    error.statusCode = 409;
+    error.code = "ORDER_STOCK_UNAVAILABLE";
+    throw error;
+  }
+};
+
+const validateCheckoutInventory = async (checkoutItems, session = null) => {
+  for (const item of checkoutItems) {
+    const product = item.product;
+    if (!product) {
+      throw new Error("Product no longer exists");
+    }
+    if (!product.isActive) {
+      throw new Error(`${product.title} is not available`);
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+      throw new Error("Invalid product quantity");
+    }
+
+    const variant = resolveVariant(product, item);
+    if (item.variantId && !variant) {
+      throw new Error(`${product.title} variant is no longer available`);
+    }
+    if (product.hasVariants && !variant) {
+      throw new Error(`Select a variant for ${product.title}`);
+    }
+    if (variant && (!product.hasVariants || !variant.isActive)) {
+      throw new Error(`${product.title} variant is not available`);
+    }
+
+    await checkAvailableStock(
+      product,
+      variant,
+      item.quantity,
+      product.title,
+      session
+    );
+  }
+};
+
+const validateOrderInventory = async (order, session = null) => {
+  for (const item of order.items) {
+    let productQuery = Product.findById(item.product);
+    if (session) {
+      productQuery = productQuery.session(session);
+    }
+    const product = await productQuery;
+    if (!product || !product.isActive) {
+      throw new Error(`${item.title} is no longer available`);
+    }
+
+    const variant = item.variantId
+      ? product.variants.id(item.variantId)
+      : null;
+    if (product.hasVariants && !variant) {
+      throw new Error(`Select a valid variant for ${item.title}`);
+    }
+    if (item.variantId && (!variant || !variant.isActive)) {
+      throw new Error(`${item.title} variant is no longer available`);
+    }
+    if (!order.reservationRequired || item.inventoryMode !== "warehouse") {
+      await checkAvailableStock(
+        product,
+        variant,
+        item.quantity,
+        item.title,
+        session
+      );
+    }
+  }
+};
+
+const reduceOrderStock = async (order, session = null) => {
+  const warehouseProducts = new Set();
+  for (const item of order.items) {
+    let productQuery = Product.findById(item.product);
+    if (session) {
+      productQuery = productQuery.session(session);
+    }
+    const product = await productQuery;
+    if (!product) {
+      throw new Error(`${item.title} is no longer available`);
+    }
+
+    const variant = item.variantId
+      ? product.variants.id(item.variantId)
+      : null;
+    if (product.hasVariants && !variant) {
+      throw new Error(`Select a valid variant for ${item.title}`);
+    }
+    if (item.variantId && (!variant || !variant.isActive)) {
+      throw new Error(`${item.title} variant is no longer available`);
+    }
+
+    const quantity = item.quantity;
+    if (
+      order.reservationRequired &&
+      item.inventoryMode !== "warehouse" &&
+      product.inventoryMode === "warehouse"
+    ) {
+      const error = new Error(
+        `Warehouse reservation is missing for ${item.title}.`
+      );
+      error.statusCode = 409;
+      error.code = "RESERVATION_ORDER_CONFLICT";
+      throw error;
+    }
+    if (order.reservationRequired && item.inventoryMode === "warehouse") {
+      item.stockDeductedQuantity = quantity;
+      warehouseProducts.add(String(product._id));
+      const result = await Product.updateOne(
+        {
+          _id: item.product,
+          isActive: true,
+          ...(variant
+            ? {
+                variants: {
+                  $elemMatch: {
+                    _id: variant._id,
+                    isActive: true,
+                  },
+                },
+              }
+            : {}),
+        },
+        { $inc: { salesCount: quantity } },
+        { session }
+      );
+      if (!result.matchedCount) {
+        throw new Error(`${item.title} is no longer available`);
+      }
+      continue;
+    }
+
+    if (product.inventoryMode === "warehouse") {
+      const allocations = await inventoryService.deductWarehouseItem({
+        product,
+        variantId: variant?._id ?? null,
+        quantity,
+        order,
+        session,
+      });
+      item.inventoryMode = "warehouse";
+      item.allocations = allocations;
+      item.stockDeductedQuantity = quantity;
+      warehouseProducts.add(String(product._id));
+      const result = await Product.updateOne(
+        {
+          _id: item.product,
+          isActive: true,
+          ...(variant
+            ? {
+                variants: {
+                  $elemMatch: {
+                    _id: variant._id,
+                    isActive: true,
+                  },
+                },
+              }
+            : {}),
+        },
+        { $inc: { salesCount: quantity } },
+        { session }
+      );
+      if (!result.matchedCount) {
+        throw new Error(`${item.title} is no longer available`);
+      }
+      continue;
+    }
+
+    item.allocations = [];
+    const filter = {
+      _id: item.product,
+      isActive: true,
+    };
+    let update;
+
+    if (!product.trackInventory) {
+      item.inventoryMode = "untracked";
+      item.stockDeductedQuantity = 0;
+      const result = await Product.updateOne(
+        {
+          _id: item.product,
+          isActive: true,
+          ...(variant
+            ? {
+                variants: {
+                  $elemMatch: {
+                    _id: variant._id,
+                    isActive: true,
+                  },
+                },
+              }
+            : {}),
+        },
+        { $inc: { salesCount: quantity } },
+        { session }
+      );
+      if (!result.matchedCount) {
+        throw new Error(`${item.title} is no longer available`);
+      }
+      continue;
+    }
+
+    if (!product.allowBackorder) {
+      item.inventoryMode = "legacy";
+      item.stockDeductedQuantity = quantity;
+      if (variant) {
+        filter.variants = {
+          $elemMatch: {
+            _id: variant._id,
+            isActive: true,
+            stock: { $gte: quantity },
+          },
+        };
+        update = {
+          $inc: {
+            "variants.$.stock": -quantity,
+            salesCount: quantity,
+          },
+        };
+      } else {
+        filter.stock = { $gte: quantity };
+        update = {
+          $inc: {
+            stock: -quantity,
+            salesCount: quantity,
+          },
+        };
+      }
+
+      const result = await Product.updateOne(filter, update, { session });
+      if (!result.matchedCount) {
+        throw new Error(`Insufficient stock for ${item.title}`);
+      }
+      continue;
+    }
+
+    if (product.allowBackorder) {
+      const stock = variant ? variant.stock : product.stock;
+      item.inventoryMode = "legacy";
+      item.stockDeductedQuantity = Math.min(stock, quantity);
+      if (variant) {
+        filter.variants = {
+          $elemMatch: {
+            _id: variant._id,
+            isActive: true,
+          },
+        };
+        update = [
+          {
+            $set: {
+              variants: {
+                $map: {
+                  input: "$variants",
+                  as: "variant",
+                  in: {
+                    $cond: [
+                      { $eq: ["$$variant._id", variant._id] },
+                      {
+                        $mergeObjects: [
+                          "$$variant",
+                          {
+                            stock: {
+                              $max: [
+                                0,
+                                {
+                                  $subtract: [
+                                    { $ifNull: ["$$variant.stock", 0] },
+                                    quantity,
+                                  ],
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                      "$$variant",
+                    ],
+                  },
+                },
+              },
+              salesCount: {
+                $add: [{ $ifNull: ["$salesCount", 0] }, quantity],
+              },
+            },
+          },
+        ];
+      } else {
+        update = [
+          {
+            $set: {
+              stock: {
+                $max: [
+                  0,
+                  {
+                    $subtract: [
+                      { $ifNull: ["$stock", 0] },
+                      quantity,
+                    ],
+                  },
+                ],
+              },
+              salesCount: {
+                $add: [{ $ifNull: ["$salesCount", 0] }, quantity],
+              },
+            },
+          },
+        ];
+      }
+
+      const result = await Product.updateOne(filter, update, { session });
+      if (!result.matchedCount) {
+        throw new Error(`${item.title} is no longer available`);
+      }
+      continue;
+    }
+
+    const result = await Product.updateOne(
+      {
+        _id: item.product,
+        isActive: true,
+        ...(variant
+          ? {
+              variants: {
+                $elemMatch: {
+                  _id: variant._id,
+                  isActive: true,
+                },
+              },
+            }
+          : {}),
+      },
+      { $inc: { salesCount: quantity } },
+      { session }
+    );
+    if (!result.matchedCount) {
+      throw new Error(`${item.title} is no longer available`);
+    }
+  }
+
+  for (const productId of warehouseProducts) {
+    await inventoryService.refreshProductStockSummary(
+      productId,
+      session
+    );
+  }
+};
+
+const restoreOrderStock = async (order, session) => {
+  const warehouseProducts = new Set();
+  for (const item of order.items) {
+    const quantity = item.stockDeductedQuantity ?? 0;
+    if (item.inventoryMode === "untracked" || quantity === 0) {
+      continue;
+    }
+
+    const product = await Product.findById(item.product).session(session);
+    if (!product) {
+      throw new Error(
+        `Cannot restore stock: product for ${item.title} no longer exists`
+      );
+    }
+    const variant = item.variantId
+      ? product.variants.id(item.variantId)
+      : null;
+    if (item.variantId && !variant) {
+      throw new Error(
+        `Cannot restore stock: variant for ${item.title} no longer exists`
+      );
+    }
+
+    if (item.inventoryMode === "warehouse") {
+      if (!Array.isArray(item.allocations) || item.allocations.length === 0) {
+        throw new Error(
+          `Cannot restore stock: ${item.title} has no saved warehouse allocation`
+        );
+      }
+      await inventoryService.restoreWarehouseItem({
+        product,
+        variantId: variant?._id ?? null,
+        allocations: item.allocations,
+        order,
+        session,
+      });
+      warehouseProducts.add(String(product._id));
+      continue;
+    }
+
+    const target = variant ?? product;
+    if (product.inventoryMode === "warehouse") {
+      target.legacyStock = (target.legacyStock ?? 0) + quantity;
+    } else {
+      target.stock = (target.stock ?? 0) + quantity;
+    }
+    await product.save({ session });
+  }
+
+  for (const productId of warehouseProducts) {
+    await inventoryService.refreshProductStockSummary(productId, session);
+  }
+};
+
+const cleanupCartAfterOrder = async (order, session = null) => {
+  if (order.checkoutMode === "cart") {
+    await Cart.deleteMany(
+      { user: order.user },
+      session ? { session } : undefined
+    );
+    return;
+  }
+
+  if (order.checkoutMode === "buyNow") {
+    for (const item of order.items) {
+      await Cart.deleteOne(
+        {
+          user: order.user,
+          product: item.product,
+          variantId: item.variantId ?? null,
+        },
+        session ? { session } : undefined
+      );
+    }
+  }
+};
+
+module.exports = {
+  validateCheckoutInventory,
+  validateOrderInventory,
+  reduceOrderStock,
+  restoreOrderStock,
+  cleanupCartAfterOrder,
+};

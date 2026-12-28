@@ -355,7 +355,6 @@ const shipmentSchema = new mongoose.Schema(
       cancellation: { type: Boolean, default: false },
       labelRetrieval: { type: Boolean, default: false },
       tracking: { type: Boolean, default: false },
-      trackingWebhookVerification: { type: Boolean, default: false },
     },
     warehouse: {
       type: warehouseSnapshotSchema,

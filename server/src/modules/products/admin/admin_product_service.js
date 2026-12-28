@@ -139,12 +139,8 @@ const getInventoryModeTransitionPreview = async (
         name: Object.entries(toAttributesObject(variant.attributes))
           .map(([name, value]) => `${name}: ${value}`)
           .join(" / ") || variant.sku,
-        currentStock:
-          (totals.get(String(variant._id)) ?? 0) ||
-          (variant.legacyStock ?? variant.stock ?? 0),
-        proposedStock:
-          (totals.get(String(variant._id)) ?? 0) ||
-          (variant.legacyStock ?? variant.stock ?? 0),
+        currentStock: totals.get(String(variant._id)) ?? 0,
+        proposedStock: totals.get(String(variant._id)) ?? 0,
       }));
       return {
         from: "warehouse",
@@ -155,11 +151,7 @@ const getInventoryModeTransitionPreview = async (
         activeQuotedCheckout: Boolean(quotedQuote),
       };
     }
-    const warehouseStock = rows.reduce((sum, row) => sum + row.quantity, 0);
-    const currentStock =
-      warehouseStock > 0
-        ? warehouseStock
-        : product.legacyStock ?? product.stock ?? 0;
+    const currentStock = rows.reduce((sum, row) => sum + row.quantity, 0);
     return {
       from: "warehouse",
       to: "legacy",
@@ -197,7 +189,7 @@ const getInventoryModeTransitionPreview = async (
       totals.set(key, (totals.get(key) ?? 0) + assignment.quantity);
     }
     const variants = product.variants.map((variant) => {
-      const existing = variant.legacyStock ?? variant.stock ?? 0;
+      const existing = variant.stock ?? 0;
       const proposed = totals.get(String(variant._id)) ?? 0;
       if (existing !== proposed) {
         throw createProductOperationError(
@@ -222,7 +214,7 @@ const getInventoryModeTransitionPreview = async (
     };
   }
 
-  const currentStock = product.legacyStock ?? product.stock ?? 0;
+  const currentStock = product.stock ?? 0;
   const proposedStock = assignments.reduce(
     (sum, assignment) => sum + assignment.quantity,
     0
@@ -647,28 +639,9 @@ const parseWarehouseAssignments = (data) => {
     : inventoryService.parseAssignments(rawAssignments);
 };
 
-const preserveLegacyStockSnapshot = (data, product) => {
-  data.legacyStock = product.legacyStock ?? product.stock;
-  if (!Array.isArray(data.variants)) {
-    return;
-  }
-  data.variants = data.variants.map((variant) => {
-    const oldVariant = variant._id
-      ? product.variants.id(variant._id)
-      : null;
-    return {
-      ...variant,
-      legacyStock: oldVariant
-        ? oldVariant.legacyStock ?? oldVariant.stock
-        : null,
-    };
-  });
-};
-
 const preserveWarehouseSummary = (data, product) => {
   data.inventoryMode = "warehouse";
   data.stock = product.stock;
-  data.legacyStock = product.legacyStock;
   if (Array.isArray(data.variants)) {
     data.variants = data.variants.map((variant) => {
       const currentVariant = variant._id
@@ -677,9 +650,6 @@ const preserveWarehouseSummary = (data, product) => {
       return {
         ...variant,
         stock: currentVariant?.stock ?? 0,
-        legacyStock: currentVariant
-          ? currentVariant.legacyStock
-          : null,
       };
     });
   }
@@ -1069,10 +1039,6 @@ const normalizeVariantData = async (
       price,
       salePrice,
       stock,
-      legacyStock:
-        variant.legacyStock !== undefined
-          ? Number(variant.legacyStock)
-          : oldVariant?.legacyStock ?? oldVariant?.stock ?? null,
       isActive,
       weight: isDigital ? null : resolvedWeight,
       weightUnit: "kg",
@@ -1537,29 +1503,27 @@ const updateProduct = async (
   );
   await validatePackagingProfileAssignments(data, product);
 
-  if (transitioningToWarehouse) {
-    if (product.hasVariants && !Array.isArray(data.variants)) {
-      data.variants = product.variants.map((variant) => ({
-        _id: variant._id,
-        attributes: toAttributesObject(variant.attributes),
-        sku: variant.sku,
-        costPrice: variant.costPrice,
-        price: variant.price,
-        salePrice: variant.salePrice,
-        stock: variant.stock,
-        isActive: variant.isActive,
-        legacyStock: variant.legacyStock ?? variant.stock,
-      }));
-    } else {
-      preserveLegacyStockSnapshot(data, product);
-    }
+  if (
+    transitioningToWarehouse &&
+    product.hasVariants &&
+    !Array.isArray(data.variants)
+  ) {
+    data.variants = product.variants.map((variant) => ({
+      _id: variant._id,
+      attributes: toAttributesObject(variant.attributes),
+      sku: variant.sku,
+      costPrice: variant.costPrice,
+      price: variant.price,
+      salePrice: variant.salePrice,
+      stock: variant.stock,
+      isActive: variant.isActive,
+    }));
   } else if (
     product.inventoryMode === "warehouse" &&
     inventoryTransition?.to === "legacy"
   ) {
     data.inventoryMode = "legacy";
     data.stock = inventoryTransition.proposedStock;
-    data.legacyStock = inventoryTransition.proposedStock;
     if (product.hasVariants && !Array.isArray(data.variants)) {
       data.variants = product.variants.map((variant) => ({
         _id: variant._id,
@@ -1570,7 +1534,6 @@ const updateProduct = async (
         salePrice: variant.salePrice,
         stock: variant.stock,
         isActive: variant.isActive,
-        legacyStock: variant.legacyStock ?? variant.stock,
       }));
     }
     if (product.hasVariants && Array.isArray(data.variants)) {
@@ -1581,7 +1544,6 @@ const updateProduct = async (
         return {
           ...variant,
           stock: previewVariant?.proposedStock ?? 0,
-          legacyStock: previewVariant?.proposedStock ?? 0,
         };
       });
     }
@@ -2015,9 +1977,7 @@ const getProductDeletionPreview = async (id) => {
   const blocked =
     activeReservations.length > 0 ||
     unresolvedOrders.length > 0 ||
-    activeShipments.length > 0 ||
-    carts > 0 ||
-    wishlists > 0;
+    activeShipments.length > 0;
   return {
     product: {
       id: String(product._id),
@@ -2029,10 +1989,10 @@ const getProductDeletionPreview = async (id) => {
           : product.hasVariants
             ? (product.variants ?? []).reduce(
                 (sum, variant) =>
-                  sum + (variant.legacyStock ?? variant.stock ?? 0),
+                  sum + (variant.stock ?? 0),
                 0
               )
-            : product.legacyStock ?? product.stock ?? 0,
+            : product.stock ?? 0,
     },
     warehouses,
     activeReservations,
@@ -2058,8 +2018,6 @@ const deleteProduct = async (id, actorId = null) => {
     if (preview.activeReservations.length) blockers.push("active reservations");
     if (preview.unresolvedOrders.length) blockers.push("unresolved orders");
     if (preview.activeShipments.length) blockers.push("active shipments");
-    if (preview.cartReferences) blockers.push("shopping carts");
-    if (preview.wishlistReferences) blockers.push("wishlists");
     throw createProductOperationError(
       `Product deletion is blocked by ${blockers.join(", ")}. Resolve or remove these dependencies first.`,
       409
@@ -2076,6 +2034,8 @@ const deleteProduct = async (id, actorId = null) => {
       );
     }
     await productArrangementService.removeProduct(currentProduct, session);
+    await Cart.deleteMany({ product: currentProduct._id }, { session });
+    await Wishlist.deleteMany({ product: currentProduct._id }, { session });
     currentProduct.isDeleted = true;
     currentProduct.isActive = false;
     currentProduct.deletedAt = new Date();

@@ -44,9 +44,6 @@ const ordersRoutes = require("../modules/orders");
 const usersRoutes = require("../modules/users");
 const reviewsRoutes = require("../modules/reviews");
 const shippingRoutes = require("../modules/shipping");
-const adminTrackingWebhookRoutes = require(
-  "../modules/shipping/admin_tracking_webhook_routes"
-);
 const returnCaseRoutes = require("../modules/returns/return_case_routes");
 
 // User Routes
@@ -65,7 +62,6 @@ router.use("/orders", ordersRoutes);
 router.use("/users", usersRoutes);
 router.use("/reviews", reviewsRoutes);
 router.use("/shipping", shippingRoutes);
-router.use("/admin/shipping/tracking-webhooks", adminTrackingWebhookRoutes);
 
 // Admin Routes
 router.use("/admin/products", adminProductRoutes);

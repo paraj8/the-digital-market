@@ -327,7 +327,7 @@ test("shipping readiness distinguishes an unverified registered pickup location"
   });
 });
 
-test("package preview uses the existing planner and reports single-package Delhivery cgm only", () => {
+test("package preview uses the verified profile planner and reports a hypothetical single-package cgm", () => {
   const { service } = createService();
   const singlePackage = service.previewPackage({
     weightGrams: 250,
@@ -337,6 +337,9 @@ test("package preview uses the existing planner and reports single-package Delhi
     quantity: 1,
   });
   assert.equal(singlePackage.ready, true);
+  assert.equal(singlePackage.previewOnly, true);
+  assert.equal(singlePackage.productionPlannerUsed, true);
+  assert.equal(singlePackage.hypotheticalProfile, true);
   assert.equal(singlePackage.packagePreview.actualWeightKgPerPackage, 0.35);
   assert.equal(
     singlePackage.packagePreview.volumetricWeightKgPerPackage,

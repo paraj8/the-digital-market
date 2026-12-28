@@ -1169,7 +1169,6 @@ const createDelhiveryAdapter = ({
         cancellation: operationAvailable("cancelShipment"),
         labelRetrieval: operationAvailable("retrieveLabel"),
         tracking: operationAvailable("trackShipment"),
-        trackingWebhookVerification: false,
         manualTestingEnabled:
           env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED === "true" &&
           settings?.environment === "production",
@@ -1257,12 +1256,6 @@ const createDelhiveryAdapter = ({
         throw unsupportedOperation("Delhivery", "tracking");
       }
       return request("trackShipment", input, getSettings());
-    },
-    async verifyTrackingWebhook() {
-      throw unsupportedOperation(
-        "Delhivery",
-        "tracking webhook verification"
-      );
     },
   };
 

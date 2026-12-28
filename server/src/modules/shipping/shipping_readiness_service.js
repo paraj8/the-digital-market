@@ -11,11 +11,11 @@ const {
   normalizeAddressPinCode,
 } = require("./serviceability_evidence");
 const {
-  buildPackagePlan,
-} = require("./package_planner");
-const {
   buildConsolidatedPackagePlan,
 } = require("./consolidation_planner");
+const {
+  buildSafePackagePlan,
+} = require("./shipping_service");
 const {
   buildPackagingProfileFingerprint,
 } = require("./shipping_packaging_profile_verification");
@@ -868,7 +868,45 @@ const createShippingReadinessService = ({
         }),
       },
     };
-    const packagePlan = buildPackagePlan(
+    const syntheticProfile = {
+      id: "synthetic-verified-profile",
+      _id: "synthetic-verified-profile",
+      code: "SYNTHETIC",
+      name: "Synthetic verified profile",
+      type: "carton",
+      geometry: "rigid",
+      warehouseIds: ["synthetic-preview"],
+      internalDimensionsCm: {
+        lengthCm:
+          normalized.lengthCm + 2 * config.dimensionOverheadCm,
+        widthCm:
+          normalized.widthCm + 2 * config.dimensionOverheadCm,
+        heightCm:
+          normalized.heightCm + 2 * config.dimensionOverheadCm,
+      },
+      externalDimensionsCm: {
+        lengthCm:
+          normalized.lengthCm + 2 * config.dimensionOverheadCm,
+        widthCm:
+          normalized.widthCm + 2 * config.dimensionOverheadCm,
+        heightCm:
+          normalized.heightCm + 2 * config.dimensionOverheadCm,
+      },
+      emptyPackagingWeightKg: config.packagingWeightOverheadKg,
+      maxPayloadWeightKg:
+        config.maxPackageWeightKg - config.packagingWeightOverheadKg,
+      compatiblePackingClasses: [],
+      allowSingleItemPacking: true,
+      rotationPolicy: "fixed",
+      stackingAllowed: false,
+      isActive: true,
+      isDefault: true,
+      revision: 1,
+      verifiedRevision: 1,
+    };
+    syntheticProfile.verificationFingerprint =
+      buildPackagingProfileFingerprint(syntheticProfile);
+    const packagePlan = buildSafePackagePlan(
       [
         {
           orderItemIndex: 0,
@@ -881,7 +919,8 @@ const createShippingReadinessService = ({
           warehouseCode: "PREVIEW",
         },
       ],
-      config
+      config,
+      [syntheticProfile]
     );
     const firstPackage = packagePlan.packages[0];
     const packageCgmEstimates = packagePlan.packages.map((packageItem) => {
@@ -914,6 +953,9 @@ const createShippingReadinessService = ({
     return {
       ready: true,
       blockers: [],
+      previewOnly: true,
+      productionPlannerUsed: true,
+      hypotheticalProfile: true,
       packagePreview: {
         packingMethod: packagePlan.packingMethod,
         packageCount: packagePlan.packages.length,
@@ -1100,9 +1142,10 @@ const createShippingReadinessService = ({
         };
       });
       try {
-        const packagePlan = buildPackagePlan(
+        const packagePlan = buildSafePackagePlan(
           allocations,
-          getPackagePlanningConfig(env)
+          getPackagePlanningConfig(env),
+          normalized.profiles
         );
         individualStrategy = {
           ready: true,

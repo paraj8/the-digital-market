@@ -99,7 +99,6 @@ const defaultForm: Partial<AdminProduct> = {
 
   stock: 0,
   inventoryMode: "legacy",
-  legacyStock: null,
   warehouseInventory: [],
   lowStockThreshold: 5,
   trackInventory: true,
@@ -455,19 +454,7 @@ function ProductForm({
         (sum, assignment) => sum + Number(assignment.quantity || 0),
         0
       );
-      const fallbackStock =
-        form.hasVariants
-          ? (form.variants ?? []).reduce(
-              (sum, variant) =>
-                sum +
-                Number(
-                  variant.legacyStock ?? variant.stock ?? 0
-                ),
-              0
-            )
-          : Number(form.legacyStock ?? form.stock ?? 0);
-      const resultingStock =
-        currentStock > 0 ? currentStock : fallbackStock;
+      const resultingStock = currentStock;
       const variantSummary =
         form.hasVariants
           ? (form.variants ?? [])
@@ -490,9 +477,7 @@ function ProductForm({
                 const proposed =
                   warehouseStock > 0
                     ? warehouseStock
-                    : Number(
-                        variant.legacyStock ?? variant.stock ?? 0
-                      );
+                    : 0;
                 return `${variant.sku}: ${proposed}`;
               })
               .join("\n")
@@ -509,7 +494,6 @@ function ProductForm({
         ...previous,
         inventoryMode: "legacy",
         stock: resultingStock,
-        legacyStock: resultingStock,
         warehouseInventory: [],
         trackInventory: previous.trackInventory ?? true,
       }));
@@ -521,10 +505,10 @@ function ProductForm({
         form.hasVariants
           ? (form.variants ?? []).reduce(
               (sum, variant) =>
-                sum + Number(variant.legacyStock ?? variant.stock ?? 0),
+                sum + Number(variant.stock ?? 0),
               0
             )
-          : Number(form.legacyStock ?? form.stock ?? 0);
+          : Number(form.stock ?? 0);
       const proposedStock = (form.warehouseInventory ?? []).reduce(
         (sum, assignment) => sum + Number(assignment.quantity || 0),
         0
@@ -540,7 +524,6 @@ function ProductForm({
       setForm((previous) => ({
         ...previous,
         inventoryMode: "warehouse",
-        legacyStock: previous.legacyStock ?? previous.stock ?? 0,
         allowBackorder: false,
       }));
       return;

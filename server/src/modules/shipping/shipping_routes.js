@@ -25,20 +25,6 @@ const shippingProviderLimiter = rateLimit({
   },
 });
 
-const trackingWebhookLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000,
-  limit: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  handler: (_req, res) => {
-    res.status(429).json({
-      success: false,
-      code: "TRACKING_WEBHOOK_RATE_LIMITED",
-      message: "Too many tracking webhook requests.",
-    });
-  },
-});
-
 const publicServiceabilityLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
   limit: 20,
@@ -53,11 +39,6 @@ const publicServiceabilityLimiter = rateLimit({
   },
 });
 
-router.post(
-  "/webhooks/:providerId",
-  trackingWebhookLimiter,
-  shippingController.receiveTrackingWebhook
-);
 router.post(
   "/pincode-serviceability",
   publicServiceabilityLimiter,

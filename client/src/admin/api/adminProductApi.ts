@@ -248,6 +248,9 @@ export const buildAdminProductFormData = (
     ) {
       return;
     }
+    if (key === "legacyStock") {
+      return;
+    }
     if (key === "tags") {
       formData.append(key, JSON.stringify(normalizeTags(value)));
       return;

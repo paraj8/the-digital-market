@@ -245,42 +245,44 @@ const aggregateAllocations = (allocations, getKey) => {
 };
 
 const getAllocationMismatchFields = (expected, actual) => {
-  const fields = [
-    "orderItemIndex",
-    "productId",
-    "variantId",
-    "warehouseId",
-    "quantity",
-  ];
-  const valueFor = (allocation, field) => {
-    if (field === "orderItemIndex") {
-      return String(allocation.orderItemIndex);
+  const normalize = (allocations) => {
+    const totals = new Map();
+    for (const allocation of allocations || []) {
+      const key = allocationKey({
+        orderItemIndex: allocation.orderItemIndex,
+        productId: allocation.productId ?? allocation.product,
+        variantId: allocation.variantId,
+        warehouseId:
+          allocation.warehouseId ??
+          allocation.warehouse?.warehouseId ??
+          allocation.warehouse,
+      });
+      totals.set(key, (totals.get(key) || 0) + Number(allocation.quantity || 0));
     }
-    if (field === "productId") {
-      return idString(allocation.productId ?? allocation.product);
-    }
-    if (field === "variantId") {
-      return idString(allocation.variantId);
-    }
-    if (field === "warehouseId") {
-      return idString(allocation.warehouseId ?? allocation.warehouse);
-    }
-    return Number(allocation.quantity);
+    return totals;
   };
-  const mismatches = new Set();
-  for (const expectedAllocation of expected) {
-    for (const actualAllocation of actual) {
-      const differingFields = fields.filter(
-        (field) =>
-          valueFor(expectedAllocation, field) !==
-          valueFor(actualAllocation, field)
-      );
-      if (differingFields.length === 1) {
-        mismatches.add(differingFields[0]);
-      }
-    }
+  const expectedTotals = normalize(expected);
+  const actualTotals = normalize(actual);
+  if (
+    expectedTotals.size === actualTotals.size &&
+    [...expectedTotals].every(
+      ([key, quantity]) => actualTotals.has(key)
+    ) &&
+    [...expectedTotals].some(
+      ([key, quantity]) => actualTotals.get(key) !== quantity
+    )
+  ) {
+    return ["quantity"];
   }
-  return mismatches.size > 0 ? [...mismatches] : ["allocation identity"];
+  if (
+    expectedTotals.size !== actualTotals.size ||
+    [...expectedTotals].some(
+      ([key, quantity]) => actualTotals.get(key) !== quantity
+    )
+  ) {
+    return ["allocation identity", "allocation quantity"];
+  }
+  return [];
 };
 
 const getReservationReadinessDiagnostics = (order, reservation) => {
@@ -994,6 +996,16 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
       ([key, quantity]) => reservationTotals.get(key) !== quantity
     )
   ) {
+    const mismatchFields =
+      unresolvedItemReference
+        ? ["order item identity"]
+        : getAllocationMismatchFields(
+            quotedAllocations,
+            reservationAllocations
+          );
+    if (mismatchFields.length === 0) {
+      mismatchFields.push("allocation identity");
+    }
     throw createShipmentError(
       "The consumed reservation does not match the quoted warehouse allocations.",
       409,
@@ -1008,12 +1020,7 @@ const assertShipmentEligibility = ({ order, quote, reservation }) => {
             0
           )
         } unit(s)`,
-        mismatchFields: unresolvedItemReference
-          ? ["order item identity"]
-          : getAllocationMismatchFields(
-              quotedAllocations,
-              reservationAllocations
-            ),
+        mismatchFields,
       }
     );
   }
@@ -1652,8 +1659,6 @@ const capabilitiesFor = (provider) => {
     cancellation: capabilities.cancellation === true,
     labelRetrieval: capabilities.labelRetrieval === true,
     tracking: capabilities.tracking === true,
-    trackingWebhookVerification:
-      capabilities.trackingWebhookVerification === true,
   };
 };
 
@@ -1900,7 +1905,7 @@ const createShipmentService = ({
   now = () => new Date(),
   trackingEventProcessor = createTrackingEventService(),
 } = {}) => {
-  const getContext = async (orderId, session) => {
+  const getContext = async (orderId, session, preloadedContext = null) => {
     if (!mongoose.Types.ObjectId.isValid(String(orderId))) {
       throw createShipmentError(
         "Order ID is invalid.",
@@ -1916,9 +1921,11 @@ const createShipmentService = ({
     let reservation;
     let shipments;
     if (session) {
-      quote = order.shippingQuote
-        ? await repository.getQuote(order.shippingQuote, session)
-        : null;
+      quote =
+        preloadedContext?.quote ??
+        (order.shippingQuote
+          ? await repository.getQuote(order.shippingQuote, session)
+          : null);
       reservation = order.inventoryReservation
         ? await repository.getReservation(order._id, session)
         : null;
@@ -1957,7 +1964,6 @@ const createShipmentService = ({
         labelGeneration: capabilities.labelRetrieval === true,
         shipmentCancellation: capabilities.cancellation === true,
         trackingRefresh: capabilities.tracking === true,
-        webhooks: capabilities.trackingWebhookVerification === true,
         pickupScheduling: capabilities.pickupScheduling === true,
       };
     });
@@ -2168,6 +2174,7 @@ const createShipmentService = ({
         chosen.provider.validateShipmentInput?.(request);
         return {
           group,
+          dispatchWarehouse,
           provider: chosen.provider,
           rate: chosen.rate,
           selection: chosen.selection,
@@ -2189,9 +2196,14 @@ const createShipmentService = ({
     plans,
     override,
     inputFingerprint,
+    context: preloadedContext,
   }) =>
     transactionRunner(async (session) => {
-      const context = await getContext(orderId, session);
+      const context = await getContext(
+        orderId,
+        session,
+        preloadedContext
+      );
       if (
         shipmentInputFingerprint(context) !== inputFingerprint
       ) {
@@ -2226,7 +2238,7 @@ const createShipmentService = ({
               plan.group.warehouseId,
               session
             )
-          : null;
+          : plan.dispatchWarehouse ?? null;
         if (!dispatchWarehouse) {
           throw createShipmentError(
             "The allocated dispatch warehouse no longer exists.",
@@ -2330,7 +2342,18 @@ const createShipmentService = ({
         "SHIPMENT_ID_INVALID"
       );
     }
-    const context = await getContext(orderId);
+    const order = await repository.getOrder(orderId);
+    if (!order) {
+      throw createShipmentError("Order was not found.", 404, "ORDER_NOT_FOUND");
+    }
+    const [quote, reservation] = await Promise.all([
+      order.shippingQuote
+        ? repository.getQuote(order.shippingQuote)
+        : null,
+      repository.getReservation(orderId),
+    ]);
+    const context = { order, quote, reservation, shipments: [] };
+    assertShipmentEligibility({ order, quote, reservation });
     const shipment = await repository.getShipment(shipmentId);
     if (!shipment || !sameReference(shipment.order, context.order._id)) {
       throw createShipmentError(
@@ -2620,6 +2643,7 @@ const createShipmentService = ({
           plans,
           override,
           inputFingerprint,
+          context,
         });
       } catch (error) {
         if (!isDuplicateKeyError(error)) {

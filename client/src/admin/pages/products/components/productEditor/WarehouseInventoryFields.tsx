@@ -130,7 +130,6 @@ function WarehouseInventoryFields({
     (total, assignment) => total + assignment.quantity,
     0
   );
-  const currentLegacyStock = form.legacyStock ?? 0;
 
   return (
     <section className="space-y-4">
@@ -152,14 +151,6 @@ function WarehouseInventoryFields({
         </p>
       ) : (
         <>
-          {currentLegacyStock > 0 && (
-            <p className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200">
-              {currentLegacyStock} legacy units are not assigned to a warehouse.
-              Enter the quantities you want to make available at each location;
-              no address or stock is created automatically.
-            </p>
-          )}
-
           {warehouseError && (
             <p role="alert" className="text-sm text-red-300">
               Active warehouses could not be loaded.

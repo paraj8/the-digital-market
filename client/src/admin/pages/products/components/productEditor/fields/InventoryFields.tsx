@@ -77,18 +77,10 @@ function InventoryFields({
         {warehouseMode && (
           <div className="rounded-lg border border-violet-500/20 bg-violet-500/5 p-3 text-sm text-gray-300">
             <span className="flex items-center gap-1">
-              Legacy inventory
-              <FieldInfo content="Existing product-level stock is retained separately and is not automatically moved into a warehouse." />
+              Warehouse stock
+              <FieldInfo content="Warehouse stock is calculated from active warehouse assignments." />
             </span>
-            Warehouse-managed stock is calculated from active warehouse
-            assignments. Existing product-level stock is preserved separately and
-            is not automatically moved into a warehouse.
-            {(form.legacyStock ?? 0) > 0 && (
-              <span className="mt-1 block text-amber-300">
-                Legacy stock retained: {form.legacyStock} units.
-                Assign it to real warehouses if it should remain sellable.
-              </span>
-            )}
+            Warehouse-managed stock is calculated from active warehouse assignments.
           </div>
         )}
       </div>

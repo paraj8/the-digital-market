@@ -38,11 +38,15 @@ const makeService = ({ order, shipments, events }) =>
     eventModel: {
       find(filter) {
         return query(
-          events.filter(
-            (event) =>
-              event.shipment === filter.shipment &&
-              event.processingStatus === "accepted"
-          )
+          events.filter((event) => {
+            const shipmentMatch =
+              filter.shipment?.$in
+                ? filter.shipment.$in.some(
+                    (shipmentId) => event.shipment === shipmentId
+                  )
+                : event.shipment === filter.shipment;
+            return shipmentMatch && event.processingStatus === "accepted";
+          })
         );
       },
     },
@@ -75,6 +79,44 @@ test("legacy orders without shipments return an empty tracking timeline", async 
 
   assert.equal(result.orderStatus, "confirmed");
   assert.deepEqual(result.shipments, []);
+});
+
+test("tracking timeline query batches canonical events for 1, 5, and 10 shipments", async () => {
+  for (const shipmentCount of [1, 5, 10]) {
+    let eventQueryCount = 0;
+    const shipments = Array.from({ length: shipmentCount }, (_, index) => ({
+      _id: `shipment-${index}`,
+      providerId: "mock-carrier",
+      awb: `AWB-${index}`,
+      bookingState: "booked",
+      tracking: { status: "unknown", events: [] },
+    }));
+    const service = createTrackingQueryService({
+      orderModel: {
+        findOne() {
+          return query({ _id: orderId, orderStatus: "processing" });
+        },
+      },
+      shipmentModel: {
+        find() {
+          return query(shipments);
+        },
+      },
+      eventModel: {
+        find(filter) {
+          eventQueryCount += 1;
+          assert.ok(Array.isArray(filter.shipment.$in));
+          assert.equal(
+            filter.shipment.$in.length,
+            shipmentCount
+          );
+          return query([]);
+        },
+      },
+    });
+    await service.getCustomerOrderTracking(userId, orderId);
+    assert.equal(eventQueryCount, 1);
+  }
 });
 
 test("multiple shipment timelines preserve partial fulfilment and suppress unprocessed events", async () => {

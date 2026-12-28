@@ -426,10 +426,14 @@ const restoreOrderStock = async (order, session) => {
 
     const target = variant ?? product;
     if (product.inventoryMode === "warehouse") {
-      target.legacyStock = (target.legacyStock ?? 0) + quantity;
-    } else {
-      target.stock = (target.stock ?? 0) + quantity;
+      const error = new Error(
+        `Cannot restore historical product-level stock for ${item.title}: the product now uses warehouse inventory.`
+      );
+      error.statusCode = 409;
+      error.code = "ORDER_INVENTORY_SOURCE_CHANGED";
+      throw error;
     }
+    target.stock = (target.stock ?? 0) + quantity;
     await product.save({ session });
   }
 

@@ -339,7 +339,6 @@ export interface AdminShipment {
     cancellation: boolean;
     labelRetrieval: boolean;
     tracking: boolean;
-    trackingWebhookVerification?: boolean;
   };
   warehouse: {
     warehouseId: string;
