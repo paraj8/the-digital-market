@@ -5,17 +5,8 @@ const TrackingEvent = require("../src/modules/shipping/tracking_event_model");
 const TrackingEventReceipt = require(
   "../src/modules/shipping/tracking_event_receipt_model"
 );
-const TrackingWebhookDelivery = require(
-  "../src/modules/shipping/tracking_webhook_delivery_model"
-);
 const { createDefaultRepository } = require(
   "../src/modules/shipping/tracking_event_service"
-);
-const { createTrackingWebhookService } = require(
-  "../src/modules/shipping/tracking_webhook_service"
-);
-const { runMongoTransaction } = require(
-  "../src/services/mongo_transaction_service"
 );
 
 const mongoTestUri = process.env.MONGO_TEST_URI;
@@ -51,14 +42,12 @@ test(
       await Promise.all([
         TrackingEvent.createIndexes(),
         TrackingEventReceipt.createIndexes(),
-        TrackingWebhookDelivery.createIndexes(),
       ]);
 
-      const [eventIndexes, receiptIndexes, deliveryIndexes] =
+      const [eventIndexes, receiptIndexes] =
         await Promise.all([
           TrackingEvent.collection.listIndexes().toArray(),
           TrackingEventReceipt.collection.listIndexes().toArray(),
-          TrackingWebhookDelivery.collection.listIndexes().toArray(),
         ]);
       assert.ok(
         eventIndexes.some(
@@ -84,16 +73,6 @@ test(
             index.key.receivedAt === -1
         )
       );
-      assert.ok(
-        deliveryIndexes.some(
-          (index) =>
-            index.unique === true &&
-            index.key.providerId === 1 &&
-            index.key.providerAccountReference === 1 &&
-            index.key.deliveryKey === 1
-        )
-      );
-
       const orderId = new mongoose.Types.ObjectId();
       const shipmentId = new mongoose.Types.ObjectId();
       const event = await TrackingEvent.create({
@@ -162,66 +141,6 @@ test(
       });
       await assert.rejects(duplicateProviderId.save(), { code: 11000 });
 
-      const deliveryDocument = {
-        providerId: "mock-carrier",
-        providerAccountReference: "disposable-account",
-        providerDeliveryId: "delivery-rollback",
-        deliveryKey: "delivery-rollback-key",
-        payloadFingerprint: "payload-fingerprint",
-        providerTrackingIdentifier: "AWB-TEST-1",
-        events: [],
-        receivedAt: new Date(),
-        verifiedAt: new Date(),
-        nextAttemptAt: new Date(),
-      };
-      await assert.rejects(
-        runMongoTransaction(async (session) => {
-          await TrackingWebhookDelivery.create(
-            [deliveryDocument],
-            { session }
-          );
-          throw new Error("simulated failure after receipt staging");
-        }),
-        /simulated failure/
-      );
-      assert.equal(
-        await TrackingWebhookDelivery.countDocuments({
-          deliveryKey: "delivery-rollback-key",
-        }),
-        0
-      );
-
-      await TrackingWebhookDelivery.create(deliveryDocument);
-      assert.equal(
-        await TrackingWebhookDelivery.countDocuments({
-          deliveryKey: "delivery-rollback-key",
-        }),
-        1
-      );
-
-      let webhookProcessingCalls = 0;
-      const webhookService = createTrackingWebhookService({
-        deliveryModel: TrackingWebhookDelivery,
-        trackingEventProcessor: {
-          async ingestEvents() {
-            webhookProcessingCalls += 1;
-            return [];
-          },
-        },
-        now: () => new Date(),
-      });
-      await Promise.all([
-        webhookService.processNextDelivery(),
-        webhookService.processNextDelivery(),
-      ]);
-      assert.equal(webhookProcessingCalls, 1);
-      assert.equal(
-        await TrackingWebhookDelivery.countDocuments({
-          deliveryKey: "delivery-rollback-key",
-          processingStatus: "processed",
-        }),
-        1
-      );
     } finally {
       if (safeToDropDatabase) {
         await mongoose.connection.dropDatabase();

@@ -95,16 +95,8 @@ test("polling and webhook capabilities remain disabled without verified contract
   });
   const capabilities = adapter.getCapabilities();
   assert.equal(capabilities.tracking, false);
-  assert.equal(capabilities.trackingWebhookVerification, false);
   await assert.rejects(adapter.trackShipment({ awb: "awb-1" }), {
     code: "SHIPPING_OPERATION_UNSUPPORTED",
   });
-  await assert.rejects(
-    adapter.verifyTrackingWebhook({
-      headers: {},
-      rawBody: Buffer.from("{}"),
-    }),
-    { code: "SHIPPING_OPERATION_UNSUPPORTED" }
-  );
   assert.equal(requests, 0);
 });

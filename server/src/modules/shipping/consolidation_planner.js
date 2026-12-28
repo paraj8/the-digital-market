@@ -445,17 +445,9 @@ const sortUnitSequences = (units) => {
   );
 };
 
-const canUseProfile = (profile, group, ignorePreference = false) => {
+const canUseProfile = (profile, group) => {
   if (!isProfileAvailable(profile, group.warehouseId)) return false;
   if (!isPackagingTypeCompatible(profile, group.packagingType)) return false;
-  if (
-    !ignorePreference &&
-    group.preferredProfileId &&
-    group.units.some((unit) => !unit.packagingProfileId) &&
-    String(profile._id || profile.id) !== group.preferredProfileId
-  ) {
-    return false;
-  }
   if (
     group.packagingProfileId &&
     String(profile._id || profile.id) !== group.packagingProfileId
@@ -511,7 +503,6 @@ const buildUnitGroups = (units, profiles) => {
         className: null,
         classNames: [],
         packagingProfileId: unit.packagingProfileId,
-        preferredProfileId: unit.preferredProfileId,
         requiresDefault: false,
         units: [unit],
       });
@@ -521,7 +512,7 @@ const buildUnitGroups = (units, profiles) => {
       unit.policy.consolidationMode === "combine" &&
       !unit.policy.compatibilityClass
     ) {
-      const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:combine:${unit.packagingProfileId || ""}:${unit.preferredProfileId || ""}`;
+      const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:combine:${unit.packagingProfileId || ""}`;
       if (!compatibleClassGroups.has(key)) {
         compatibleClassGroups.set(key, {
           warehouseId: unit.warehouseId,
@@ -531,7 +522,6 @@ const buildUnitGroups = (units, profiles) => {
           packagingType: unit.packagingType,
           className: "combine",
           packagingProfileId: unit.packagingProfileId,
-          preferredProfileId: unit.preferredProfileId,
           requiresDefault: false,
           units: [],
         });
@@ -540,7 +530,7 @@ const buildUnitGroups = (units, profiles) => {
       compatibleClassGroups.get(key).requiresDefault = false;
       continue;
     }
-    const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:${unit.policy.compatibilityClass}:${unit.packagingProfileId || ""}:${unit.preferredProfileId || ""}`;
+    const key = `${unit.warehouseId}:${unit.shippingChargeType}:${unit.packagingType || ""}:${unit.policy.compatibilityClass}:${unit.packagingProfileId || ""}`;
     if (!compatibleClassGroups.has(key)) {
       compatibleClassGroups.set(key, {
         warehouseId: unit.warehouseId,
@@ -550,7 +540,6 @@ const buildUnitGroups = (units, profiles) => {
         packagingType: unit.packagingType,
         className: unit.policy.compatibilityClass,
         packagingProfileId: unit.packagingProfileId,
-        preferredProfileId: unit.preferredProfileId,
         requiresDefault: false,
         units: [],
       });
@@ -580,7 +569,6 @@ const buildUnitGroups = (units, profiles) => {
         group.shippingChargeType === classGroup.shippingChargeType &&
         group.packagingType === classGroup.packagingType &&
         group.packagingProfileId === classGroup.packagingProfileId &&
-        group.preferredProfileId === classGroup.preferredProfileId &&
         profiles.some(
           (profile) =>
             isProfileAvailable(profile, group.warehouseId) &&
@@ -597,7 +585,6 @@ const buildUnitGroups = (units, profiles) => {
         ...classGroup,
         mode: "compatible_class",
         packagingProfileId: classGroup.packagingProfileId,
-        preferredProfileId: classGroup.preferredProfileId,
         requiresDefault: classGroup.requiresDefault,
         classNames: [classGroup.className],
       });
@@ -1094,7 +1081,7 @@ const packageSnapshot = (profile) => {
 const buildConsolidatedPackagePlan = ({
   allocations,
   profiles,
-  preferredProfileId = null,
+  selectedProfileId = null,
   config = null,
   configurationBlockers = [],
   maxExpandedUnits = MAX_EXPANDED_UNITS,
@@ -1321,11 +1308,6 @@ const buildConsolidatedPackagePlan = ({
           maxStackLoadKg: Number(policy.maxStackLoadKg),
         },
         packagingProfileId: resolved.packagingProfileId,
-        preferredProfileId: allocation.preferredProfileId
-          ? String(allocation.preferredProfileId)
-          : preferredProfileId
-            ? String(preferredProfileId)
-            : null,
         stackingAllowed: policy.stackingAllowed === true,
         maxStackLoadKg: Number(policy.maxStackLoadKg),
       });
@@ -1347,6 +1329,11 @@ const buildConsolidatedPackagePlan = ({
   for (const group of groups) {
     let remaining = [...group.units];
     const profilesForGroup = availableProfiles
+      .filter(
+        (profile) =>
+          !selectedProfileId ||
+          String(profile._id || profile.id) === String(selectedProfileId)
+      )
       .filter((profile) => canUseProfile(profile, group))
       .sort(
         (left, right) =>

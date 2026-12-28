@@ -46,11 +46,13 @@ describe("buildAdminProductFormData", () => {
       warehouseInventory: [
         { warehouseId: "warehouse-1", quantity: 3 },
       ],
+      legacyStock: 99,
       stock: 3,
     });
     expect(data.get("inventoryMode")).toBe("legacy");
     expect(data.get("stock")).toBe("3");
     expect(data.has("warehouseInventory")).toBe(false);
+    expect(data.has("legacyStock")).toBe(false);
   });
 
   it("serializes tags as a JSON array of strings for the existing API contract", () => {

@@ -220,8 +220,8 @@ test("duplicate events with and without provider IDs create one canonical event"
   );
 
   assert.equal(fixture.events.length, 2);
-  assert.equal(duplicateWithId.receipt.outcome, "duplicate");
-  assert.equal(duplicateWithoutId.receipt.outcome, "duplicate");
+  assert.equal(duplicateWithId.receipt, null);
+  assert.equal(duplicateWithoutId.receipt, null);
 });
 
 test("conflicting events with identical timestamps use a deterministic terminal-aware rule", async () => {

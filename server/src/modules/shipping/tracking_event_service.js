@@ -553,31 +553,31 @@ const createTrackingEventService = ({
         const existing = await findExistingEvent(normalized, session);
         if (existing) {
           const duplicate = sameEventPayload(existing, normalized);
-          const receipt = await createReceipt(
-            {
-              providerId: normalized.providerId,
-              providerAccountReference:
-                normalized.providerAccountReference,
-              source: normalized.source,
-              providerTrackingIdentifier:
-                normalized.providerTrackingIdentifier,
-              providerEventId: normalized.providerEventId,
-              deduplicationKey: normalized.deduplicationKey,
-              order: existing.order,
-              shipment: existing.shipment,
-              trackingEvent: existing._id,
-              receivedAt,
-              outcome: duplicate ? "duplicate" : "failed",
-              failureCode: duplicate
-                ? null
-                : "TRACKING_PROVIDER_EVENT_ID_COLLISION",
-              safeMessage: duplicate
-                ? null
-                : "The provider reused an event identifier for conflicting event data.",
-              processedAt: now(),
-            },
-            session
-          );
+          let receipt = null;
+          if (!duplicate) {
+            receipt = await createReceipt(
+              {
+                providerId: normalized.providerId,
+                providerAccountReference:
+                  normalized.providerAccountReference,
+                source: normalized.source,
+                providerTrackingIdentifier:
+                  normalized.providerTrackingIdentifier,
+                providerEventId: normalized.providerEventId,
+                deduplicationKey: normalized.deduplicationKey,
+                order: existing.order,
+                shipment: existing.shipment,
+                trackingEvent: existing._id,
+                receivedAt,
+                outcome: "failed",
+                failureCode: "TRACKING_PROVIDER_EVENT_ID_COLLISION",
+                safeMessage:
+                  "The provider reused an event identifier for conflicting event data.",
+                processedAt: now(),
+              },
+              session
+            );
+          }
           return {
             event: existing,
             receipt,
@@ -639,25 +639,7 @@ const createTrackingEventService = ({
           },
           session
         );
-        const receipt = await createReceipt(
-          {
-            providerId: normalized.providerId,
-            providerAccountReference:
-              normalized.providerAccountReference,
-            source: normalized.source,
-            providerTrackingIdentifier:
-              normalized.providerTrackingIdentifier,
-            providerEventId: normalized.providerEventId,
-            deduplicationKey: normalized.deduplicationKey,
-            order: shipment.order,
-            shipment: shipment._id,
-            trackingEvent: event._id,
-            receivedAt,
-            outcome: "received",
-          },
-          session
-        );
-        return { event, receipt, duplicate: false };
+        return { event, receipt: null, duplicate: false };
       });
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
@@ -665,30 +647,30 @@ const createTrackingEventService = ({
         const existing = await findExistingEvent(normalized, session);
         if (!existing) throw error;
         const duplicate = sameEventPayload(existing, normalized);
-        const receipt = await createReceipt(
-          {
-            providerId: normalized.providerId,
-            providerAccountReference: normalized.providerAccountReference,
-            source: normalized.source,
-            providerTrackingIdentifier:
-              normalized.providerTrackingIdentifier,
-            providerEventId: normalized.providerEventId,
-            deduplicationKey: normalized.deduplicationKey,
-            order: existing.order,
-            shipment: existing.shipment,
-            trackingEvent: existing._id,
-            receivedAt,
-            outcome: duplicate ? "duplicate" : "failed",
-            failureCode: duplicate
-              ? null
-              : "TRACKING_PROVIDER_EVENT_ID_COLLISION",
-            safeMessage: duplicate
-              ? null
-              : "The provider reused an event identifier for conflicting event data.",
-            processedAt: now(),
-          },
-          session
-        );
+        let receipt = null;
+        if (!duplicate) {
+          receipt = await createReceipt(
+            {
+              providerId: normalized.providerId,
+              providerAccountReference: normalized.providerAccountReference,
+              source: normalized.source,
+              providerTrackingIdentifier:
+                normalized.providerTrackingIdentifier,
+              providerEventId: normalized.providerEventId,
+              deduplicationKey: normalized.deduplicationKey,
+              order: existing.order,
+              shipment: existing.shipment,
+              trackingEvent: existing._id,
+              receivedAt,
+              outcome: "failed",
+              failureCode: "TRACKING_PROVIDER_EVENT_ID_COLLISION",
+              safeMessage:
+                "The provider reused an event identifier for conflicting event data.",
+              processedAt: now(),
+            },
+            session
+          );
+        }
         return { event: existing, receipt, duplicate };
       });
     }
@@ -1009,7 +991,29 @@ const createTrackingEventService = ({
       const persisted = await persistNormalizedEvent(input, normalized);
       if (persisted.event && !persisted.duplicate && processImmediately) {
         persisted.event = await processEventById(persisted.event._id);
-        persisted.receipt = await repository.getReceipt(persisted.receipt._id);
+        if (!persisted.receipt && persisted.event.processingStatus === "failed") {
+          persisted.receipt = await createReceipt(
+            {
+              providerId: persisted.event.providerId,
+              providerAccountReference:
+                persisted.event.providerAccountReference,
+              providerTrackingIdentifier:
+                persisted.event.providerTrackingIdentifier,
+              providerEventId: persisted.event.providerEventId,
+              deduplicationKey: persisted.event.deduplicationKey,
+              order: persisted.event.order,
+              shipment: persisted.event.shipment,
+              trackingEvent: persisted.event._id,
+              source: persisted.event.source,
+              outcome: "failed",
+              failureCode: persisted.event.failureCode,
+              safeMessage: persisted.event.safeFailureMessage,
+              processedAt: now(),
+            }
+          );
+        } else if (persisted.receipt?._id) {
+          persisted.receipt = await repository.getReceipt(persisted.receipt._id);
+        }
       }
       return persisted;
     },

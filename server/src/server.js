@@ -18,9 +18,6 @@ const TrackingEvent = require("./modules/shipping/tracking_event_model");
 const TrackingEventReceipt = require(
   "./modules/shipping/tracking_event_receipt_model"
 );
-const TrackingWebhookDelivery = require(
-  "./modules/shipping/tracking_webhook_delivery_model"
-);
 const ShippingServiceabilityEvidence = require(
   "./modules/shipping/serviceability_evidence_model"
 );
@@ -43,7 +40,6 @@ const startServer = async () => {
     Shipment.createIndexes(),
     TrackingEvent.createIndexes(),
     TrackingEventReceipt.createIndexes(),
-    TrackingWebhookDelivery.createIndexes(),
     ShippingServiceabilityEvidence.createIndexes(),
   ]);
   console.log("✅ Required shipping indexes are ready");

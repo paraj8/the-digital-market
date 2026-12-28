@@ -572,7 +572,6 @@ function CourierCapabilityDiagnostics({
     ["Label generation", "labelGeneration", "retrieveLabel"],
     ["Shipment cancellation", "shipmentCancellation", "cancelShipment"],
     ["Tracking refresh", "trackingRefresh", "trackShipment"],
-    ["Webhook verification", "webhooks", "trackingWebhookVerification"],
     ["Pickup scheduling", "pickupScheduling", "pickupScheduling"],
   ] as const;
 

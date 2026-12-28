@@ -451,6 +451,54 @@ const makeService = (fixture, provider, extra = {}) =>
     ...extra,
   });
 
+test("equivalent split quote allocations reconcile with one consumed reservation allocation", () => {
+  const fixture = makeFixture();
+  fixture.order.items[0].quantity = 2;
+  const warehouse = fixture.quote.allocations[0].warehouse;
+  fixture.quote.allocations = [
+    {
+      ...fixture.quote.allocations[0],
+      warehouse: { ...warehouse, quantity: 1 },
+      quantity: 1,
+    },
+    {
+      ...fixture.quote.allocations[0],
+      orderItemIndex: fixture.order.items[0].orderItemIndex ?? 0,
+      warehouse: { ...warehouse, quantity: 1 },
+      quantity: 1,
+    },
+  ];
+  fixture.reservation.allocations = [
+    {
+      ...fixture.reservation.allocations[0],
+      quantity: 2,
+    },
+  ];
+  fixture.quote.packagePlan.packages = [
+    {
+      ...fixture.quote.packagePlan.packages[0],
+      warehouseId: fixture.reservation.allocations[0].warehouse,
+      quantity: 2,
+      contents: [
+        {
+          orderItemIndex: 0,
+          productId: fixture.quote.allocations[0].productId,
+          variantId: null,
+          quantity: 2,
+        },
+      ],
+    },
+  ];
+
+  assert.doesNotThrow(() =>
+    assertShipmentEligibility({
+      order: fixture.order,
+      quote: fixture.quote,
+      reservation: fixture.reservation,
+    })
+  );
+});
+
 test("shipment eligibility requires captured payment and a consumed matching reservation", () => {
   const fixture = makeFixture();
   assert.doesNotThrow(() =>
@@ -2338,7 +2386,6 @@ test("courier capability diagnostics expose supported flags without provider set
           cancellation: false,
           labelRetrieval: false,
           tracking: false,
-          trackingWebhookVerification: false,
           configurationStatus: "verified_contract_configured",
           apiToken: "must-not-be-returned",
         }),
@@ -2361,7 +2408,6 @@ test("courier capability diagnostics expose supported flags without provider set
       labelGeneration: false,
       shipmentCancellation: false,
       trackingRefresh: false,
-      webhooks: false,
       pickupScheduling: false,
     },
   ]);

@@ -1,0 +1,3840 @@
+]633;E;for file in src/modules/products/products_model.js src/modules/inventory/*model.js src/modules/warehouses/warehouse_model.js src/modules/orders/order_model.js src/modules/shipping/*model.js src/modules/returns/*model.js\x3b do     echo ""\x3b     echo "========== $file =========="\x3b     cat "$file"\x3b done > architecture-audit.txt;9bf35050-1291-4fad-9eb7-897f1daeb684]633;C
+========== src/modules/products/products_model.js ==========
+const mongoose = require("mongoose")
+const { classes: packingClassDefinitions } = require(
+  "../../../../shared/packing_classes.json"
+);
+const packingClassValues = packingClassDefinitions.map(
+  (packingClass) => packingClass.value
+);
+
+const shippingMeasurementVerificationSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: ["verified"],
+      required: true,
+    },
+    source: {
+      type: String,
+      enum: ["product", "variant", "product_fallback"],
+      required: true,
+    },
+    fingerprint: {
+      type: String,
+      required: true,
+    },
+    verifiedAt: {
+      type: Date,
+      required: true,
+    },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const packingPolicyVerificationSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: ["verified"],
+      required: true,
+    },
+    fingerprint: { type: String, required: true },
+    verifiedAt: { type: Date, required: true },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const packingPolicySchema = new mongoose.Schema(
+  {
+    consolidationMode: {
+      type: String,
+      enum: ["combine", "separate", "compatible_class"],
+      default: "combine",
+      required: true,
+    },
+    combineWithOthers: { type: Boolean, default: true },
+    requiresSeparatePackaging: { type: Boolean, default: false },
+    compatibilityClass: {
+      type: String,
+      default: null,
+      trim: true,
+      lowercase: true,
+      maxlength: 64,
+    },
+    rotationPolicy: {
+      type: String,
+      enum: ["fixed", "base", "any_orthogonal"],
+      default: "fixed",
+      required: true,
+    },
+    stackingAllowed: { type: Boolean, default: false, required: true },
+    maxStackLoadKg: { type: Number, default: null, min: 0.000001 },
+    measurementBasis: {
+      type: String,
+      enum: ["sellable_unit_excluding_outer_packaging"],
+      default: null,
+    },
+    verification: {
+      type: packingPolicyVerificationSchema,
+      default: undefined,
+    },
+  },
+  { _id: false }
+);
+
+const productSchema = new mongoose.Schema(
+  {
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    slug: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+    },
+
+    shortDescription: {
+      type: String,
+      default: "",
+    },
+
+    description: {
+      type: String,
+      default: "",
+    },
+
+    category: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Category",
+      required: true,
+    },
+
+    sku: {
+      type: String,
+      required: true,
+      unique: true,
+      uppercase: true,
+      trim: true,
+    },
+
+    brand: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    hasVariants: {
+      type: Boolean,
+      default: false,
+    },
+
+    variantAttributes: [
+      {
+        name: {
+          type: String,
+          required: true,
+          trim: true,
+        },
+        values: {
+          type: [String],
+          default: [],
+        },
+      },
+    ],
+
+    variants: [
+      {
+        attributes: {
+          type: Map,
+          of: String,
+          required: true,
+        },
+        sku: {
+          type: String,
+          required: true,
+          uppercase: true,
+          trim: true,
+        },
+        costPrice: {
+          type: Number,
+          default: 0,
+          min: 0,
+        },
+        price: {
+          type: Number,
+          required: true,
+          min: 0,
+        },
+        salePrice: {
+          type: Number,
+          default: 0,
+          min: 0,
+        },
+        stock: {
+          type: Number,
+          default: 0,
+          min: 0,
+        },
+        legacyStock: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        isActive: {
+          type: Boolean,
+          default: true,
+        },
+        weight: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        weightUnit: {
+          type: String,
+          enum: ["kg"],
+          default: "kg",
+        },
+        length: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        width: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        height: {
+          type: Number,
+          default: null,
+          min: 0,
+        },
+        shippingMeasurementVerification: {
+          type: shippingMeasurementVerificationSchema,
+          default: undefined,
+        },
+        packingPolicyOverride: {
+          type: Boolean,
+          default: false,
+        },
+        packingPolicy: {
+          type: packingPolicySchema,
+          default: undefined,
+        },
+        packagingProfileOverride: {
+          type: Boolean,
+          default: false,
+        },
+        packagingProfileId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "ShippingPackagingProfile",
+          default: null,
+        },
+        packagingType: {
+          type: String,
+          enum: ["envelope", "carton"],
+          default: null,
+        },
+      },
+    ],
+
+    images: [
+      {
+        url: {
+          type: String,
+          required: true,
+        },
+        publicId: {
+          type: String,
+          required: true,
+        },
+      },
+    ],
+
+    // Pricing
+    costPrice: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    price: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    salePrice: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    gstRate: {
+      type: Number,
+      default: 18,
+      min: 0,
+      max: 100,
+    },
+
+    gstIncluded: {
+      type: Boolean,
+      default: true,
+    },
+
+    // Inventory
+    stock: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    inventoryMode: {
+      type: String,
+      enum: ["legacy", "warehouse"],
+      default: "legacy",
+    },
+
+    legacyStock: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+
+    lowStockThreshold: {
+      type: Number,
+      default: 5,
+      min: 0,
+    },
+
+    trackInventory: {
+      type: Boolean,
+      default: true,
+    },
+
+    allowBackorder: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Shipping
+    weight: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Schema defaults can hide absent legacy metadata on hydrated documents;
+    // the measurement audit reads the raw collection when checking this field.
+    weightUnit: {
+      type: String,
+      enum: ["kg"],
+      default: "kg",
+    },
+
+    length: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    width: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    height: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    shippingMeasurementVerification: {
+      type: shippingMeasurementVerificationSchema,
+      default: undefined,
+    },
+
+    packingPolicy: {
+      type: packingPolicySchema,
+      default: () => ({}),
+    },
+    packagingProfileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ShippingPackagingProfile",
+      default: null,
+    },
+
+    shippingRequired: {
+      type: Boolean,
+      default: true,
+    },
+
+    shippingClass: {
+      type: String,
+      enum: packingClassValues,
+      default: "light",
+    },
+
+    // Safe default for existing products: do not charge the customer.
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+    },
+
+    packagingType: {
+      type: String,
+      enum: ["envelope", "carton"],
+      default: null,
+    },
+
+    // Product Type
+    isDigital: {
+      type: Boolean,
+      default: false,
+    },
+
+    downloadUrl: {
+      type: String,
+      default: "",
+    },
+
+    // Tax & Compliance
+    hsnCode: {
+      type: String,
+      default: "",
+    },
+
+    // Product Status
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    isFeatured: {
+      type: Boolean,
+      default: false,
+    },
+
+    returnable: {
+      type: Boolean,
+      default: false,
+    },
+
+    codAvailable: {
+      type: Boolean,
+      default: true,
+    },
+
+    // Tags
+    tags: [
+      {
+        type: String,
+        trim: true,
+      },
+    ],
+
+    // Analytics
+    views: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    salesCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Ratings
+    ratingsAverage: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 5,
+    },
+
+    ratingsCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // SEO
+    seoTitle: {
+      type: String,
+      default: "",
+    },
+
+    seoDescription: {
+      type: String,
+      default: "",
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Search Index
+productSchema.index({
+  title: "text",
+  description: "text",
+  brand: "text",
+});
+
+// Useful Query Indexes
+productSchema.index({
+  category: 1,
+});
+
+productSchema.index({
+  isFeatured: 1,
+});
+
+productSchema.index({
+  isActive: 1,
+});
+
+productSchema.index({
+  price: 1,
+});
+
+module.exports = mongoose.model(
+  "Product",
+  productSchema
+);
+========== src/modules/inventory/inventory_adjustment_model.js ==========
+const mongoose = require("mongoose");
+
+const inventoryAdjustmentSchema = new mongoose.Schema(
+  {
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    productTitle: {
+      type: String,
+      required: true,
+    },
+    productSku: {
+      type: String,
+      required: true,
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    variantSku: {
+      type: String,
+      default: "",
+    },
+    variantAttributes: {
+      type: Map,
+      of: String,
+      default: {},
+    },
+    warehouse: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: {
+      type: String,
+      required: true,
+    },
+    warehouseCode: {
+      type: String,
+      required: true,
+    },
+    previousQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    newQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    adjustmentType: {
+      type: String,
+      required: true,
+      enum: [
+        "product_assignment",
+        "manual_adjustment",
+        "order_deduction",
+        "order_restoration",
+        "warehouse_return_restoration",
+      ],
+    },
+    reason: {
+      type: String,
+      default: "",
+      maxlength: 500,
+    },
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      default: null,
+    },
+    adminUser: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    sourceReturnCase: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "WarehouseReturnCase",
+      default: null,
+    },
+    sourceReturnLineKey: {
+      type: String,
+      default: null,
+      maxlength: 160,
+    },
+  },
+  { timestamps: true, autoIndex: false, autoCreate: false }
+);
+
+inventoryAdjustmentSchema.index({ product: 1, createdAt: -1 });
+inventoryAdjustmentSchema.index({ warehouse: 1, createdAt: -1 });
+inventoryAdjustmentSchema.index({ order: 1, adjustmentType: 1 });
+inventoryAdjustmentSchema.index({ createdAt: -1, _id: -1 });
+inventoryAdjustmentSchema.index(
+  { sourceReturnCase: 1, sourceReturnLineKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      sourceReturnCase: { $type: "objectId" },
+      sourceReturnLineKey: { $type: "string" },
+    },
+    name: "unique_inventory_adjustment_per_return_line",
+  }
+);
+
+module.exports = mongoose.model(
+  "InventoryAdjustment",
+  inventoryAdjustmentSchema
+);
+
+========== src/modules/inventory/inventory_model.js ==========
+const mongoose = require("mongoose");
+
+const inventorySchema = new mongoose.Schema(
+  {
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    warehouse: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    quantity: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: "Inventory quantity must be a whole number",
+      },
+    },
+    reservedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: [
+        {
+          validator: Number.isInteger,
+          message: "Reserved inventory quantity must be a whole number",
+        },
+        {
+          validator(value) {
+            return value <= this.quantity;
+          },
+          message: "Reserved inventory quantity cannot exceed on-hand quantity",
+        },
+      ],
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    updatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+inventorySchema.index(
+  { product: 1, variantId: 1, warehouse: 1 },
+  { unique: true }
+);
+inventorySchema.index({ warehouse: 1, isActive: 1, product: 1 });
+inventorySchema.index({ product: 1, variantId: 1, isActive: 1 });
+
+module.exports = mongoose.model("Inventory", inventorySchema);
+
+========== src/modules/inventory/inventory_reservation_model.js ==========
+const mongoose = require("mongoose");
+
+const warehouseSnapshotSchema = new mongoose.Schema(
+  {
+    warehouseName: { type: String, required: true },
+    warehouseCode: { type: String, required: true },
+    contactPerson: { type: String, required: true },
+    phone: { type: String, required: true },
+    email: { type: String, default: "" },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    postalCode: { type: String, required: true },
+    country: { type: String, required: true },
+  },
+  { _id: false }
+);
+
+const reservationAllocationSchema = new mongoose.Schema(
+  {
+    orderItemIndex: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    warehouse: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    quantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isInteger,
+    },
+    warehouseSnapshot: {
+      type: warehouseSnapshotSchema,
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const inventoryReservationSchema = new mongoose.Schema(
+  {
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      required: true,
+      immutable: true,
+    },
+    customer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      immutable: true,
+    },
+    allocations: {
+      type: [reservationAllocationSchema],
+      required: true,
+      validate: {
+        validator(value) {
+          return Array.isArray(value) && value.length > 0;
+        },
+        message: "A reservation must contain at least one allocation",
+      },
+    },
+    status: {
+      type: String,
+      enum: [
+        "active",
+        "expired",
+        "consumed",
+        "released",
+        "reconciliation_required",
+      ],
+      default: "active",
+      required: true,
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+      index: true,
+    },
+    consumedAt: {
+      type: Date,
+      default: null,
+    },
+    releasedAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+inventoryReservationSchema.index({ order: 1 }, { unique: true });
+inventoryReservationSchema.index({ status: 1, expiresAt: 1 });
+inventoryReservationSchema.index({ customer: 1, createdAt: -1 });
+
+module.exports = mongoose.model(
+  "InventoryReservation",
+  inventoryReservationSchema
+);
+
+========== src/modules/warehouses/warehouse_model.js ==========
+const mongoose = require("mongoose");
+
+const warehouseSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    code: {
+      type: String,
+      required: true,
+      trim: true,
+      uppercase: true,
+      maxlength: 32,
+    },
+    contactPerson: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    phone: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 24,
+    },
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: "",
+      maxlength: 254,
+    },
+    addressLine1: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 200,
+    },
+    addressLine2: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 200,
+    },
+    city: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    state: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    postalCode: {
+      type: String,
+      required: true,
+      trim: true,
+      match: /^[1-9]\d{5}$/,
+    },
+    country: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 120,
+    },
+    delhiveryPickupLocationName: {
+      type: String,
+      default: null,
+      maxlength: 120,
+    },
+    delhiveryPickupLocationVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    delhiveryPickupLocationVerifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    delhiveryPickupLocationReviewRequiredAt: {
+      type: Date,
+      default: null,
+    },
+    delhiveryPickupLocationReviewReason: {
+      type: String,
+      enum: ["CLIENT_WAREHOUSE_NOT_FOUND"],
+      default: null,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+warehouseSchema.index({ code: 1 }, { unique: true });
+warehouseSchema.index({ isActive: 1, name: 1 });
+
+module.exports = mongoose.model("Warehouse", warehouseSchema);
+
+========== src/modules/orders/order_model.js ==========
+const mongoose = require("mongoose");
+
+const orderAllocationSchema = new mongoose.Schema(
+  {
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: { type: String, required: true },
+    warehouseCode: { type: String, required: true },
+    contactPerson: { type: String, required: true },
+    phone: { type: String, required: true },
+    email: { type: String, default: "" },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+    country: { type: String, required: true },
+    quantity: { type: Number, required: true, min: 1 },
+  },
+  { _id: false }
+);
+
+const orderItemSchema =
+  new mongoose.Schema(
+    {
+      product: {
+        type:
+          mongoose.Schema.Types.ObjectId,
+        ref: "Product",
+        required: true,
+      },
+
+      variantId: {
+        type: mongoose.Schema.Types.ObjectId,
+        default: null,
+      },
+
+      attributes: {
+        type: Map,
+        of: String,
+        default: {},
+      },
+
+      sku: {
+        type: String,
+        default: "",
+      },
+
+      title: {
+        type: String,
+        required: true,
+      },
+
+      image: {
+        type: String,
+        default: "",
+      },
+
+      price: {
+        type: Number,
+        required: true,
+      },
+
+      quantity: {
+        type: Number,
+        required: true,
+        min: 1,
+      },
+
+      subtotal: {
+        type: Number,
+        required: true,
+      },
+
+      inventoryMode: {
+        type: String,
+        enum: ["legacy", "warehouse", "untracked"],
+        default: "legacy",
+      },
+
+      shippingRequired: {
+        type: Boolean,
+        default: true,
+      },
+
+      isDigital: {
+        type: Boolean,
+        default: false,
+      },
+
+      shippingChargeType: {
+        type: String,
+        enum: ["free", "charge"],
+        default: "free",
+      },
+
+      shippingWeight: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingLength: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingWidth: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      shippingHeight: {
+        type: Number,
+        default: null,
+        min: 0,
+      },
+
+      stockDeductedQuantity: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      allocations: {
+        type: [orderAllocationSchema],
+        default: [],
+      },
+    },
+    {
+      _id: false,
+    }
+  );
+
+const shippingDestinationSchema = new mongoose.Schema(
+  {
+    fullName: { type: String, required: true },
+    phone: { type: String, required: true },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    landmark: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    country: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+    addressType: {
+      type: String,
+      enum: ["home", "office", "other"],
+      default: "home",
+    },
+  },
+  { _id: false }
+);
+
+const shippingServiceabilityEvidenceSchema = new mongoose.Schema(
+  {
+    evidenceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    providerId: {
+      type: String,
+      enum: ["delhivery"],
+      required: true,
+    },
+    customerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    addressId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Address",
+      required: true,
+    },
+    pinCode: {
+      type: String,
+      required: true,
+      match: /^[1-9]\d{5}$/,
+    },
+    serviceable: { type: Boolean, required: true },
+    prepaidSupported: { type: Boolean, required: true },
+    pickupSupported: { type: Boolean, required: true },
+    outOfDeliveryArea: { type: Boolean, required: true },
+    addressFingerprint: { type: String, required: true },
+    orderItemsFingerprint: { type: String, required: true },
+    inputFingerprint: { type: String, default: null },
+    verifiedAt: { type: Date, required: true },
+    expiresAt: { type: Date, required: true },
+    boundAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotPackageContentSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    sku: { type: String, default: "" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitWeightKg: { type: Number, required: true, min: 0.000001 },
+    unitLengthCm: { type: Number, required: true, min: 0.000001 },
+    unitWidthCm: { type: Number, required: true, min: 0.000001 },
+    unitHeightCm: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotProfileSchema = new mongoose.Schema(
+  {
+    profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    revision: { type: Number, required: true, min: 1 },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    externalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    emptyPackagingWeightKg: { type: Number, required: true, min: 0.000001 },
+    maxPayloadWeightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotPlacementSchema = new mongoose.Schema(
+  {
+    placementId: { type: String, required: true },
+    packageId: { type: String, required: true },
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    productName: { type: String, default: "" },
+    sku: { type: String, default: "" },
+    originalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    orientedDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    xCm: { type: Number, required: true, min: 0 },
+    yCm: { type: Number, required: true, min: 0 },
+    zCm: { type: Number, required: true, min: 0 },
+    orientation: { type: String, required: true },
+    weightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotPackageSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    orderItemIndex: { type: Number, default: null, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+    },
+    quantity: { type: Number, default: 1, min: 1 },
+    actualWeightKg: { type: Number, required: true, min: 0 },
+    volumetricWeightKg: { type: Number, required: true, min: 0 },
+    chargeableWeightKg: { type: Number, required: true, min: 0 },
+    lengthCm: { type: Number, required: true, min: 0 },
+    widthCm: { type: Number, required: true, min: 0 },
+    heightCm: { type: Number, required: true, min: 0 },
+    volumeCm3: { type: Number, required: true, min: 0 },
+    contents: {
+      type: [shippingQuoteSnapshotPackageContentSchema],
+      default: undefined,
+    },
+    packagingProfileSnapshot: {
+      type: shippingQuoteSnapshotProfileSchema,
+      default: undefined,
+    },
+    placements: {
+      type: [shippingQuoteSnapshotPlacementSchema],
+      default: undefined,
+    },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, default: null },
+      widthCm: { type: Number, default: null },
+      heightCm: { type: Number, default: null },
+    },
+    occupiedProductVolumeCm3: { type: Number, default: null },
+    spaceUtilizationPercent: { type: Number, default: null },
+    packingStrategy: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotRateSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      required: true,
+    },
+    providerId: { type: String, required: true },
+    estimatedCostPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    customerShippingChargePaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    currency: { type: String, required: true, match: /^[A-Z]{3}$/ },
+    estimatedDeliveryDays: { type: Number, default: null, min: 0 },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotAllocationSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    quantity: { type: Number, required: true, min: 1 },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+    },
+    warehouse: {
+      warehouseId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Warehouse",
+        required: true,
+      },
+      warehouseName: { type: String, required: true },
+      warehouseCode: { type: String, required: true },
+      city: { type: String, required: true },
+      state: { type: String, required: true },
+      postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+      country: { type: String, required: true },
+      quantity: { type: Number, required: true, min: 1 },
+    },
+  },
+  { _id: false }
+);
+
+const shippingQuotePricingPolicySnapshotSchema = new mongoose.Schema(
+  {
+    policy: {
+      type: String,
+      enum: [
+        "configured_free",
+        "courier_estimate_pass_through",
+        "not_required",
+      ],
+      required: true,
+    },
+    version: { type: Number, required: true, min: 1 },
+    markupPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    carrierTaxTreatment: {
+      type: String,
+      enum: ["unknown"],
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSnapshotSchema = new mongoose.Schema(
+  {
+    quoteId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ShippingQuote",
+      required: true,
+    },
+    inputFingerprint: { type: String, required: true },
+    packagePlanFingerprint: { type: String, default: null },
+    providerId: { type: String, default: null },
+    shippingMethod: {
+      type: String,
+      enum: ["none", "free", "charge"],
+      required: true,
+    },
+    quotedCourierCost: {
+      amount: { type: Number, default: null, min: 0 },
+      currency: { type: String, default: null },
+    },
+    customerShippingCharge: { type: Number, required: true, min: 0 },
+    pricingPolicy: {
+      type: shippingQuotePricingPolicySnapshotSchema,
+      required: true,
+    },
+    packages: {
+      type: [shippingQuoteSnapshotPackageSchema],
+      default: [],
+    },
+    packageRateEstimates: {
+      type: [shippingQuoteSnapshotRateSchema],
+      default: [],
+    },
+    allocations: {
+      type: [shippingQuoteSnapshotAllocationSchema],
+      default: [],
+    },
+  },
+  { _id: false }
+);
+
+const orderSchema =
+  new mongoose.Schema(
+    {
+      /*
+      ====================================
+      USER
+      ====================================
+      */
+
+      user: {
+        type:
+          mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: true,
+      },
+
+      /*
+      ====================================
+      ORDER ITEMS
+      ====================================
+      */
+
+      items: [orderItemSchema],
+
+      /*
+      ====================================
+      SHIPPING ADDRESS
+      ====================================
+      */
+
+      shippingAddress: {
+        type:
+          mongoose.Schema.Types.ObjectId,
+        ref: "Address",
+        required: true,
+      },
+
+      shippingDestination: {
+        type: shippingDestinationSchema,
+        default: null,
+        immutable: true,
+      },
+
+      shippingMethod: {
+        type: String,
+        enum: ["none", "free", "charge", "included"],
+        default: "none",
+        immutable: true,
+      },
+
+      shippingQuote: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "ShippingQuote",
+        default: null,
+        immutable: true,
+      },
+
+      shippingQuoteSnapshot: {
+        type: shippingQuoteSnapshotSchema,
+        default: null,
+        immutable: true,
+      },
+
+      shippingServiceabilityEvidence: {
+        type: shippingServiceabilityEvidenceSchema,
+        default: null,
+      },
+
+      customerShippingCharge: {
+        type: Number,
+        default: 0,
+        min: 0,
+        immutable: true,
+      },
+
+      inventoryReservation: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "InventoryReservation",
+        default: null,
+      },
+
+      reservationExpiresAt: {
+        type: Date,
+        default: null,
+      },
+
+      reservationRequired: {
+        type: Boolean,
+        default: false,
+      },
+
+      fulfilmentStatus: {
+        type: String,
+        enum: [
+          "not_started",
+          "reserved",
+          "ready",
+          "expired",
+          "reconciliation_required",
+          "booking",
+          "booking_unknown",
+          "booked",
+          "partially_shipped",
+          "shipped",
+          "delivered",
+          "shipment_cancelled",
+          "tracking_exception",
+        ],
+        default: "not_started",
+      },
+
+      /*
+      ====================================
+      COUPON
+      ====================================
+      */
+
+      coupon: {
+        type:
+          mongoose.Schema.Types.ObjectId,
+        ref: "Coupon",
+        default: null,
+      },
+
+      /*
+      ====================================
+      AMOUNTS
+      ====================================
+      */
+
+      subtotal: {
+        type: Number,
+        required: true,
+      },
+
+      discount: {
+        type: Number,
+        default: 0,
+      },
+
+      additionalDiscount: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      shippingCharge: {
+        type: Number,
+        default: 0,
+        immutable: true,
+      },
+
+      tax: {
+        type: Number,
+        default: 0,
+      },
+
+      totalAmount: {
+        type: Number,
+        required: true,
+      },
+
+      paymentAmountPaise: {
+        type: Number,
+        default: null,
+        min: 1,
+        validate: {
+          validator: (value) =>
+            value === null || Number.isSafeInteger(value),
+          message: "Payment amount must be a safe whole number of paise.",
+        },
+      },
+
+      paymentCurrency: {
+        type: String,
+        default: null,
+      },
+
+      paymentAmountLockedAt: {
+        type: Date,
+        default: null,
+      },
+
+      paymentCaptureStatus: {
+        type: String,
+        enum: ["unknown", "captured"],
+        default: "unknown",
+      },
+
+      paymentCapturedAt: {
+        type: Date,
+        default: null,
+      },
+
+      /*
+      ====================================
+      CHECKOUT MODE
+      ====================================
+
+      cart:
+      Customer checked out the
+      entire shopping cart.
+
+      buyNow:
+      Customer purchased a specific
+      product directly.
+      */
+
+      checkoutMode: {
+        type: String,
+        enum: [
+          "cart",
+          "buyNow",
+        ],
+        default: "cart",
+      },
+
+      /*
+      ====================================
+      PAYMENT METHOD
+      ====================================
+      */
+
+      paymentMethod: {
+        type: String,
+        enum: ["CashFree", "Razorpay"],
+        default: "CashFree",
+      },
+
+      paymentProvider: {
+        type: String,
+        enum: ["CashFree", "Razorpay"],
+        default: null,
+      },
+
+      razorpayOrderId: {
+        type: String,
+        default: null,
+      },
+
+      razorpayPaymentId: {
+        type: String,
+        default: null,
+      },
+
+      cashfreeOrderId: {
+        type: String,
+        default: null,
+      },
+
+      paymentTransactionId: {
+        type: String,
+        default: null,
+      },
+
+      paymentProcessing: {
+        type: Boolean,
+        default: false,
+      },
+
+      inventoryStatus: {
+        type: String,
+        enum: ["not_deducted", "deducted", "restored"],
+        default: "not_deducted",
+      },
+
+      /*
+      ====================================
+      PAYMENT STATUS
+      ====================================
+      */
+
+      paymentStatus: {
+        type: String,
+        enum: [
+          "pending",
+          "paid",
+          "failed",
+          "refunded",
+        ],
+        default: "pending",
+      },
+
+      /*
+      ====================================
+      ORDER STATUS
+      ====================================
+      */
+
+      orderStatus: {
+        type: String,
+        enum: [
+          "pending",
+          "confirmed",
+          "processing",
+          "shipped",
+          "delivered",
+          "cancelled",
+        ],
+        default: "pending",
+      },
+
+      /*
+      ====================================
+      NOTES
+      ====================================
+      */
+
+      notes: {
+        type: String,
+        default: "",
+      },
+    },
+    {
+      timestamps: true,
+    }
+  );
+
+orderSchema.index({ user: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ createdAt: -1, paymentStatus: 1 });
+orderSchema.index({ orderStatus: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ paymentStatus: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ "items.product": 1, paymentStatus: 1, createdAt: -1 });
+orderSchema.index({ paymentStatus: 1, user: 1 });
+
+orderSchema.pre("validate", function () {
+  if (
+    this.isModified("totalAmount") &&
+    (this.razorpayOrderId || this.paymentAmountLockedAt)
+  ) {
+    const error = new Error(
+      "Order total cannot change after the Razorpay payment order is created."
+    );
+    error.code = "ORDER_PAYMENT_AMOUNT_LOCKED";
+    throw error;
+  }
+});
+
+orderSchema.pre(
+  ["updateOne", "updateMany", "findOneAndUpdate"],
+  async function () {
+    const update = this.getUpdate() || {};
+    const modifiesTotal =
+      Object.prototype.hasOwnProperty.call(update, "totalAmount") ||
+      ["$set", "$inc", "$unset", "$mul", "$min", "$max", "$rename"].some(
+        (operator) =>
+          update[operator] &&
+          Object.prototype.hasOwnProperty.call(
+            update[operator],
+            "totalAmount"
+          )
+      );
+    if (!modifiesTotal) {
+      return;
+    }
+
+    const lockedOrderQuery = this.model.exists({
+      $and: [
+        this.getFilter(),
+        {
+          $or: [
+            { razorpayOrderId: { $ne: null } },
+            { paymentAmountLockedAt: { $ne: null } },
+          ],
+        },
+      ],
+    });
+    const session = this.getOptions().session;
+    if (session) {
+      lockedOrderQuery.session(session);
+    }
+    if (await lockedOrderQuery) {
+      const error = new Error(
+        "Order total cannot change after the Razorpay payment order is created."
+      );
+      error.code = "ORDER_PAYMENT_AMOUNT_LOCKED";
+      throw error;
+    }
+  }
+);
+
+module.exports = mongoose.model(
+  "Order",
+  orderSchema
+);
+========== src/modules/shipping/serviceability_evidence_model.js ==========
+const mongoose = require("mongoose");
+
+const serviceabilityEvidenceSchema = new mongoose.Schema(
+  {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    addressId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Address",
+      required: true,
+    },
+    pinCode: {
+      type: String,
+      required: true,
+      match: /^[1-9]\d{5}$/,
+    },
+    addressFingerprint: {
+      type: String,
+      required: true,
+    },
+    orderItemsFingerprint: {
+      type: String,
+      required: true,
+    },
+    inputFingerprint: {
+      type: String,
+      required: true,
+    },
+    serviceabilityResult: {
+      type: mongoose.Schema.Types.Mixed,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["verified", "bound"],
+      default: "verified",
+      required: true,
+    },
+    boundOrder: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      default: null,
+    },
+    verifiedAt: {
+      type: Date,
+      required: true,
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+    },
+    boundAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+serviceabilityEvidenceSchema.index(
+  { expiresAt: 1 },
+  { expireAfterSeconds: 0 }
+);
+serviceabilityEvidenceSchema.index({
+  user: 1,
+  addressId: 1,
+  inputFingerprint: 1,
+  status: 1,
+  expiresAt: 1,
+});
+
+module.exports = mongoose.model(
+  "ShippingServiceabilityEvidence",
+  serviceabilityEvidenceSchema
+);
+
+========== src/modules/shipping/shipment_model.js ==========
+const mongoose = require("mongoose");
+
+const addressSnapshotSchema = new mongoose.Schema(
+  {
+    fullName: { type: String, required: true },
+    phone: { type: String, required: true },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    landmark: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    country: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+    addressType: {
+      type: String,
+      enum: ["home", "office", "other"],
+      default: "home",
+    },
+  },
+  { _id: false }
+);
+
+const warehouseSnapshotSchema = new mongoose.Schema(
+  {
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: { type: String, required: true },
+    warehouseCode: { type: String, required: true },
+    contactPerson: { type: String, default: "" },
+    phone: { type: String, default: "" },
+    email: { type: String, default: "" },
+    addressLine1: { type: String, default: "" },
+    addressLine2: { type: String, default: "" },
+    pickupLocationName: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+    country: { type: String, required: true },
+  },
+  { _id: false }
+);
+
+const packageContentSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    sku: { type: String, default: "" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitWeightKg: { type: Number, required: true, min: 0.000001 },
+    unitLengthCm: { type: Number, required: true, min: 0.000001 },
+    unitWidthCm: { type: Number, required: true, min: 0.000001 },
+    unitHeightCm: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const packagingProfileSnapshotSchema = new mongoose.Schema(
+  {
+    profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    revision: { type: Number, required: true, min: 1 },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    externalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    emptyPackagingWeightKg: { type: Number, required: true, min: 0.000001 },
+    maxPayloadWeightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const placementSnapshotSchema = new mongoose.Schema(
+  {
+    placementId: { type: String, required: true },
+    packageId: { type: String, required: true },
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    productName: { type: String, default: "" },
+    sku: { type: String, default: "" },
+    originalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    orientedDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    xCm: { type: Number, required: true, min: 0 },
+    yCm: { type: Number, required: true, min: 0 },
+    zCm: { type: Number, required: true, min: 0 },
+    orientation: { type: String, required: true },
+    weightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const packageSnapshotSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    orderItemIndex: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 0,
+    },
+    productId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    quantity: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 1,
+    },
+    actualWeightKg: { type: Number, required: true, min: 0 },
+    volumetricWeightKg: { type: Number, required: true, min: 0 },
+    chargeableWeightKg: { type: Number, required: true, min: 0 },
+    lengthCm: { type: Number, required: true, min: 0 },
+    widthCm: { type: Number, required: true, min: 0 },
+    heightCm: { type: Number, required: true, min: 0 },
+    volumeCm3: { type: Number, required: true, min: 0 },
+    contents: {
+      type: [packageContentSchema],
+      default: undefined,
+    },
+    packagingProfileSnapshot: {
+      type: packagingProfileSnapshotSchema,
+      default: undefined,
+    },
+    placements: {
+      type: [placementSnapshotSchema],
+      default: undefined,
+    },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, default: null },
+      widthCm: { type: Number, default: null },
+      heightCm: { type: Number, default: null },
+    },
+    occupiedProductVolumeCm3: { type: Number, default: null },
+    spaceUtilizationPercent: { type: Number, default: null },
+    packingStrategy: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const comparisonSchema = new mongoose.Schema(
+  {
+    providerId: { type: String, required: true },
+    serviceable: { type: Boolean, required: true },
+    estimatedCost: { type: Number, default: null },
+    currency: { type: String, default: null },
+    estimatedDeliveryDays: { type: Number, default: null },
+    historicalPerformance: { type: Number, default: null },
+    selected: { type: Boolean, default: false },
+    score: { type: Number, default: null },
+    reason: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const providerDiagnosticSchema = new mongoose.Schema(
+  {
+    httpStatus: { type: Number, min: 100, max: 599, default: null },
+    response: { type: mongoose.Schema.Types.Mixed, default: null },
+  },
+  { _id: false, strict: true }
+);
+
+const rejectionEvidenceSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: ["delhivery_failed_upload_report"],
+      required: true,
+    },
+    uploadId: { type: String, required: true, maxlength: 80 },
+    providerOrderReference: {
+      type: String,
+      required: true,
+      maxlength: 50,
+    },
+    bookingAttemptRequestedAt: { type: Date, required: true },
+    successCount: { type: Number, required: true, min: 0 },
+    failedCount: { type: Number, required: true, min: 1 },
+    providerFailureCode: {
+      type: String,
+      enum: ["CLIENT_WAREHOUSE_NOT_FOUND"],
+      required: true,
+    },
+    failedUploadReportVerified: { type: Boolean, required: true },
+    noShipmentCreatedConfirmed: { type: Boolean, required: true },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    verifiedAt: { type: Date, required: true },
+  },
+  { _id: false, strict: true }
+);
+
+const attemptSchema = new mongoose.Schema(
+  {
+    operation: {
+      type: String,
+      enum: ["book", "reconcile", "cancel", "tracking", "label"],
+      required: true,
+    },
+    reconciliationTarget: {
+      type: String,
+      enum: ["booking", "cancellation"],
+      default: null,
+    },
+    result: {
+      type: String,
+      enum: [
+        "booking_confirmed",
+        "booking_not_found",
+        "booking_rejected",
+        "booking_partial",
+        "booking_rejection_confirmed",
+        "cancellation_confirmed",
+        "cancellation_rejected",
+        "shipment_active",
+        "unknown",
+        "cancellation_conflict",
+      ],
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: ["started", "succeeded", "unknown", "not_found", "failed"],
+      required: true,
+    },
+    requestedAt: { type: Date, required: true },
+    finishedAt: { type: Date, default: null },
+    idempotencyKey: { type: String, required: true },
+    providerShipmentReference: { type: String, default: null },
+    awb: { type: String, default: null },
+    errorCode: { type: String, default: null },
+    safeMessage: { type: String, default: null },
+    retryable: { type: Boolean, default: false },
+    providerDiagnostic: {
+      type: providerDiagnosticSchema,
+      default: null,
+    },
+    rejectionEvidence: {
+      type: rejectionEvidenceSchema,
+      default: null,
+    },
+  },
+  { _id: false }
+);
+
+const trackingEventSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: [
+        "shipment_created",
+        "pickup_scheduled",
+        "picked_up",
+        "pre_transit",
+        "in_transit",
+        "out_for_delivery",
+        "delivery_attempted",
+        "delivered",
+        "exception",
+        "lost",
+        "return_to_origin",
+        "unknown",
+      ],
+      required: true,
+    },
+    occurredAt: { type: Date, default: null },
+    description: { type: String, default: "" },
+  },
+  { _id: false }
+);
+
+const shipmentSchema = new mongoose.Schema(
+  {
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      required: true,
+      immutable: true,
+    },
+    quote: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ShippingQuote",
+      required: true,
+      immutable: true,
+    },
+    customer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      immutable: true,
+    },
+    shipmentKey: { type: String, required: true, immutable: true },
+    providerId: { type: String, required: true, immutable: true },
+    providerAccountReference: { type: String, default: null, immutable: true },
+    providerOrderReference: {
+      type: String,
+      default: null,
+      maxlength: 50,
+      immutable: true,
+    },
+    providerCapabilities: {
+      shipmentCreation: { type: Boolean, default: false },
+      shipmentReconciliation: { type: Boolean, default: false },
+      cancellationReconciliation: { type: Boolean, default: false },
+      cancellation: { type: Boolean, default: false },
+      labelRetrieval: { type: Boolean, default: false },
+      tracking: { type: Boolean, default: false },
+      trackingWebhookVerification: { type: Boolean, default: false },
+    },
+    warehouse: {
+      type: warehouseSnapshotSchema,
+      required: true,
+      immutable: true,
+    },
+    destination: {
+      type: addressSnapshotSchema,
+      required: true,
+      immutable: true,
+    },
+    packages: {
+      type: [packageSnapshotSchema],
+      required: true,
+      immutable: true,
+      validate: {
+        validator: (value) => Array.isArray(value) && value.length > 0,
+        message: "A shipment must contain at least one package.",
+      },
+    },
+    packingPlanVersion: {
+      type: Number,
+      enum: [1, 2],
+      default: 1,
+      immutable: true,
+    },
+    packagePlanFingerprint: {
+      type: String,
+      default: null,
+      immutable: true,
+    },
+    paymentMode: {
+      type: String,
+      enum: ["prepaid"],
+      default: "prepaid",
+      required: true,
+      immutable: true,
+    },
+    quotedCourierCost: {
+      amount: { type: Number, required: true, min: 0 },
+      currency: { type: String, required: true },
+    },
+    actualCourierCost: {
+      amount: { type: Number, min: 0, default: null },
+      currency: { type: String, default: null },
+    },
+    providerShipmentReference: { type: String, default: null },
+    awb: { type: String, default: null },
+    idempotencyKey: { type: String, required: true, immutable: true },
+    bookingState: {
+      type: String,
+      enum: [
+        "booking_unknown",
+        "booked",
+        "booking_failed",
+        "cancellation_unknown",
+        "cancelled",
+      ],
+      required: true,
+      default: "booking_unknown",
+    },
+    attempts: { type: [attemptSchema], default: [] },
+    selection: {
+      mode: {
+        type: String,
+        enum: ["automatic", "admin_override"],
+        required: true,
+      },
+      reason: { type: String, required: true },
+      comparisons: { type: [comparisonSchema], default: [] },
+      override: {
+        adminUserId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        reason: { type: String, default: null },
+        createdAt: { type: Date, default: null },
+      },
+    },
+    label: {
+      url: { type: String, default: null },
+      contentType: { type: String, default: null },
+      retrievedAt: { type: Date, default: null },
+    },
+    tracking: {
+      status: {
+        type: String,
+        enum: [
+          "shipment_created",
+          "pickup_scheduled",
+          "picked_up",
+          "pre_transit",
+          "in_transit",
+          "out_for_delivery",
+          "delivery_attempted",
+          "delivered",
+          "exception",
+          "lost",
+          "return_to_origin",
+          "unknown",
+        ],
+        default: "unknown",
+      },
+      lastFetchedAt: { type: Date, default: null },
+      lastEventAt: { type: Date, default: null },
+      handedOverAt: { type: Date, default: null },
+      events: { type: [trackingEventSchema], default: [] },
+    },
+  },
+  { timestamps: true, autoIndex: false }
+);
+
+shipmentSchema.set("toJSON", {
+  transform(_document, result) {
+    if (result.providerId === "delhivery" && result.label) {
+      result.label.url = null;
+    }
+    return result;
+  },
+});
+
+shipmentSchema.index(
+  { order: 1, shipmentKey: 1 },
+  { unique: true }
+);
+shipmentSchema.index(
+  { idempotencyKey: 1 },
+  { unique: true }
+);
+shipmentSchema.index({ order: 1, createdAt: 1 });
+shipmentSchema.index({ bookingState: 1, updatedAt: 1 });
+shipmentSchema.index(
+  { providerId: 1, providerShipmentReference: 1 },
+  { sparse: true }
+);
+
+module.exports = mongoose.model("Shipment", shipmentSchema);
+
+========== src/modules/shipping/shipping_measurement_audit_model.js ==========
+const mongoose = require("mongoose");
+
+const measurementSnapshotSchema = new mongoose.Schema(
+  {
+    weight: { type: mongoose.Schema.Types.Mixed, default: null },
+    weightUnitPresent: { type: Boolean, required: true },
+    weightUnit: { type: mongoose.Schema.Types.Mixed, default: null },
+    length: { type: mongoose.Schema.Types.Mixed, default: null },
+    width: { type: mongoose.Schema.Types.Mixed, default: null },
+    height: { type: mongoose.Schema.Types.Mixed, default: null },
+    effectiveWeightKg: { type: Number, default: null },
+    effectiveLengthCm: { type: Number, default: null },
+    effectiveWidthCm: { type: Number, default: null },
+    effectiveHeightCm: { type: Number, default: null },
+  },
+  { _id: false }
+);
+
+const shippingMeasurementAuditSchema = new mongoose.Schema(
+  {
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    productTitle: { type: String, required: true },
+    productSku: { type: String, required: true },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    variantSku: { type: String, default: "" },
+    action: {
+      type: String,
+      enum: [
+        "correct_product",
+        "correct_variant",
+        "verify_variant_fallback",
+      ],
+      required: true,
+    },
+    before: {
+      type: measurementSnapshotSchema,
+      required: true,
+    },
+    after: {
+      type: measurementSnapshotSchema,
+      required: true,
+    },
+    reason: { type: String, default: "", maxlength: 500 },
+    productVersionBefore: { type: Number, required: true, min: 0 },
+    productVersionAfter: { type: Number, required: true, min: 0 },
+    adminUser: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+  },
+  {
+    timestamps: { createdAt: true, updatedAt: false },
+    versionKey: false,
+    autoIndex: false,
+    autoCreate: false,
+  }
+);
+
+shippingMeasurementAuditSchema.index(
+  { product: 1, variantId: 1, createdAt: -1, _id: -1 },
+  { name: "product_variant_createdAt_history" }
+);
+
+module.exports = mongoose.model(
+  "ProductShippingMeasurementAudit",
+  shippingMeasurementAuditSchema
+);
+
+========== src/modules/shipping/shipping_packaging_profile_model.js ==========
+const mongoose = require("mongoose");
+
+const dimensionsSchema = new mongoose.Schema(
+  {
+    lengthCm: { type: Number, min: 0.01 },
+    widthCm: { type: Number, min: 0.01 },
+    heightCm: { type: Number, min: 0.01 },
+  },
+  { _id: false }
+);
+
+const nominalDimensionsSchema = new mongoose.Schema(
+  {
+    lengthCm: { type: Number, min: 0.01 },
+    widthCm: { type: Number, min: 0.01 },
+  },
+  { _id: false }
+);
+
+const flexibleBagConstraintsSchema = new mongoose.Schema(
+  {
+    usableOpeningWidthCm: { type: Number, min: 0.01 },
+    usableBagLengthCm: { type: Number, min: 0.01 },
+    sealingAllowanceCm: { type: Number, min: 0 },
+    maximumFillThicknessCm: { type: Number, min: 0.01 },
+    maximumGirthCm: { type: Number, min: 0.01 },
+    externalDimensionAllowanceCm: {
+      lengthCm: { type: Number, min: 0 },
+      widthCm: { type: Number, min: 0 },
+      heightCm: { type: Number, min: 0 },
+    },
+  },
+  { _id: false }
+);
+
+const shippingPackagingProfileSchema = new mongoose.Schema(
+  {
+    code: {
+      type: String,
+      required: true,
+      uppercase: true,
+      trim: true,
+      maxlength: 48,
+    },
+    name: { type: String, required: true, trim: true, maxlength: 120 },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    geometry: {
+      type: String,
+      enum: ["rigid", "flexible_bag"],
+      default: "rigid",
+      required: true,
+    },
+    flexibleBagConstraints: {
+      type: flexibleBagConstraintsSchema,
+      default: null,
+    },
+    nominalSizePresetKey: {
+      type: String,
+      enum: [
+        "6x8",
+        "8x6",
+        "8x10",
+        "8x12",
+        "10x12",
+        "10x14",
+        "12x16",
+        "14x18",
+        "16x20",
+        "18x24",
+      ],
+      default: null,
+    },
+    nominalDimensionsCm: {
+      type: nominalDimensionsSchema,
+      default: null,
+    },
+    internalDimensionsCm: {
+      type: dimensionsSchema,
+      default: null,
+    },
+    externalDimensionsCm: {
+      type: dimensionsSchema,
+      default: null,
+    },
+    emptyPackagingWeightKg: { type: Number, min: 0.000001, default: null },
+    maxPayloadWeightKg: { type: Number, min: 0.000001, default: null },
+    warehouseIds: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Warehouse",
+        required: true,
+      },
+    ],
+    compatiblePackingClasses: {
+      type: [String],
+      default: [],
+    },
+    allowSingleItemPacking: { type: Boolean, default: true, required: true },
+    rotationPolicy: {
+      type: String,
+      enum: ["fixed", "base", "any_orthogonal"],
+      default: "fixed",
+      required: true,
+    },
+    stackingAllowed: { type: Boolean, default: false, required: true },
+    isActive: { type: Boolean, default: false, required: true },
+    isDefault: { type: Boolean, default: false, required: true },
+    isDefaultForSize: { type: Boolean, default: false, required: true },
+    assignmentVersion: { type: Number, default: 0, min: 0, required: true },
+    revision: { type: Number, default: 1, min: 1, required: true },
+    verificationFingerprint: { type: String, default: null },
+    verifiedRevision: { type: Number, default: null },
+    verifiedAt: { type: Date, default: null },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    archivedAt: { type: Date, default: null },
+    archivedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+  },
+  { timestamps: true, autoIndex: false, autoCreate: false }
+);
+
+shippingPackagingProfileSchema.index({ code: 1 }, { unique: true });
+shippingPackagingProfileSchema.index({
+  isActive: 1,
+  warehouseIds: 1,
+});
+shippingPackagingProfileSchema.index({
+  compatiblePackingClasses: 1,
+  isActive: 1,
+});
+shippingPackagingProfileSchema.index(
+  { isDefault: 1 },
+  { unique: true, partialFilterExpression: { isDefault: true } }
+);
+shippingPackagingProfileSchema.index(
+  { nominalSizePresetKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { isDefaultForSize: true },
+  }
+);
+
+module.exports = mongoose.model(
+  "ShippingPackagingProfile",
+  shippingPackagingProfileSchema
+);
+
+========== src/modules/shipping/shipping_quote_model.js ==========
+const mongoose = require("mongoose");
+
+const pricingPolicySchema = new mongoose.Schema(
+  {
+    policy: {
+      type: String,
+      enum: [
+        "configured_free",
+        "courier_estimate_pass_through",
+        "not_required",
+      ],
+      required: true,
+    },
+    version: { type: Number, required: true, min: 1 },
+    markupPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Shipping markup must be stored as whole paise.",
+      },
+    },
+    carrierTaxTreatment: {
+      type: String,
+      enum: ["unknown"],
+      required: true,
+    },
+  },
+  { _id: false }
+);
+
+const destinationSchema = new mongoose.Schema(
+  {
+    fullName: { type: String, required: true },
+    phone: { type: String, required: true },
+    addressLine1: { type: String, required: true },
+    addressLine2: { type: String, default: "" },
+    landmark: { type: String, default: "" },
+    city: { type: String, required: true },
+    state: { type: String, required: true },
+    country: { type: String, required: true },
+    postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+    addressType: {
+      type: String,
+      enum: ["home", "office", "other"],
+      default: "home",
+    },
+  },
+  { _id: false }
+);
+
+const allocationSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    quantity: { type: Number, required: true, min: 1 },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+      immutable: true,
+    },
+    warehouse: {
+      warehouseId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Warehouse",
+        required: true,
+      },
+      warehouseName: { type: String, required: true },
+      warehouseCode: { type: String, required: true },
+      city: { type: String, required: true },
+      state: { type: String, required: true },
+      postalCode: { type: String, required: true, match: /^[1-9]\d{5}$/ },
+      country: { type: String, required: true },
+      quantity: { type: Number, required: true, min: 1 },
+    },
+  },
+  { _id: false }
+);
+
+const packageContentSchema = new mongoose.Schema(
+  {
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    sku: { type: String, default: "" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitWeightKg: { type: Number, required: true, min: 0.000001 },
+    unitLengthCm: { type: Number, required: true, min: 0.000001 },
+    unitWidthCm: { type: Number, required: true, min: 0.000001 },
+    unitHeightCm: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const flexibleBagConstraintsSchema = new mongoose.Schema(
+  {
+    usableOpeningWidthCm: { type: Number, required: true, min: 0.000001 },
+    usableBagLengthCm: { type: Number, required: true, min: 0.000001 },
+    sealingAllowanceCm: { type: Number, required: true, min: 0 },
+    maximumFillThicknessCm: { type: Number, required: true, min: 0.000001 },
+    maximumGirthCm: { type: Number, required: true, min: 0.000001 },
+    externalDimensionAllowanceCm: {
+      lengthCm: { type: Number, required: true, min: 0 },
+      widthCm: { type: Number, required: true, min: 0 },
+      heightCm: { type: Number, required: true, min: 0 },
+    },
+  },
+  { _id: false }
+);
+
+const packagingProfileSnapshotSchema = new mongoose.Schema(
+  {
+    profileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    code: { type: String, required: true },
+    name: { type: String, required: true },
+    type: {
+      type: String,
+      enum: ["carton", "courier_bag", "other"],
+      required: true,
+    },
+    geometry: {
+      type: String,
+      enum: ["rigid", "flexible_bag"],
+      default: "rigid",
+    },
+    flexibleBagConstraints: {
+      type: flexibleBagConstraintsSchema,
+      default: null,
+    },
+    revision: { type: Number, required: true, min: 1 },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    externalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    emptyPackagingWeightKg: { type: Number, required: true, min: 0.000001 },
+    maxPayloadWeightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const placementSchema = new mongoose.Schema(
+  {
+    placementId: { type: String, required: true },
+    packageId: { type: String, required: true },
+    orderItemIndex: { type: Number, required: true, min: 0 },
+    productId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    variantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    productName: { type: String, default: "" },
+    sku: { type: String, default: "" },
+    originalDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    orientedDimensionsCm: {
+      lengthCm: { type: Number, required: true, min: 0.000001 },
+      widthCm: { type: Number, required: true, min: 0.000001 },
+      heightCm: { type: Number, required: true, min: 0.000001 },
+    },
+    xCm: { type: Number, required: true, min: 0 },
+    yCm: { type: Number, required: true, min: 0 },
+    zCm: { type: Number, required: true, min: 0 },
+    orientation: { type: String, required: true },
+    weightKg: { type: Number, required: true, min: 0.000001 },
+  },
+  { _id: false }
+);
+
+const packageSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    orderItemIndex: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 0,
+    },
+    productId: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: { type: String, default: "" },
+    warehouseCode: { type: String, default: "" },
+    quantity: {
+      type: Number,
+      required: function () {
+        return !Array.isArray(this.contents) || this.contents.length === 0;
+      },
+      min: 1,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      default: "free",
+      immutable: true,
+    },
+    actualWeightKg: { type: Number, required: true, min: 0 },
+    volumetricWeightKg: { type: Number, required: true, min: 0 },
+    chargeableWeightKg: { type: Number, required: true, min: 0 },
+    lengthCm: { type: Number, required: true, min: 0 },
+    widthCm: { type: Number, required: true, min: 0 },
+    heightCm: { type: Number, required: true, min: 0 },
+    volumeCm3: { type: Number, required: true, min: 0 },
+    contents: {
+      type: [packageContentSchema],
+      default: undefined,
+    },
+    packagingProfileSnapshot: {
+      type: packagingProfileSnapshotSchema,
+      default: undefined,
+    },
+    placements: {
+      type: [placementSchema],
+      default: undefined,
+    },
+    internalDimensionsCm: {
+      lengthCm: { type: Number, default: null },
+      widthCm: { type: Number, default: null },
+      heightCm: { type: Number, default: null },
+    },
+    occupiedProductVolumeCm3: { type: Number, default: null },
+    spaceUtilizationPercent: { type: Number, default: null },
+    packingStrategy: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const packageRateEstimateSchema = new mongoose.Schema(
+  {
+    packageNumber: { type: Number, required: true, min: 1 },
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    shippingChargeType: {
+      type: String,
+      enum: ["free", "charge"],
+      required: true,
+    },
+    providerId: { type: String, required: true },
+    estimatedCostPaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    customerShippingChargePaise: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    currency: { type: String, required: true, match: /^[A-Z]{3}$/ },
+    estimatedDeliveryDays: { type: Number, default: null, min: 0 },
+  },
+  { _id: false }
+);
+
+const providerOptionSchema = new mongoose.Schema(
+  {
+    providerId: { type: String, required: true },
+    serviceable: { type: Boolean, required: true },
+    estimatedCost: { type: Number, default: null },
+    currency: { type: String, default: null },
+    estimatedDeliveryDays: { type: Number, default: null },
+    historicalPerformance: { type: Number, default: null },
+    selected: { type: Boolean, default: false },
+    score: { type: Number, default: null },
+    reason: { type: String, default: null },
+  },
+  { _id: false }
+);
+
+const shippingQuoteSchema = new mongoose.Schema(
+  {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      immutable: true,
+    },
+    request: {
+      addressId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Address",
+        required: true,
+        immutable: true,
+      },
+      mode: {
+        type: String,
+        enum: ["cart", "buyNow"],
+        required: true,
+        immutable: true,
+      },
+      productId: {
+        type: mongoose.Schema.Types.ObjectId,
+        default: null,
+        immutable: true,
+      },
+      variantId: {
+        type: mongoose.Schema.Types.ObjectId,
+        default: null,
+        immutable: true,
+      },
+      quantity: { type: Number, default: null, immutable: true },
+    },
+    destination: {
+      type: destinationSchema,
+      required: true,
+      immutable: true,
+    },
+    allocations: {
+      type: [allocationSchema],
+      default: [],
+      immutable: true,
+    },
+    packagePlan: {
+      packingPlanVersion: {
+        type: Number,
+        enum: [1, 2, 3],
+        default: 1,
+        immutable: true,
+      },
+      fingerprint: { type: String, default: null, immutable: true },
+      packingMethod: { type: String, required: true, immutable: true },
+      packingNote: { type: String, required: true, immutable: true },
+      packages: {
+        type: [packageSchema],
+        default: [],
+        immutable: true,
+      },
+    },
+    packageRateEstimates: {
+      type: [packageRateEstimateSchema],
+      default: [],
+      immutable: true,
+    },
+    providerOptions: {
+      type: [providerOptionSchema],
+      default: [],
+      immutable: true,
+    },
+    shippingMethod: {
+      type: String,
+      enum: ["none", "free", "charge"],
+      default: null,
+      immutable: true,
+    },
+    pricingPolicy: {
+      type: pricingPolicySchema,
+      default: undefined,
+      immutable: true,
+    },
+    selection: {
+      mode: {
+        type: String,
+        enum: ["automatic", "admin_override"],
+        default: "automatic",
+        immutable: true,
+      },
+      providerId: { type: String, default: null, immutable: true },
+      reason: { type: String, default: null, immutable: true },
+      comparisons: {
+        type: [providerOptionSchema],
+        default: [],
+        immutable: true,
+      },
+      override: {
+        adminUserId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        reason: { type: String, default: null },
+        createdAt: { type: Date, default: null },
+      },
+    },
+    customerShippingCharge: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+      immutable: true,
+      validate: {
+        validator: (value) =>
+          Number.isFinite(value) &&
+          Math.abs(value * 100 - Math.round(value * 100)) <= 1e-7,
+        message: "Customer shipping charge must be representable in paise.",
+      },
+    },
+    quotedCourierCost: {
+      amount: {
+        type: Number,
+        default: null,
+        min: 0,
+        immutable: true,
+        validate: {
+          validator: (value) =>
+            value == null ||
+            (Number.isFinite(value) &&
+              Math.abs(value * 100 - Math.round(value * 100)) <= 1e-7),
+          message: "Courier estimate must be representable in paise.",
+        },
+      },
+      currency: { type: String, default: null, immutable: true },
+    },
+    inputFingerprint: { type: String, required: true, immutable: true },
+    expiresAt: { type: Date, required: true, immutable: true },
+    boundOrder: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      default: null,
+    },
+    boundAt: { type: Date, default: null },
+    status: {
+      type: String,
+      enum: ["quoted", "used", "expired"],
+      default: "quoted",
+    },
+  },
+  { timestamps: true }
+);
+
+shippingQuoteSchema.index({ user: 1, createdAt: -1 });
+shippingQuoteSchema.index({ expiresAt: 1, status: 1 });
+shippingQuoteSchema.index({ boundOrder: 1 }, { sparse: true });
+
+module.exports = mongoose.model("ShippingQuote", shippingQuoteSchema);
+
+========== src/modules/shipping/tracking_event_model.js ==========
+const mongoose = require("mongoose");
+
+const TRACKING_STATUSES = [
+  "shipment_created",
+  "pickup_scheduled",
+  "picked_up",
+  "pre_transit",
+  "in_transit",
+  "out_for_delivery",
+  "delivery_attempted",
+  "delivered",
+  "exception",
+  "lost",
+  "return_to_origin",
+  "unknown",
+];
+
+const locationSchema = new mongoose.Schema(
+  {
+    city: { type: String, default: null, maxlength: 120 },
+    state: { type: String, default: null, maxlength: 120 },
+    country: { type: String, default: null, maxlength: 120 },
+    postalCode: { type: String, default: null, maxlength: 24 },
+  },
+  { _id: false }
+);
+
+const trackingEventSchema = new mongoose.Schema(
+  {
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      required: true,
+      immutable: true,
+    },
+    shipment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Shipment",
+      required: true,
+      immutable: true,
+    },
+    providerId: { type: String, required: true, immutable: true },
+    providerAccountReference: {
+      type: String,
+      default: null,
+      immutable: true,
+    },
+    providerTrackingIdentifier: {
+      type: String,
+      required: true,
+      immutable: true,
+    },
+    providerEventId: { type: String, default: null, immutable: true },
+    eventCode: { type: String, required: true, immutable: true },
+    description: { type: String, default: "", maxlength: 500, immutable: true },
+    status: {
+      type: String,
+      enum: TRACKING_STATUSES,
+      required: true,
+      immutable: true,
+    },
+    occurredAt: { type: Date, default: null, immutable: true },
+    timestampIssue: {
+      type: String,
+      enum: ["missing", "invalid", null],
+      default: null,
+      immutable: true,
+    },
+    receivedAt: { type: Date, required: true, immutable: true },
+    location: { type: locationSchema, default: null, immutable: true },
+    source: {
+      type: String,
+      enum: ["webhook", "polling", "manual"],
+      required: true,
+      immutable: true,
+    },
+    deduplicationKey: { type: String, required: true, immutable: true },
+    processingStatus: {
+      type: String,
+      enum: ["pending", "processing", "accepted", "ignored", "failed"],
+      default: "pending",
+      required: true,
+    },
+    processingAttempts: { type: Number, default: 0, min: 0 },
+    manualRetryCount: { type: Number, default: 0, min: 0 },
+    nextAttemptAt: { type: Date, default: Date.now },
+    claimToken: { type: String, default: null },
+    leaseExpiresAt: { type: Date, default: null },
+    processedAt: { type: Date, default: null },
+    failureCode: { type: String, default: null, maxlength: 100 },
+    safeFailureMessage: { type: String, default: null, maxlength: 300 },
+    ignoredReason: { type: String, default: null, maxlength: 300 },
+  },
+  { timestamps: true, autoIndex: false }
+);
+
+trackingEventSchema.index({ deduplicationKey: 1 }, { unique: true });
+trackingEventSchema.index(
+  {
+    providerId: 1,
+    providerAccountReference: 1,
+    providerTrackingIdentifier: 1,
+    providerEventId: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      providerEventId: { $type: "string" },
+    },
+  }
+);
+trackingEventSchema.index({ shipment: 1, occurredAt: -1, receivedAt: -1 });
+trackingEventSchema.index({ order: 1, occurredAt: -1, receivedAt: -1 });
+trackingEventSchema.index({
+  processingStatus: 1,
+  nextAttemptAt: 1,
+  leaseExpiresAt: 1,
+  receivedAt: 1,
+});
+
+module.exports = mongoose.model("TrackingEvent", trackingEventSchema);
+module.exports.TRACKING_STATUSES = TRACKING_STATUSES;
+
+========== src/modules/shipping/tracking_event_receipt_model.js ==========
+const mongoose = require("mongoose");
+
+const trackingEventReceiptSchema = new mongoose.Schema(
+  {
+    providerId: { type: String, required: true, immutable: true },
+    providerAccountReference: {
+      type: String,
+      default: null,
+      immutable: true,
+    },
+    source: {
+      type: String,
+      enum: ["webhook", "polling", "manual", "invalid"],
+      required: true,
+      immutable: true,
+    },
+    actor: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      immutable: true,
+    },
+    providerTrackingIdentifier: {
+      type: String,
+      default: null,
+      immutable: true,
+    },
+    providerEventId: { type: String, default: null, immutable: true },
+    deduplicationKey: { type: String, default: null, immutable: true },
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      default: null,
+      immutable: true,
+    },
+    shipment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Shipment",
+      default: null,
+      immutable: true,
+    },
+    trackingEvent: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TrackingEvent",
+      default: null,
+      immutable: true,
+    },
+    receivedAt: { type: Date, required: true, immutable: true },
+    outcome: {
+      type: String,
+      enum: ["received", "accepted", "duplicate", "ignored", "failed"],
+      default: "received",
+      required: true,
+    },
+    failureCode: { type: String, default: null, maxlength: 100 },
+    safeMessage: { type: String, default: null, maxlength: 300 },
+    processedAt: { type: Date, default: null },
+  },
+  { timestamps: true, autoIndex: false }
+);
+
+trackingEventReceiptSchema.index({
+  order: 1,
+  shipment: 1,
+  receivedAt: -1,
+});
+trackingEventReceiptSchema.index({
+  providerId: 1,
+  outcome: 1,
+  receivedAt: -1,
+});
+trackingEventReceiptSchema.index({ trackingEvent: 1, receivedAt: -1 });
+
+module.exports = mongoose.model(
+  "TrackingEventReceipt",
+  trackingEventReceiptSchema
+);
+
+========== src/modules/shipping/tracking_webhook_delivery_model.js ==========
+const mongoose = require("mongoose");
+const { TRACKING_STATUSES } = require("./tracking_event_model");
+
+const webhookEventSchema = new mongoose.Schema(
+  {
+    providerEventId: { type: String, default: null, maxlength: 200 },
+    eventCode: { type: String, required: true, maxlength: 100 },
+    status: { type: String, enum: TRACKING_STATUSES, required: true },
+    occurredAt: { type: Date, default: null },
+    timestampIssue: {
+      type: String,
+      enum: ["missing", "invalid", null],
+      default: null,
+    },
+    description: { type: String, default: "", maxlength: 500 },
+    location: {
+      city: { type: String, default: null, maxlength: 120 },
+      state: { type: String, default: null, maxlength: 120 },
+      country: { type: String, default: null, maxlength: 120 },
+      postalCode: { type: String, default: null, maxlength: 24 },
+    },
+  },
+  { _id: false }
+);
+
+const trackingWebhookDeliverySchema = new mongoose.Schema(
+  {
+    providerId: { type: String, required: true, immutable: true },
+    providerAccountReference: {
+      type: String,
+      default: null,
+      immutable: true,
+    },
+    providerDeliveryId: {
+      type: String,
+      default: null,
+      immutable: true,
+      maxlength: 200,
+    },
+    deliveryKey: { type: String, required: true, immutable: true },
+    payloadFingerprint: { type: String, required: true, immutable: true },
+    providerTrackingIdentifier: {
+      type: String,
+      required: true,
+      immutable: true,
+      maxlength: 160,
+    },
+    events: { type: [webhookEventSchema], default: [], immutable: true },
+    receivedAt: { type: Date, required: true, immutable: true },
+    verifiedAt: { type: Date, required: true, immutable: true },
+    processingStatus: {
+      type: String,
+      enum: ["pending", "processing", "processed", "failed"],
+      default: "pending",
+      required: true,
+    },
+    processingAttempts: { type: Number, default: 0, min: 0 },
+    manualRetryCount: { type: Number, default: 0, min: 0 },
+    lastManualRetryBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    lastManualRetryAt: { type: Date, default: null },
+    duplicateCount: { type: Number, default: 0, min: 0 },
+    conflictingDuplicateCount: { type: Number, default: 0, min: 0 },
+    lastDuplicateAt: { type: Date, default: null },
+    nextAttemptAt: { type: Date, default: Date.now },
+    claimToken: { type: String, default: null },
+    leaseExpiresAt: { type: Date, default: null },
+    trackingEventIds: {
+      type: [mongoose.Schema.Types.ObjectId],
+      ref: "TrackingEvent",
+      default: [],
+    },
+    failedEventCount: { type: Number, default: 0, min: 0 },
+    processedAt: { type: Date, default: null },
+    failureCode: { type: String, default: null, maxlength: 100 },
+    safeFailureMessage: { type: String, default: null, maxlength: 300 },
+  },
+  { timestamps: true, autoIndex: false }
+);
+
+trackingWebhookDeliverySchema.index(
+  { providerId: 1, providerAccountReference: 1, deliveryKey: 1 },
+  { unique: true }
+);
+trackingWebhookDeliverySchema.index({
+  processingStatus: 1,
+  nextAttemptAt: 1,
+  leaseExpiresAt: 1,
+  receivedAt: 1,
+});
+trackingWebhookDeliverySchema.index({ providerId: 1, receivedAt: -1 });
+
+module.exports = mongoose.model(
+  "TrackingWebhookDelivery",
+  trackingWebhookDeliverySchema
+);
+
+========== src/modules/returns/warehouse_return_case_model.js ==========
+const mongoose = require("mongoose");
+
+const evidenceReferenceSchema = new mongoose.Schema(
+  {
+    reference: { type: String, required: true, trim: true, maxlength: 500 },
+    description: { type: String, default: "", trim: true, maxlength: 300 },
+  },
+  { _id: false }
+);
+
+const warehouseSnapshotSchema = new mongoose.Schema(
+  {
+    warehouseId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    warehouseName: { type: String, required: true, maxlength: 120 },
+    warehouseCode: { type: String, required: true, maxlength: 32 },
+  },
+  { _id: false }
+);
+
+const returnLineSchema = new mongoose.Schema(
+  {
+    sourcePackageNumber: {
+      type: Number,
+      required: true,
+      min: 1,
+      immutable: true,
+      validate: Number.isInteger,
+    },
+    sourceOrderItemIndex: {
+      type: Number,
+      required: true,
+      min: 0,
+      immutable: true,
+      validate: Number.isInteger,
+    },
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+      immutable: true,
+    },
+    variantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+      immutable: true,
+    },
+    productTitle: { type: String, required: true, immutable: true },
+    productSku: { type: String, default: "", immutable: true },
+    variantSku: { type: String, default: "", immutable: true },
+    shippedQuantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      immutable: true,
+      validate: Number.isInteger,
+    },
+    authorizedReturnQuantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isInteger,
+    },
+    authorizationHistory: [
+      {
+        requestKey: { type: String, required: true, maxlength: 128 },
+        previousQuantity: {
+          type: Number,
+          required: true,
+          min: 1,
+          validate: Number.isSafeInteger,
+        },
+        addedQuantity: {
+          type: Number,
+          required: true,
+          min: 1,
+          validate: Number.isSafeInteger,
+        },
+        newQuantity: {
+          type: Number,
+          required: true,
+          min: 1,
+          validate: Number.isSafeInteger,
+        },
+        reason: { type: String, required: true, maxlength: 1000 },
+        evidenceReferences: {
+          type: [evidenceReferenceSchema],
+          required: true,
+        },
+        authorizedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        authorizedAt: { type: Date, required: true },
+      },
+    ],
+    receivedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    sellableQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    damagedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    missingQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    mismatchedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    inventoryAdjustment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "InventoryAdjustment",
+      default: null,
+    },
+    inventoryRestorationKey: { type: String, default: null },
+  },
+  { _id: true }
+);
+
+const receiptLineSchema = new mongoose.Schema(
+  {
+    sourcePackageNumber: { type: Number, required: true, min: 1 },
+    sourceOrderItemIndex: { type: Number, required: true, min: 0 },
+    quantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isSafeInteger,
+    },
+  },
+  { _id: false }
+);
+
+const receiptRecordSchema = new mongoose.Schema(
+  {
+    requestKey: { type: String, required: true, maxlength: 128 },
+    requestFingerprint: { type: String, required: true, maxlength: 64 },
+    receivingWarehouse: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    receivingWarehouseSnapshot: {
+      type: warehouseSnapshotSchema,
+      required: true,
+    },
+    physicalReceiptConfirmed: { type: Boolean, required: true, enum: [true] },
+    receiptClosed: { type: Boolean, required: true, default: false },
+    lines: { type: [receiptLineSchema], required: true },
+    notes: { type: String, default: "", maxlength: 2000 },
+    evidenceReferences: { type: [evidenceReferenceSchema], default: [] },
+    recordedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    receivedAt: { type: Date, required: true },
+  },
+  { timestamps: false }
+);
+
+const inspectionLineSchema = new mongoose.Schema(
+  {
+    sourcePackageNumber: { type: Number, required: true, min: 1 },
+    sourceOrderItemIndex: { type: Number, required: true, min: 0 },
+    inspectedQuantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isSafeInteger,
+    },
+    sellableQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    damagedQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    mismatchedQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+  },
+  { _id: false }
+);
+
+const inspectionRecordSchema = new mongoose.Schema(
+  {
+    requestKey: { type: String, required: true, maxlength: 128 },
+    requestFingerprint: { type: String, required: true, maxlength: 64 },
+    physicalInspectionConfirmed: { type: Boolean, required: true, enum: [true] },
+    lines: { type: [inspectionLineSchema], required: true },
+    notes: { type: String, required: true, trim: true, maxlength: 2000 },
+    evidenceReferences: { type: [evidenceReferenceSchema], default: [] },
+    inspectedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    inspectedAt: { type: Date, required: true },
+  },
+  { timestamps: false }
+);
+
+const expenseEvidenceSchema = new mongoose.Schema(
+  {
+    requestKey: { type: String, required: true, maxlength: 128 },
+    requestFingerprint: { type: String, required: true, maxlength: 64 },
+    amountMinor: {
+      type: Number,
+      required: true,
+      min: 0,
+      validate: Number.isSafeInteger,
+    },
+    currency: {
+      type: String,
+      required: true,
+      uppercase: true,
+      match: /^[A-Z]{3}$/,
+    },
+    description: { type: String, required: true, trim: true, maxlength: 300 },
+    evidenceReferences: { type: [evidenceReferenceSchema], required: true },
+    recordedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    recordedAt: { type: Date, required: true },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    verifiedAt: { type: Date, required: true },
+  },
+  { _id: true }
+);
+
+const refundReviewSchema = new mongoose.Schema(
+  {
+    outcome: {
+      type: String,
+      enum: ["not_reviewed", "no_refund", "refunds_processed"],
+      default: "not_reviewed",
+      required: true,
+    },
+    reason: { type: String, default: "", maxlength: 1000 },
+    refunds: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "PaymentRefund",
+      },
+    ],
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    reviewedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const auditEntrySchema = new mongoose.Schema(
+  {
+    action: {
+      type: String,
+      enum: [
+        "case_created",
+        "quantity_authorized",
+        "status_changed",
+        "receipt_recorded",
+        "inspection_recorded",
+        "expense_recorded",
+        "receiving_warehouse_set",
+        "inventory_restored",
+        "non_sellable_disposition",
+        "refund_reviewed",
+        "case_completed",
+      ],
+      required: true,
+    },
+    fromStatus: { type: String, default: null },
+    toStatus: { type: String, default: null },
+    reason: { type: String, required: true, maxlength: 1000 },
+    evidenceReferences: { type: [evidenceReferenceSchema], default: [] },
+    actor: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    occurredAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
+
+const authorizationRequestSchema = new mongoose.Schema(
+  {
+    requestKey: { type: String, required: true, maxlength: 128 },
+    requestFingerprint: { type: String, required: true, maxlength: 64 },
+    reason: { type: String, required: true, maxlength: 1000 },
+    evidenceReferences: { type: [evidenceReferenceSchema], required: true },
+    authorizedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    authorizedAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
+
+const warehouseReturnCaseSchema = new mongoose.Schema(
+  {
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
+      required: true,
+      immutable: true,
+    },
+    sourceShipment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Shipment",
+      required: true,
+      immutable: true,
+    },
+    providerId: { type: String, required: true, immutable: true },
+    sourceAwb: { type: String, default: null, immutable: true },
+    originalDispatchWarehouse: {
+      type: warehouseSnapshotSchema,
+      required: true,
+      immutable: true,
+    },
+    receivingWarehouse: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Warehouse",
+      default: null,
+    },
+    receivingWarehouseSnapshot: {
+      type: warehouseSnapshotSchema,
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: [
+        "rto_initiated",
+        "return_in_transit",
+        "received",
+        "inspection_pending",
+        "inspection_completed",
+        "inventory_adjustment_pending",
+        "refund_review",
+        "completed",
+        "reconciliation_required",
+      ],
+      required: true,
+    },
+    externalVerification: {
+      sourceDescription: { type: String, required: true, maxlength: 500 },
+      verifiedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: true,
+      },
+      verifiedAt: { type: Date, required: true },
+      evidenceReferences: { type: [evidenceReferenceSchema], default: [] },
+    },
+    forwardExpenseEvidence: {
+      type: expenseEvidenceSchema,
+      default: null,
+      immutable: true,
+    },
+    lines: {
+      type: [returnLineSchema],
+      required: true,
+      validate: {
+        validator: (lines) => Array.isArray(lines) && lines.length > 0,
+        message: "A return case requires at least one authorized item line.",
+      },
+    },
+    authorizationRequests: {
+      type: [authorizationRequestSchema],
+      default: [],
+    },
+    receipts: { type: [receiptRecordSchema], default: [] },
+    receiptClosedAt: { type: Date, default: null },
+    receiptClosedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    inspections: { type: [inspectionRecordSchema], default: [] },
+    rtoExpenseEvidence: { type: [expenseEvidenceSchema], default: [] },
+    nonSellableDisposition: {
+      status: {
+        type: String,
+        enum: ["pending", "quarantined", "disposed", "not_required"],
+        default: "pending",
+      },
+      reason: { type: String, default: "", maxlength: 1000 },
+      recordedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null,
+      },
+      recordedAt: { type: Date, default: null },
+    },
+    inventoryAdjustments: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "InventoryAdjustment",
+      },
+    ],
+    refundReview: { type: refundReviewSchema, default: () => ({}) },
+    auditHistory: { type: [auditEntrySchema], default: [] },
+  },
+  {
+    timestamps: true,
+    autoIndex: false,
+    autoCreate: false,
+    optimisticConcurrency: true,
+  }
+);
+
+warehouseReturnCaseSchema.index(
+  { sourceShipment: 1 },
+  { unique: true, name: "unique_return_case_per_source_shipment" }
+);
+warehouseReturnCaseSchema.index(
+  { order: 1, createdAt: -1 },
+  { name: "return_cases_by_order" }
+);
+warehouseReturnCaseSchema.index(
+  { receivingWarehouse: 1, status: 1, updatedAt: -1 },
+  { name: "warehouse_return_queue" }
+);
+warehouseReturnCaseSchema.index({ sourceAwb: 1 }, { name: "return_cases_by_awb" });
+warehouseReturnCaseSchema.index(
+  { status: 1, updatedAt: -1 },
+  { name: "return_cases_by_status" }
+);
+
+module.exports =
+  mongoose.models.WarehouseReturnCase ||
+  mongoose.model("WarehouseReturnCase", warehouseReturnCaseSchema);

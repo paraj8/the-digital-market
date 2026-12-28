@@ -60,20 +60,30 @@ const createTrackingQueryService = ({
       .find({ order: order._id })
       .select("_id providerId providerShipmentReference awb bookingState tracking")
       .sort({ createdAt: 1, _id: 1 });
-    const shipmentTimelines = await Promise.all(
-      shipments.map(async (shipment) => {
-        const canonicalEvents = await eventModel
+    const shipmentIds = shipments.map((shipment) => shipment._id);
+    const canonicalEvents = shipmentIds.length
+      ? await eventModel
           .find({
-            shipment: shipment._id,
+            shipment: { $in: shipmentIds },
             processingStatus: "accepted",
           })
           .sort({ occurredAt: 1, receivedAt: 1, _id: 1 })
-          .select("eventCode status description location occurredAt");
+          .select("shipment eventCode status description location occurredAt")
+      : [];
+    const canonicalEventsByShipment = new Map();
+    for (const event of canonicalEvents) {
+      const shipmentId = idString(event.shipment);
+      if (!canonicalEventsByShipment.has(shipmentId)) {
+        canonicalEventsByShipment.set(shipmentId, []);
+      }
+      canonicalEventsByShipment.get(shipmentId).push(event);
+    }
+    const shipmentTimelines = shipments.map((shipment) => {
         const events = [];
         const seen = new Set();
         for (const event of [
           ...(shipment.tracking?.events || []),
-          ...canonicalEvents,
+          ...(canonicalEventsByShipment.get(idString(shipment._id)) || []),
         ]) {
           const fingerprint = eventFingerprint(event);
           if (seen.has(fingerprint)) continue;
@@ -116,8 +126,7 @@ const createTrackingQueryService = ({
           bookingState: shipment.bookingState,
           events,
         };
-      })
-    );
+      });
 
     return {
       orderId: idString(order._id),

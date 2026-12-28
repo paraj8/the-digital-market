@@ -22,6 +22,7 @@ const adminProductRoutes = require(
 const adminProductService = require("../src/modules/products/admin/admin_product_service");
 const warehouseService = require("../src/modules/warehouses/warehouse_service");
 const inventoryService = require("../src/modules/inventory/inventory_service");
+const orderService = require("../src/modules/orders/order_service");
 
 test(
   "product, warehouse and inventory source safety operations persist atomically",
@@ -97,11 +98,26 @@ test(
         height: 10,
         packagingType: "carton",
       });
+      const legacyCart = await Cart.create({
+        user: new mongoose.Types.ObjectId(),
+        product: legacyProduct._id,
+        quantity: 1,
+      });
+      const legacyWishlist = await Wishlist.create({
+        user: new mongoose.Types.ObjectId(),
+        product: legacyProduct._id,
+      });
+      const unrelatedCart = await Cart.create({
+        user: new mongoose.Types.ObjectId(),
+        product: new mongoose.Types.ObjectId(),
+        quantity: 1,
+      });
 
       let preview = await adminProductService.getProductDeletionPreview(
         String(legacyProduct._id)
       );
       assert.equal(preview.canDelete, true);
+      assert.equal(preview.product.remainingStock, 7);
       await adminProductService.deleteProduct(
         String(legacyProduct._id),
         null
@@ -114,6 +130,18 @@ test(
         }).then(Boolean),
         true
       );
+      assert.equal(
+        await Cart.exists({ _id: legacyCart._id }),
+        null
+      );
+      assert.equal(
+        await Wishlist.exists({ _id: legacyWishlist._id }),
+        null
+      );
+      assert.equal(
+        await Cart.exists({ _id: unrelatedCart._id }).then(Boolean),
+        true
+      );
 
       const switchingProduct = await Product.create({
         title: "Switching Safety Product",
@@ -122,7 +150,7 @@ test(
         sku: `SAFE-SWITCH-${process.pid}`,
         price: 150,
         stock: 5,
-        legacyStock: 5,
+        legacyStock: 99,
         inventoryMode: "legacy",
         trackInventory: true,
         allowBackorder: false,
@@ -176,6 +204,159 @@ test(
         0
       );
 
+      const historicalLegacyProduct = await Product.create({
+        title: "Historical Legacy Product",
+        slug: `historical-legacy-${process.pid}-${Date.now()}`,
+        category: category._id,
+        sku: `SAFE-HISTORICAL-${process.pid}`,
+        price: 110,
+        stock: 2,
+        legacyStock: 2,
+        inventoryMode: "legacy",
+        trackInventory: true,
+        allowBackorder: false,
+        isDigital: false,
+        weight: 0.2,
+        weightUnit: "kg",
+        length: 10,
+        width: 10,
+        height: 10,
+        packagingType: "carton",
+      });
+      const historicalOrder = await Order.create({
+        user: new mongoose.Types.ObjectId(),
+        shippingAddress: new mongoose.Types.ObjectId(),
+        items: [{
+          product: historicalLegacyProduct._id,
+          title: historicalLegacyProduct.title,
+          sku: historicalLegacyProduct.sku,
+          price: 110,
+          quantity: 1,
+          subtotal: 110,
+          inventoryMode: "legacy",
+          stockDeductedQuantity: 1,
+        }],
+        subtotal: 110,
+        totalAmount: 110,
+        paymentStatus: "paid",
+        orderStatus: "pending",
+        inventoryStatus: "deducted",
+        reservationRequired: false,
+      });
+
+      await assert.rejects(
+        adminProductService.updateProduct(
+          String(historicalLegacyProduct._id),
+          {
+            inventoryMode: "warehouse",
+            warehouseInventory: [{
+              warehouseId: String(warehouse._id),
+              variantId: null,
+              quantity: 2,
+            }],
+            isDigital: "false",
+            weightInGrams: "200",
+            packagingType: "carton",
+            hasVariants: "false",
+          }
+        ),
+        (error) =>
+          error.statusCode === 409 &&
+          /unresolved orders/.test(error.message)
+      );
+
+      historicalLegacyProduct.inventoryMode = "warehouse";
+      await historicalLegacyProduct.save();
+      await assert.rejects(
+        orderService.cancelOrder(historicalOrder._id),
+        (error) =>
+          error.statusCode === 409 &&
+          error.code === "ORDER_INVENTORY_SOURCE_CHANGED"
+      );
+      const unchangedProduct = await Product.findById(
+        historicalLegacyProduct._id
+      );
+      assert.equal(unchangedProduct.stock, 2);
+      assert.equal(unchangedProduct.legacyStock, 2);
+
+      const zeroStaleLegacyProduct = await Product.create({
+        title: "Zero Stale Legacy Product",
+        slug: `zero-stale-${process.pid}-${Date.now()}`,
+        category: category._id,
+        sku: `SAFE-ZERO-${process.pid}`,
+        price: 120,
+        stock: 0,
+        legacyStock: 9,
+        inventoryMode: "warehouse",
+        trackInventory: true,
+        allowBackorder: false,
+        isDigital: false,
+        weight: 0.2,
+        weightUnit: "kg",
+        length: 10,
+        width: 10,
+        height: 10,
+        packagingType: "carton",
+      });
+      const unresolvedOrder = await Order.create({
+        user: new mongoose.Types.ObjectId(),
+        shippingAddress: new mongoose.Types.ObjectId(),
+        items: [{
+          product: zeroStaleLegacyProduct._id,
+          title: zeroStaleLegacyProduct.title,
+          sku: zeroStaleLegacyProduct.sku,
+          price: 120,
+          quantity: 1,
+          subtotal: 120,
+        }],
+        subtotal: 120,
+        totalAmount: 120,
+        paymentStatus: "pending",
+        orderStatus: "pending",
+      });
+      await assert.rejects(
+        adminProductService.updateProduct(
+          String(zeroStaleLegacyProduct._id),
+          {
+            inventoryMode: "legacy",
+            isDigital: "false",
+            weightInGrams: "200",
+            packagingType: "carton",
+            hasVariants: "false",
+          }
+        ),
+        (error) =>
+          error.statusCode === 409 &&
+          /unresolved orders/.test(error.message)
+      );
+      await Order.deleteMany({ _id: unresolvedOrder._id });
+      await inventoryService.syncProductAssignments({
+        product: zeroStaleLegacyProduct,
+        assignments: [{
+          warehouseId: warehouse._id,
+          variantId: null,
+          quantity: 0,
+        }],
+        adminUser: null,
+        session: null,
+      });
+      const zeroTransition = await adminProductService.updateProduct(
+        String(zeroStaleLegacyProduct._id),
+        {
+          inventoryMode: "legacy",
+          isDigital: "false",
+          weightInGrams: "200",
+          packagingType: "carton",
+          hasVariants: "false",
+        }
+      );
+      assert.equal(zeroTransition.inventoryMode, "legacy");
+      assert.equal(zeroTransition.stock, 0);
+      assert.equal(
+        await Inventory.countDocuments({ product: zeroStaleLegacyProduct._id }),
+        0
+      );
+
       const variantLegacyProduct = await Product.create({
         title: "Variant Legacy Product",
         slug: `variant-legacy-${process.pid}-${Date.now()}`,
@@ -189,8 +370,8 @@ test(
           attributes: { Color: "Red" },
           sku: `SAFE-RED-${process.pid}`,
           price: 175,
-          stock: 0,
-          legacyStock: 4,
+          stock: 4,
+          legacyStock: 99,
           isActive: true,
           weight: 0.2,
           weightUnit: "kg",
@@ -234,7 +415,8 @@ test(
               price: 175,
               salePrice: 150,
               stock: 0,
-              legacyStock: 4,
+              stock: 4,
+              legacyStock: 99,
               isActive: true,
               weightInGrams: 200,
               length: 10,
@@ -492,7 +674,8 @@ test(
       assert.equal(switchedWarehouseProduct.inventoryMode, "legacy");
       const afterMode = await Product.findById(warehouseProduct._id);
       assert.equal(afterMode.inventoryMode, "legacy");
-      assert.equal(afterMode.variants[0].legacyStock, 11);
+      assert.equal(afterMode.variants[0].stock, 11);
+      assert.equal(afterMode.variants[0].legacyStock, null);
       assert.equal(await Inventory.countDocuments({ product: warehouseProduct._id }), 0);
 
       const deletionPreview = await adminProductService.getProductDeletionPreview(

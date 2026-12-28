@@ -7,10 +7,6 @@ const {
   isShippingCheckoutEnabled,
 } = require("../src/modules/shipping/shipping_config");
 const {
-  buildPackagePlan,
-  buildStackedDimensions,
-} = require("../src/modules/shipping/package_planner");
-const {
   buildVerificationFingerprint,
 } = require("../src/modules/shipping/measurement_verification");
 const {
@@ -28,7 +24,9 @@ const {
 const {
   assertShippingQuoteFresh,
   createShippingService,
+  buildSafePackagePlan,
   checkProviderServiceability,
+  getProviderRates,
   prepareShippingInput,
   resolveShippingQuotePricing,
 } = require("../src/modules/shipping/shipping_service");
@@ -217,6 +215,19 @@ const makeShippingProfile = (overrides = {}) => {
   profile.verificationFingerprint =
     buildPackagingProfileFingerprint(profile);
   return profile;
+};
+
+const buildVerifiedPlan = (allocations, config, overrides = {}) => {
+  const warehouseIds = [
+    ...new Set(
+      allocations.map((allocation) => String(allocation.warehouseId))
+    ),
+  ];
+  const profile = makeShippingProfile({
+    warehouseIds,
+    ...overrides,
+  });
+  return buildSafePackagePlan(allocations, config, [profile]);
 };
 
 const makeProvider = ({
@@ -986,7 +997,7 @@ test("package planning prioritizes variant shipping measurements and quantity", 
     ...product,
     variants: [variant],
   };
-  const plan = buildPackagePlan(
+  const plan = buildVerifiedPlan(
     [{
       ...allocation(warehouseA, 2),
       product: variantProduct,
@@ -994,15 +1005,15 @@ test("package planning prioritizes variant shipping measurements and quantity", 
     }],
     config
   );
-  assert.equal(plan.packages.length, 2);
-  assert.equal(plan.packages[0].actualWeightKg, 1.45);
+  assert.equal(plan.packages.length, 1);
+  assert.equal(plan.packages[0].actualWeightKg, 2.58);
   assert.deepEqual(
     [
       plan.packages[0].lengthCm,
       plan.packages[0].widthCm,
       plan.packages[0].heightCm,
     ],
-    [15, 11, 8]
+    [12, 16, 5]
   );
 });
 
@@ -1032,7 +1043,7 @@ test("package planning requires explicit verification before using product fallb
     ...product,
     variants: [legacyVariant],
   };
-  const plan = buildPackagePlan(
+  const plan = buildVerifiedPlan(
     [{
       ...allocation(warehouseA, 1),
       product: variantProduct,
@@ -1040,11 +1051,11 @@ test("package planning requires explicit verification before using product fallb
     }],
     config
   );
-  assert.equal(plan.packages[0].actualWeightKg, 2.2);
-  assert.equal(plan.packages[0].lengthCm, 43);
+  assert.equal(plan.packages[0].actualWeightKg, 2.08);
+  assert.equal(plan.packages[0].lengthCm, 40);
   assert.throws(
     () =>
-      buildPackagePlan(
+      buildVerifiedPlan(
         [
           {
             ...allocation(warehouseA, 1),
@@ -1057,49 +1068,29 @@ test("package planning requires explicit verification before using product fallb
         ],
         config
       ),
-    { code: "SHIPPING_MEASUREMENTS_UNVERIFIED" }
+    { code: "MEASUREMENTS_UNVERIFIED" }
   );
-});
-
-test("dimension-optimized stacking matches the four-product example", () => {
-  const arrangement = buildStackedDimensions(
-    [
-      { lengthCm: 9, widthCm: 5, heightCm: 6 },
-      { lengthCm: 7, widthCm: 3, heightCm: 2 },
-      { lengthCm: 6, widthCm: 3, heightCm: 3 },
-      { lengthCm: 9, widthCm: 5, heightCm: 4 },
-    ],
-    { stackingAxis: 2, rotationPolicy: "any_orthogonal" }
-  );
-
-  assert.deepEqual(
-    [arrangement.lengthCm, arrangement.widthCm, arrangement.heightCm],
-    [9, 6, 14]
-  );
-  assert.equal(arrangement.volumeCm3, 756);
-  assert.equal(756 / 5000, 0.1512);
-  assert.equal(arrangement.stackingAxis, "height");
 });
 
 test("package planning validates measurements and calculates gross and volumetric weight", () => {
-  const plan = buildPackagePlan([allocation(warehouseA, 1)], config);
+  const plan = buildVerifiedPlan([allocation(warehouseA, 1)], config);
   assert.equal(plan.packages.length, 1);
-  assert.equal(plan.packages[0].actualWeightKg, 2.2);
+  assert.equal(plan.packages[0].actualWeightKg, 2.08);
   assert.deepEqual(
     [
       plan.packages[0].lengthCm,
       plan.packages[0].widthCm,
       plan.packages[0].heightCm,
     ],
-    [43, 23, 13]
+    [40, 20, 10]
   );
-  assert.equal(plan.packages[0].volumetricWeightKg, 12857 / 5000);
-  assert.equal(plan.packages[0].chargeableWeightKg, 12857 / 5000);
-  assert.match(plan.packingNote, /bounded planner/);
+  assert.equal(plan.packages[0].volumetricWeightKg, 1.6);
+  assert.equal(plan.packages[0].chargeableWeightKg, 2.08);
+  assert.match(plan.packingNote, /Bounded deterministic/);
 
   assert.throws(
     () =>
-      buildPackagePlan(
+      buildVerifiedPlan(
         [
           {
             ...allocation(warehouseA, 1),
@@ -1108,12 +1099,12 @@ test("package planning validates measurements and calculates gross and volumetri
         ],
         config
       ),
-    { code: "SHIPPING_MEASUREMENTS_REQUIRED" }
+    { code: "MEASUREMENTS_INVALID" }
   );
 });
 
 test("package planning splits allocations at verified carrier limits and enforces the cap", () => {
-  const plan = buildPackagePlan(
+  const plan = buildVerifiedPlan(
     [allocation(warehouseA, 2), allocation(warehouseB, 1)],
     config
   );
@@ -1128,7 +1119,7 @@ test("package planning splits allocations at verified carrier limits and enforce
   );
   assert.throws(
     () =>
-      buildPackagePlan(
+      buildVerifiedPlan(
         [
           allocation(warehouseA, 1),
           allocation(warehouseA, 1),
@@ -1138,17 +1129,17 @@ test("package planning splits allocations at verified carrier limits and enforce
         ],
         { ...config, maxPackagesPerShipment: 4 }
       ),
-    { code: "SHIPPING_PACKAGE_COUNT_EXCEEDED" }
+    { code: "PACKAGE_LIMIT" }
   );
   assert.throws(
     () =>
-      buildPackagePlan([allocation(warehouseA, 1)], {
+      buildVerifiedPlan([allocation(warehouseA, 1)], {
         ...config,
         maxPackageLengthCm: 30,
       }),
-    { code: "SHIPPING_PACKAGE_LIMIT_EXCEEDED" }
+    { code: "NO_GEOMETRIC_FIT" }
   );
-  const weightSplit = buildPackagePlan(
+  const weightSplit = buildVerifiedPlan(
     [allocation(warehouseA, 2)],
     {
       ...config,
@@ -2045,6 +2036,103 @@ test("chargeable quotes reject invalid rates and independently price each packag
   assert.equal(multiplePackageQuote.packagePlan.packages.length, 2);
   assert.equal(packageRateCalls, 2);
   assert.equal(multiplePackageQuote.customerShippingCharge, 20.02);
+});
+
+test("equivalent verified profiles generate one package candidate and one provider request", async () => {
+  const context = makeContext();
+  context.items[0].product.shippingChargeType = "charge";
+  context.inventoryRows[0].quantity = 5;
+  context.packagingProfiles = [
+    makeShippingProfile(),
+    makeShippingProfile({
+      id: "222222222222222222222222",
+      _id: "222222222222222222222222",
+      code: "EQUIVALENT",
+      name: "Equivalent parcel",
+      isDefault: false,
+    }),
+  ];
+  let serviceabilityCalls = 0;
+  let rateCalls = 0;
+  const provider = {
+    ...makeProvider({ id: "deduplicated-profiles" }),
+    serviceability: async () => {
+      serviceabilityCalls += 1;
+      return { serviceable: true };
+    },
+    rateEstimate: async () => {
+      rateCalls += 1;
+      return { estimatedCost: 10, currency: "INR" };
+    },
+  };
+  const quote = await createShippingService({
+    providers: [provider],
+    contextLoader: async () => context,
+    configLoader: () => config,
+    checkoutEnabled: () => true,
+    quoteStore: { create: async (document) => document },
+  }).createQuote("ffffffffffffffffffffffff", {
+    addressId: "dddddddddddddddddddddddd",
+    mode: "cart",
+  });
+
+  assert.equal(quote.packagePlan.packages.length, 1);
+  assert.equal(serviceabilityCalls, 1);
+  assert.equal(rateCalls, 1);
+});
+
+test("identical provider requests share one cached serviceability and rate call", async () => {
+  let serviceabilityCalls = 0;
+  let rateCalls = 0;
+  const provider = {
+    ...makeProvider({ id: "cached-provider" }),
+    serviceability: async () => {
+      serviceabilityCalls += 1;
+      return { serviceable: true };
+    },
+    rateEstimate: async () => {
+      rateCalls += 1;
+      return { estimatedCost: 10, currency: "INR" };
+    },
+  };
+  const group = {
+    warehouseId: warehouseA._id,
+    warehouseName: warehouseA.name,
+    warehouseCode: warehouseA.code,
+    warehouse: warehouseA,
+    packages: [{
+      packageNumber: 1,
+      actualWeightKg: 0.25,
+      volumetricWeightKg: 0.064,
+      chargeableWeightKg: 0.25,
+      lengthCm: 10,
+      widthCm: 8,
+      heightCm: 4,
+    }],
+  };
+  const destination = {
+    postalCode: "400001",
+    city: "City C",
+    state: "State C",
+    country: "India",
+  };
+  const cache = new Map();
+  await getProviderRates(
+    [provider],
+    [group],
+    destination,
+    5000,
+    cache
+  );
+  await getProviderRates(
+    [provider],
+    [group],
+    destination,
+    5000,
+    cache
+  );
+  assert.equal(serviceabilityCalls, 1);
+  assert.equal(rateCalls, 1);
 });
 
 test("a failed package rate blocks the full quote and free-only carts remain unrated", async () => {
@@ -3942,9 +4030,6 @@ test("Delhivery shipment operations fail explicitly in this phase", async () => 
     await assert.rejects(adapter.createShipment(), {
       code: "SHIPPING_OPERATION_UNSUPPORTED",
     });
-    await assert.rejects(adapter.verifyTrackingWebhook(), {
-      code: "SHIPPING_OPERATION_UNSUPPORTED",
-    });
   } finally {
     if (previousManual === undefined) {
       delete process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
@@ -3957,7 +4042,6 @@ test("Delhivery shipment operations fail explicitly in this phase", async () => 
       process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN = previousToken;
     }
   }
-  assert.equal(adapter.getCapabilities().trackingWebhookVerification, false);
 });
 
 test("Delhivery mapper preserves invalid timestamps from an injected normalized fixture", () => {

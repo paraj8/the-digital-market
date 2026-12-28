@@ -1762,7 +1762,7 @@ const getProductStockSummary = async (filters) => {
   };
 
 const getWarehouseStockRows = async (filters) => {
-  const [warehouses, warehouseRows, legacyStock] = await Promise.all([
+  const [warehouses, warehouseRows, productLevelStock] = await Promise.all([
     Warehouse.find({
       isActive: true,
       ...(filters.warehouseId ? { _id: filters.warehouseId } : {}),
@@ -1887,9 +1887,9 @@ const getWarehouseStockRows = async (filters) => {
       warehouseId: null,
       name: "Legacy / unassigned stock",
       code: null,
-      units: legacyStock?.[0]?.units || 0,
+      units: productLevelStock?.[0]?.units || 0,
       reservedUnits: 0,
-      availableUnits: legacyStock?.[0]?.units || 0,
+      availableUnits: productLevelStock?.[0]?.units || 0,
       assignmentCount: null,
     });
   }

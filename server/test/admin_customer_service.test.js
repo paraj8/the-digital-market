@@ -11,6 +11,54 @@ const {
   buildCustomerListPipeline,
 } = require("../src/modules/users/admin/admin_customer_service");
 const Order = require("../src/modules/orders/order_model");
+const {
+  cleanupAccountProductPresence,
+} = require("../src/modules/users/users_service");
+
+test("account deletion product-presence cleanup tolerates a missing historical collection", async () => {
+  const db = {
+    listCollections() {
+      return { toArray: async () => [] };
+    },
+  };
+  const result = await cleanupAccountProductPresence(
+    "65a000000000000000000001",
+    db
+  );
+  assert.deepEqual(result, {
+    collectionPresent: false,
+    deletedCount: 0,
+  });
+});
+
+test("account deletion product-presence cleanup deletes only matching history when collection exists", async () => {
+  let deletedFilter = null;
+  const db = {
+    listCollections() {
+      return {
+        toArray: async () => [{ name: "productpresences" }],
+      };
+    },
+    collection(name) {
+      assert.equal(name, "productpresences");
+      return {
+        async deleteMany(filter) {
+          deletedFilter = filter;
+          return { deletedCount: 2 };
+        },
+      };
+    },
+  };
+  const result = await cleanupAccountProductPresence(
+    "65a000000000000000000001",
+    db
+  );
+  assert.equal(String(deletedFilter.user), "65a000000000000000000001");
+  assert.deepEqual(result, {
+    collectionPresent: true,
+    deletedCount: 2,
+  });
+});
 
 test("customer filters restrict roles and safely search name, email and phone", () => {
   const { filter } = buildCustomerFilters({

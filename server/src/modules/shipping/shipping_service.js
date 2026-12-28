@@ -9,6 +9,7 @@ const ShippingQuote = require("./shipping_quote_model");
 const ShippingPackagingProfile = require("./shipping_packaging_profile_model");
 const {
   isPackagingProfileVerified,
+  buildPackagingProfileFingerprint,
 } = require("./shipping_packaging_profile_verification");
 const ShippingServiceabilityEvidence = require(
   "./serviceability_evidence_model"
@@ -32,7 +33,6 @@ const {
   isPhysicalOrder,
 } = require("./serviceability_evidence");
 const {
-  buildPackagePlan,
   resolveVariantShippingMeasurements,
 } = require("./package_planner");
 const { buildConsolidatedPackagePlan } = require("./consolidation_planner");
@@ -527,13 +527,13 @@ const buildSafePackagePlan = (
   allocations,
   config,
   profiles,
-  preferredProfileId = null
+  selectedProfileId = null
 ) => {
   const consolidated = buildConsolidatedPackagePlan({
     allocations,
     profiles,
     config,
-    preferredProfileId,
+    selectedProfileId,
   });
   if (consolidated.ready) {
       const packages = consolidated.packages.map((packageItem) => {
@@ -580,6 +580,7 @@ const buildSafePackagePlan = (
           spaceUtilizationPercent: packageItem.spaceUtilizationPercent,
           packingStrategy: packageItem.packingStrategy,
         };
+
       });
       return {
         packingPlanVersion: 3,
@@ -596,6 +597,18 @@ const buildSafePackagePlan = (
     blocker?.code || "NO_COMPATIBLE_PACKAGING_PROFILE"
   );
 };
+
+const getPhysicalPlanKey = (plan) =>
+  JSON.stringify({
+    packingMethod: plan.packingMethod,
+    packages: plan.packages.map(
+      ({ packagingProfileSnapshot, placements, ...packageItem }) => ({
+        ...packageItem,
+        packagingProfileSnapshot: undefined,
+        placements: undefined,
+      })
+    ),
+  });
 
 const prepareShippingInput = (
   context,
@@ -678,19 +691,34 @@ const prepareShippingInput = (
     buildSafePackagePlan(resolvedAllocations, config, profiles)
   );
   const packagePlanCandidates = [packagePlan];
-  const candidateKeys = new Set([JSON.stringify(packagePlan)]);
+  const candidateKeys = new Set([getPhysicalPlanKey(packagePlan)]);
+  const initialProfileIds = new Set(
+    packagePlan.packages
+      .map(
+        (packageItem) =>
+          packageItem.packagingProfileSnapshot?.profileId
+      )
+      .filter(Boolean)
+      .map(String)
+  );
   const verifiedProfiles = profiles.filter(
     (profile) =>
         profile?.isActive === true && isPackagingProfileVerified(profile)
   );
+  const profileCandidateKeys = new Set();
   for (const profile of verifiedProfiles) {
     const profileId = String(profile._id || profile.id || "");
     if (!profileId) continue;
+    if (initialProfileIds.has(profileId)) continue;
+    const profileCandidateKey =
+      buildPackagingProfileFingerprint(profile);
+    if (profileCandidateKeys.has(profileCandidateKey)) continue;
+    profileCandidateKeys.add(profileCandidateKey);
     try {
         const candidate = reconcileShippingChargeTypes(
           buildSafePackagePlan(resolvedAllocations, config, profiles, profileId)
         );
-        const key = JSON.stringify(candidate);
+        const key = getPhysicalPlanKey(candidate);
         if (!candidateKeys.has(key)) {
           candidateKeys.add(key);
           packagePlanCandidates.push(candidate);
@@ -1056,7 +1084,8 @@ const getProviderRates = async (
   providers,
   groups,
   destination,
-  volumetricDivisorCm3PerKg
+  volumetricDivisorCm3PerKg,
+  providerRequestCache = null
 ) => {
   if (groups.length === 0) {
     return [];
@@ -1068,10 +1097,19 @@ const getProviderRates = async (
         const serviceabilityResults = await mapWithConcurrency(
           groups,
           5,
-          (group) =>
-            provider.serviceability(
-              getProviderRequest(group, destination)
-            )
+          (group) => {
+            const request = getProviderRequest(group, destination);
+            const key = `${provider.id}:serviceability:${JSON.stringify(request)}`;
+            if (providerRequestCache) {
+              let promise = providerRequestCache.get(key);
+              if (!promise) {
+                promise = provider.serviceability(request);
+                providerRequestCache.set(key, promise);
+              }
+              return promise;
+            }
+            return provider.serviceability(request);
+          }
         );
         const failed = serviceabilityResults.find(
           (result) => !result.serviceable
@@ -1102,14 +1140,23 @@ const getProviderRates = async (
         const rates = await mapWithConcurrency(
           packageRequests,
           5,
-          ({ group, packageItem }) =>
-            provider.rateEstimate(
-              getProviderRequest(
-                { ...group, packages: [packageItem] },
-                destination,
-                volumetricDivisorCm3PerKg
-              )
-            )
+          ({ group, packageItem }) => {
+            const request = getProviderRequest(
+              { ...group, packages: [packageItem] },
+              destination,
+              volumetricDivisorCm3PerKg
+            );
+            const key = `${provider.id}:rate:${JSON.stringify(request)}`;
+            if (providerRequestCache) {
+              let promise = providerRequestCache.get(key);
+              if (!promise) {
+                promise = provider.rateEstimate(request);
+                providerRequestCache.set(key, promise);
+              }
+              return promise;
+            }
+            return provider.rateEstimate(request);
+          }
         );
         const normalizedRates = rates.map((rate, index) => {
           const { group, packageItem } = packageRequests[index];
@@ -1973,6 +2020,7 @@ const createShippingService = ({
 
     async createQuote(userId, request) {
       const prepared = await prepareContext(userId, request);
+      const providerRequestCache = new Map();
       const candidates =
         prepared.packagePlanCandidates?.length
           ? prepared.packagePlanCandidates
@@ -2005,7 +2053,8 @@ const createShippingService = ({
               providers,
               groups,
               prepared.context.destination,
-              prepared.config.volumetricDivisorCm3PerKg
+              prepared.config.volumetricDivisorCm3PerKg,
+              providerRequestCache
             )
           : [];
         const selection = groups.length
@@ -2383,6 +2432,7 @@ module.exports = {
   loadCheckoutContext,
   loadPinTransitContext,
   prepareShippingInput,
+  buildSafePackagePlan,
   groupPackagesByWarehouse,
   checkProviderServiceability,
   getProviderRates,
