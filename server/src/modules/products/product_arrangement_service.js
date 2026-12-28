@@ -130,6 +130,14 @@ const runInTransaction = async (operation) => {
         );
       }
 
+      if (
+        Number.isInteger(error.statusCode) &&
+        error.statusCode >= 400 &&
+        error.statusCode < 500
+      ) {
+        throw error;
+      }
+
       console.error("Product arrangement operation failed:", error);
       throw createError(
         "Unable to complete the product arrangement operation.",

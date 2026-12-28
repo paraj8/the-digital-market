@@ -19,21 +19,12 @@ const { runMongoTransaction } = require(
 );
 
 const mongoTestUri = process.env.MONGO_TEST_URI;
-const databaseName = (() => {
-  if (!mongoTestUri) return null;
-  try {
-    return decodeURIComponent(new URL(mongoTestUri).pathname)
-      .replace(/^\/+/, "")
-      .split("/")[0];
-  } catch {
-    return null;
-  }
-})();
+const databaseName =
+  process.env.MONGO_TEST_DB_NAME ||
+  "the_digital_market_tracking_test";
 const isDedicatedDisposableDatabase =
-  process.env.RUN_DISPOSABLE_MONGO_TESTS === "1" &&
-  /^the_digital_market_tracking_test(?:_[a-z0-9]+)?$/i.test(
-    databaseName || ""
-  );
+  /^mongodb(\+srv)?:\/\//i.test(mongoTestUri || "") &&
+  /test/i.test(databaseName);
 
 test(
   "tracking event unique indexes and claims are enforced by MongoDB",
@@ -43,6 +34,7 @@ test(
     let safeToDropDatabase = false;
     try {
       await mongoose.connect(mongoTestUri, {
+        dbName: databaseName,
         serverSelectionTimeoutMS: 5000,
       });
       connected = true;

@@ -127,12 +127,34 @@ const deleteProduct = async (
   try {
     const result =
       await adminProductService.deleteProduct(
-        req.params.id
+        req.params.id,
+        req.user?._id
       );
 
     res.status(200).json({
       success: true,
       message: result.message,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+const getProductDeletionPreview = async (
+  req,
+  res
+) => {
+  try {
+    const preview =
+      await adminProductService.getProductDeletionPreview(
+        req.params.id
+      );
+    res.status(200).json({
+      success: true,
+      data: preview,
     });
   } catch (error) {
     res.status(error.statusCode || 400).json({
@@ -148,4 +170,5 @@ module.exports = {
   createProduct,
   updateProduct,
   deleteProduct,
+  getProductDeletionPreview,
 };

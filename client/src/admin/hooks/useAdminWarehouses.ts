@@ -9,6 +9,7 @@ import {
   getAdminWarehouses,
   getAllActiveAdminWarehouses,
   updateAdminWarehouse,
+  deleteAdminWarehouse,
   type WarehouseFilters,
   type WarehouseInput,
 } from "../api/adminWarehouseApi";
@@ -70,6 +71,20 @@ export function useUpdateAdminWarehouse() {
       queryClient.invalidateQueries({ queryKey: ["admin-inventory"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["admin-product"] });
+    },
+  });
+}
+
+export function useDeleteAdminWarehouse() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteAdminWarehouse(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: WAREHOUSE_KEY });
+      queryClient.invalidateQueries({ queryKey: ACTIVE_WAREHOUSE_KEY });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
     },
   });
 }

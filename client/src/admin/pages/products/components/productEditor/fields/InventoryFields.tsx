@@ -15,7 +15,6 @@ interface InventoryFieldsProps {
 
 function InventoryFields({
   form,
-  warehouseModeLocked,
   hasVariants = false,
   onChange,
 }: InventoryFieldsProps) {
@@ -31,7 +30,7 @@ function InventoryFields({
           name="inventoryMode"
           value={form.inventoryMode ?? "legacy"}
           onChange={onChange}
-          disabled={warehouseModeLocked}
+          disabled={false}
           className="product-input mt-2 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <option value="legacy">Product-level stock</option>
@@ -100,8 +99,7 @@ function InventoryFields({
           <input
             type="checkbox"
             name="trackInventory"
-            checked={warehouseMode || (form.trackInventory ?? true)}
-            disabled={warehouseMode}
+            checked={form.trackInventory ?? true}
             onChange={onChange}
             className="h-4 w-4 accent-violet-600 disabled:opacity-60"
           />

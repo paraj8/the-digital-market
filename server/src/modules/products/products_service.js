@@ -88,6 +88,7 @@ const buildProductFilters = (query = {}) => {
   } = query;
   const filters = {
     isActive: true,
+    isDeleted: { $ne: true },
   };
 
   if (typeof search === "string" && search.trim()) {
@@ -393,6 +394,7 @@ const getProductById = async (id) => {
     await Product.findOne({
       _id: id,
       isActive: true,
+      isDeleted: { $ne: true },
     }).populate("category");
 
   if (!product) {
@@ -415,6 +417,7 @@ const getProductBySlug = async (
     await Product.findOne({
       slug,
       isActive: true,
+      isDeleted: { $ne: true },
     }).populate("category");
 
   if (!product) {

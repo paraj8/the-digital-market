@@ -16,7 +16,10 @@ vi.mock("../../../../api/shippingPackagingProfileApi", () => ({
   getShippingPackagingProfiles: vi.fn().mockResolvedValue({ records: [] }),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const renderForm = (
   props: Partial<React.ComponentProps<typeof ProductForm>> = {}
@@ -117,6 +120,82 @@ describe("ProductForm", () => {
     expect(onSubmit).toHaveBeenCalled();
     expect(onSubmit.mock.calls[0][0]).toEqual(
       expect.objectContaining({ title: "Existing product", price: 30 })
+    );
+  });
+
+  it("clears stale warehouse assignments when switching to product-level inventory", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const product = {
+      _id: "warehouse-product",
+      title: "Warehouse product",
+      sku: "WAREHOUSE-1",
+      category: "cat1",
+      isDigital: false,
+      isActive: true,
+      isFeatured: false,
+      images: [],
+      tags: [],
+      variants: [],
+      hasVariants: false,
+      weight: 0.25,
+      weightUnit: "kg",
+      length: 10,
+      width: 10,
+      height: 10,
+      packagingType: "carton",
+      shippingChargeType: "charge",
+      inventoryMode: "warehouse",
+      stock: 0,
+      legacyStock: 3,
+      warehouseInventory: [{
+        warehouseId: "warehouse-1",
+        variantId: null,
+        quantity: 5,
+        initialQuantity: 5,
+      }],
+      price: 10,
+      costPrice: 0,
+      salePrice: 0,
+      gstRate: 18,
+      gstIncluded: true,
+    } as unknown as Product;
+    const { onSubmit } = renderForm({
+      mode: "edit",
+      product,
+      warehouses: [{
+        _id: "warehouse-1",
+        name: "Test warehouse",
+        code: "TEST",
+        contactPerson: "Test",
+        phone: "555-0100",
+        email: "",
+        addressLine1: "1 Test Street",
+        addressLine2: "",
+        city: "Test City",
+        state: "Test State",
+        postalCode: "361001",
+        country: "India",
+        isActive: true,
+        createdAt: "",
+        updatedAt: "",
+      }],
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Inventory/ }));
+    fireEvent.change(document.querySelector('select[name="inventoryMode"]')!, {
+      target: { value: "legacy" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Update Product" }));
+
+    expect(onSubmit).toHaveBeenCalled();
+    expect(onSubmit.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        inventoryMode: "legacy",
+        warehouseInventory: [],
+        stock: 5,
+        shippingChargeType: "charge",
+        packagingType: "carton",
+      })
     );
   });
 

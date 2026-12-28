@@ -180,7 +180,53 @@ export interface AdminProductResponse {
 export interface AdminDeleteProductResponse {
   success: boolean;
   message: string;
+  data?: {
+    preview?: unknown;
+  };
 }
+
+export interface ProductDeletionPreview {
+  product: {
+    id: string;
+    title: string;
+    inventoryMode: "legacy" | "warehouse";
+    remainingStock: number;
+  };
+  warehouses: Array<{
+    warehouseId: string;
+    name: string;
+    code: string;
+    variants: Array<{
+      variantId: string | null;
+      name: string;
+      quantity: number;
+      reservedQuantity: number;
+    }>;
+  }>;
+  activeReservations: unknown[];
+  unresolvedOrders: unknown[];
+  activeShipments: unknown[];
+  cartReferences: number;
+  wishlistReferences: number;
+  blocked: boolean;
+  canDelete: boolean;
+  cleanup: {
+    inventoryRecords: number;
+    warehouseAssignments: number;
+    preserveInventoryAdjustments: boolean;
+    preserveHistoricalOrdersAndShipments: boolean;
+  };
+}
+
+export const getProductDeletionPreview = async (
+  id: string
+): Promise<ProductDeletionPreview> => {
+  const response = await api.get<{
+    success: boolean;
+    data: ProductDeletionPreview;
+  }>(`/admin/products/${id}/deletion-preview`);
+  return response.data.data;
+};
 
 export const buildAdminProductFormData = (
   form: Record<string, unknown>,
@@ -189,9 +235,17 @@ export const buildAdminProductFormData = (
   imageOrder?: string[]
 ): FormData => {
   const formData = new FormData();
+  const inventoryMode =
+    form.inventoryMode === "warehouse" ? "warehouse" : "legacy";
 
   Object.entries(form).forEach(([key, value]) => {
     if (value === undefined || value === null) {
+      return;
+    }
+    if (
+      key === "warehouseInventory" &&
+      inventoryMode !== "warehouse"
+    ) {
       return;
     }
     if (key === "tags") {

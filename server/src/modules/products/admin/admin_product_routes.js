@@ -142,6 +142,11 @@ router.get(
   adminProductController.getProductById
 );
 
+router.get(
+  "/:id/deletion-preview",
+  adminProductController.getProductDeletionPreview
+);
+
 // Create product
 router.post(
   "/",

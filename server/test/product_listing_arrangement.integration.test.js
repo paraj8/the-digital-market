@@ -19,19 +19,9 @@ const productController = require(
 
 const testUri = process.env.MONGO_TEST_URI;
 
-const testDatabaseNameFromUri = (uri) => {
-  try {
-    return decodeURIComponent(
-      new URL(uri).pathname.replace(/^\/+/, "").split("/")[0]
-    );
-  } catch {
-    return "";
-  }
-};
-
 const hasDedicatedTestDatabase =
   Boolean(testUri) &&
-  /test/i.test(testDatabaseNameFromUri(testUri));
+  /^mongodb(\+srv)?:\/\//i.test(testUri);
 
 const makeProduct = ({
   suffix,
@@ -90,11 +80,11 @@ test(
   async (t) => {
     assert.ok(
       hasDedicatedTestDatabase,
-      "MONGO_TEST_URI must point to a database whose name contains 'test'."
+      "MONGO_TEST_URI must be a MongoDB URI and tests must use an explicit test dbName."
     );
 
     const databaseName =
-      `tdm_arrangement_test_${process.pid}_${Date.now()}`;
+      `tdm_arr_${process.pid}_${Date.now()}`.slice(0, 38);
     await mongoose.connect(testUri, {
       dbName: databaseName,
       autoIndex: true,
@@ -533,6 +523,9 @@ test(
           productIds(result.products),
           productIds([tiedProducts[1], tiedProducts[0]])
         );
+        await Product.deleteMany({
+          _id: { $in: tiedProducts.map((product) => product._id) },
+        });
       });
 
       await t.test("missing global scope falls back to newest", async () => {

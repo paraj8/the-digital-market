@@ -450,12 +450,97 @@ function ProductForm({
       return;
     }
 
+    if (name === "inventoryMode" && value === "legacy") {
+      const currentStock = (form.warehouseInventory ?? []).reduce(
+        (sum, assignment) => sum + Number(assignment.quantity || 0),
+        0
+      );
+      const fallbackStock =
+        form.hasVariants
+          ? (form.variants ?? []).reduce(
+              (sum, variant) =>
+                sum +
+                Number(
+                  variant.legacyStock ?? variant.stock ?? 0
+                ),
+              0
+            )
+          : Number(form.legacyStock ?? form.stock ?? 0);
+      const resultingStock =
+        currentStock > 0 ? currentStock : fallbackStock;
+      const variantSummary =
+        form.hasVariants
+          ? (form.variants ?? [])
+              .map((variant) => {
+                const warehouseStock = (form.warehouseInventory ?? [])
+                  .filter((assignment) =>
+                    assignment.variantId
+                      ? assignment.variantId === variant._id
+                      : assignment.variantAttributes &&
+                        Object.entries(assignment.variantAttributes).every(
+                          ([name, value]) =>
+                            variant.attributes[name] === value
+                        )
+                  )
+                  .reduce(
+                    (sum, assignment) =>
+                      sum + Number(assignment.quantity || 0),
+                    0
+                  );
+                const proposed =
+                  warehouseStock > 0
+                    ? warehouseStock
+                    : Number(
+                        variant.legacyStock ?? variant.stock ?? 0
+                      );
+                return `${variant.sku}: ${proposed}`;
+              })
+              .join("\n")
+          : "";
+      if (
+        form.inventoryMode === "warehouse" &&
+        !window.confirm(
+          `Switch to product-level inventory?\nCurrent warehouse stock: ${currentStock} units\nProposed product-level stock: ${resultingStock} units${variantSummary ? `\n\nVariant quantities:\n${variantSummary}` : ""}\nAny active reservations or unresolved fulfillment will block this transition.`
+        )
+      ) {
+        return;
+      }
+      setForm((previous) => ({
+        ...previous,
+        inventoryMode: "legacy",
+        stock: resultingStock,
+        legacyStock: resultingStock,
+        warehouseInventory: [],
+        trackInventory: previous.trackInventory ?? true,
+      }));
+      return;
+    }
+
     if (name === "inventoryMode" && value === "warehouse") {
+      const currentStock =
+        form.hasVariants
+          ? (form.variants ?? []).reduce(
+              (sum, variant) =>
+                sum + Number(variant.legacyStock ?? variant.stock ?? 0),
+              0
+            )
+          : Number(form.legacyStock ?? form.stock ?? 0);
+      const proposedStock = (form.warehouseInventory ?? []).reduce(
+        (sum, assignment) => sum + Number(assignment.quantity || 0),
+        0
+      );
+      if (
+        form.inventoryMode !== "warehouse" &&
+        !window.confirm(
+          `Switch to warehouse inventory?\nCurrent product-level stock: ${currentStock} units\nProposed assigned warehouse stock: ${proposedStock} units\nAssign exact stock without adding or losing units before saving.`
+        )
+      ) {
+        return;
+      }
       setForm((previous) => ({
         ...previous,
         inventoryMode: "warehouse",
         legacyStock: previous.legacyStock ?? previous.stock ?? 0,
-        trackInventory: true,
         allowBackorder: false,
       }));
       return;
@@ -1024,7 +1109,7 @@ function ProductForm({
           >
             <InventoryFields
               form={form}
-              warehouseModeLocked={product?.inventoryMode === "warehouse"}
+              warehouseModeLocked={false}
               hasVariants={Boolean(form.hasVariants)}
               onChange={handleChange}
             />

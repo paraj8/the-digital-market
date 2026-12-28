@@ -19,6 +19,9 @@ export const useCreateProduct = () => {
       queryClient.invalidateQueries({
         queryKey: ["products"],
       });
+      queryClient.invalidateQueries({ queryKey: ["admin-products"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-warehouses"] });
       queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
     },
   });

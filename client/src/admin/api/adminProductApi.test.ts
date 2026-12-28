@@ -40,6 +40,19 @@ describe("buildAdminProductFormData", () => {
     expect(data.has("weight")).toBe(false);
   });
 
+  it("does not serialize stale warehouse assignments in product-level inventory mode", () => {
+    const data = buildAdminProductFormData({
+      inventoryMode: "legacy",
+      warehouseInventory: [
+        { warehouseId: "warehouse-1", quantity: 3 },
+      ],
+      stock: 3,
+    });
+    expect(data.get("inventoryMode")).toBe("legacy");
+    expect(data.get("stock")).toBe("3");
+    expect(data.has("warehouseInventory")).toBe(false);
+  });
+
   it("serializes tags as a JSON array of strings for the existing API contract", () => {
     const data = buildAdminProductFormData({
       tags: ["phone", "laptop", "courier bags"],
