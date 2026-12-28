@@ -115,3 +115,37 @@ export async function updateAdminWarehouse(
   }>(`/admin/warehouses/${id}`, input);
   return response.data.data;
 }
+
+export interface WarehouseDeletionPreview {
+  warehouse: {
+    id: string;
+    name: string;
+    code: string;
+    isActive: boolean;
+  };
+  stockUnits: number;
+  reservedUnits: number;
+  inventoryRecords: unknown[];
+  activeReservations: unknown[];
+  unresolvedOrders: unknown[];
+  activeShipments: unknown[];
+  packagingProfiles: unknown[];
+  blocked: boolean;
+  canArchive: boolean;
+}
+
+export async function getWarehouseDeletionPreview(id: string) {
+  const response = await api.get<{
+    success: boolean;
+    data: WarehouseDeletionPreview;
+  }>(`/admin/warehouses/${id}/deletion-preview`);
+  return response.data.data;
+}
+
+export async function deleteAdminWarehouse(id: string) {
+  const response = await api.delete<{
+    success: boolean;
+    message: string;
+  }>(`/admin/warehouses/${id}`);
+  return response.data;
+}

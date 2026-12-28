@@ -7,16 +7,19 @@ import {
   FiPackage,
   FiPlus,
   FiSearch,
+  FiTrash2,
 } from "react-icons/fi";
 import {
   useAdminWarehouses,
   useCreateAdminWarehouse,
   useUpdateAdminWarehouse,
+  useDeleteAdminWarehouse,
 } from "../../hooks/useAdminWarehouses";
 import type {
   AdminWarehouse,
   WarehouseInput,
 } from "../../api/adminWarehouseApi";
+import { getWarehouseDeletionPreview } from "../../api/adminWarehouseApi";
 
 const EMPTY_WAREHOUSE: WarehouseInput = {
   name: "",
@@ -209,11 +212,13 @@ function WarehouseCard({
   onEdit,
   onToggle,
   onInventory,
+  onDelete,
 }: {
   warehouse: AdminWarehouse;
   onEdit: () => void;
   onToggle: () => void;
   onInventory: () => void;
+  onDelete: () => void;
 }) {
   return (
     <article className="rounded-xl border border-white/10 bg-slate-900/70 p-4 sm:p-5">
@@ -292,6 +297,13 @@ function WarehouseCard({
         </button>
         <button
           type="button"
+          onClick={onDelete}
+          className="rounded-lg px-3 py-2 text-sm text-red-300 hover:bg-red-500/10"
+        >
+          <FiTrash2 /> Archive
+        </button>
+        <button
+          type="button"
           onClick={onToggle}
           className={`rounded-lg px-3 py-2 text-sm ${
             warehouse.isActive
@@ -327,6 +339,7 @@ function AdminWarehousesPage() {
   });
   const createMutation = useCreateAdminWarehouse();
   const updateMutation = useUpdateAdminWarehouse();
+  const deleteMutation = useDeleteAdminWarehouse();
   const warehouses = query.data?.data ?? [];
   const pagination = query.data?.pagination;
 
@@ -373,6 +386,34 @@ function AdminWarehousesPage() {
         id: warehouse._id,
         input: { isActive: !warehouse.isActive },
       });
+    } catch (error) {
+      setPageError(getErrorMessage(error));
+    }
+  };
+
+  const deleteWarehouse = async (warehouse: AdminWarehouse) => {
+    setPageError("");
+    try {
+      const preview = await getWarehouseDeletionPreview(warehouse._id);
+      const dependencyText = [
+        preview.stockUnits ? `${preview.stockUnits} stock units` : "",
+        preview.activeReservations.length ? "active reservations" : "",
+        preview.unresolvedOrders.length ? "pending fulfillment" : "",
+        preview.activeShipments.length ? "existing shipments" : "",
+        preview.packagingProfiles.length ? "packaging profile assignments" : "",
+      ].filter(Boolean).join(", ");
+      if (preview.blocked) {
+        setPageError(
+          `Warehouse cannot be deleted or archived. Remove dependencies: ${dependencyText}.`
+        );
+        return;
+      }
+      if (!window.confirm(
+        `Archive ${warehouse.name}? This removes the warehouse from active use without deleting historical shipment snapshots or inventory audit records.`
+      )) {
+        return;
+      }
+      await deleteMutation.mutateAsync(warehouse._id);
     } catch (error) {
       setPageError(getErrorMessage(error));
     }
@@ -470,6 +511,7 @@ function AdminWarehousesPage() {
               onInventory={() =>
                 navigate(`/admin/inventory?warehouseId=${warehouse._id}`)
               }
+              onDelete={() => void deleteWarehouse(warehouse)}
             />
           ))}
         </div>

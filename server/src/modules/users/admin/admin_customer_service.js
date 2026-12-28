@@ -351,45 +351,7 @@ const getCustomerDetails = async (customerId) => {
     throw createError("Customer not found", 404);
   }
 
-  const [orderStatistics = {}, addresses, orders] = await Promise.all([
-    Order.aggregate([
-      { $match: { user: customer._id } },
-      { $sort: { createdAt: -1, _id: -1 } },
-      {
-        $project: {
-          _id: 1,
-          totalAmount: 1,
-          orderStatus: 1,
-          paymentStatus: 1,
-          createdAt: 1,
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalOrders: { $sum: 1 },
-          totalSpent: {
-            $sum: {
-              $cond: [
-                { $eq: ["$paymentStatus", "paid"] },
-                { $ifNull: ["$totalAmount", 0] },
-                0,
-              ],
-            },
-          },
-          mostRecentOrder: {
-            $first: {
-              _id: "$_id",
-              totalAmount: "$totalAmount",
-              orderStatus: "$orderStatus",
-              paymentStatus: "$paymentStatus",
-              createdAt: "$createdAt",
-            },
-          },
-        },
-      },
-      { $project: { _id: 0 } },
-    ]),
+  const [addresses, orders] = await Promise.all([
     Address.find({ user: customer._id })
       .select(
         "fullName phone addressLine1 addressLine2 landmark city state country postalCode addressType isDefault"
@@ -402,12 +364,32 @@ const getCustomerDetails = async (customerId) => {
       .limit(20)
       .lean(),
   ]);
+  const totalOrders = await Order.countDocuments({ user: customer._id });
+  const paidOrders = await Order.find({
+    user: customer._id,
+    paymentStatus: "paid",
+  })
+    .select("totalAmount")
+    .lean();
+  const totalSpent = paidOrders.reduce(
+    (sum, order) => sum + (Number(order.totalAmount) || 0),
+    0
+  );
+  const mostRecentOrder = orders[0]
+    ? {
+        _id: orders[0]._id,
+        totalAmount: orders[0].totalAmount,
+        orderStatus: orders[0].orderStatus,
+        paymentStatus: orders[0].paymentStatus,
+        createdAt: orders[0].createdAt,
+      }
+    : null;
 
   return {
     ...customer,
-    totalOrders: orderStatistics.totalOrders ?? 0,
-    totalSpent: orderStatistics.totalSpent ?? 0,
-    mostRecentOrder: orderStatistics.mostRecentOrder ?? null,
+    totalOrders,
+    totalSpent,
+    mostRecentOrder,
     addresses,
     orders,
   };

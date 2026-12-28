@@ -14,23 +14,20 @@ const adminCustomerRoutes = require(
 );
 const usersRoutes = require("../src/modules/users/users_routes");
 const authRoutes = require("../src/modules/auth/auth_routes");
+const customerService = require("../src/modules/users/admin/admin_customer_service");
 
 const testUri = process.env.MONGO_TEST_URI;
-const getDatabaseName = (uri) => {
-  try {
-    return decodeURIComponent(
-      new URL(uri).pathname.replace(/^\/+/, "").split("/")[0]
-    );
-  } catch {
-    return "";
-  }
-};
 const hasDedicatedTestDatabase =
-  Boolean(testUri) && /test/i.test(getDatabaseName(testUri));
+  Boolean(testUri) &&
+  /^mongodb(\+srv)?:\/\//i.test(testUri);
 
 const createToken = (user) =>
   jwt.sign(
-    { id: String(user._id), role: user.role },
+    {
+      id: String(user._id),
+      role: user.role,
+      authVersion: Number(user.authVersion ?? 0),
+    },
     process.env.JWT_SECRET
   );
 
@@ -52,7 +49,7 @@ test(
   async () => {
     const previousJwtSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = `customer-test-secret-${process.pid}`;
-    const databaseName = `tdm_customers_test_${process.pid}_${Date.now()}`;
+    const databaseName = `tdm_cust_${process.pid}_${Date.now()}`.slice(0, 38);
     let disconnectedRoom = null;
     let databaseConnected = false;
     const app = express();
@@ -121,6 +118,7 @@ test(
             phone: "+15550000004",
             password,
             role: "staff",
+            isVerified: true,
           },
           {
             fullName: "Administrator",
@@ -128,6 +126,7 @@ test(
             phone: "+15550000005",
             password,
             role: "admin",
+            isVerified: true,
           },
           {
             fullName: "Deleted Customer",
@@ -288,6 +287,25 @@ test(
         { user: admin }
       );
       assert.equal(details.status, 200);
+      const ownedOrders = await Order.find({ user: firstCustomer._id }).lean();
+      if (ownedOrders.length !== 2) {
+        throw new Error(
+          `Customer fixture ownership mismatch: customer=${String(firstCustomer._id)} owned=${ownedOrders.length} all=${await Order.countDocuments()}`
+        );
+      }
+      assert.equal(
+        await Order.countDocuments({ user: firstCustomer._id }),
+        2
+      );
+      const directAggregate = await Order.aggregate([
+        { $match: { user: firstCustomer._id } },
+        { $group: { _id: null, totalOrders: { $sum: 1 } } },
+      ]);
+      assert.equal(directAggregate[0]?.totalOrders, 2);
+      const directDetails = await customerService.getCustomerDetails(
+        String(firstCustomer._id)
+      );
+      assert.equal(directDetails.totalOrders, 2);
       assert.equal(details.body.data.totalOrders, 2);
       assert.equal(details.body.data.totalSpent, 1000);
       assert.equal(details.body.data.addresses.length, 1);
@@ -344,12 +362,14 @@ test(
       );
       assert.equal(unblocked.status, 200);
       assert.equal(unblocked.body.data.isBlocked, false);
+      const refreshedFirstCustomer = await User.findById(firstCustomer._id);
       const protectedAfterUnblock = await request("/users/me", {
-        user: firstCustomer,
+        user: refreshedFirstCustomer,
       });
       assert.equal(protectedAfterUnblock.status, 200);
     } finally {
       if (server.listening) {
+        server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));
       }
       if (databaseConnected) {

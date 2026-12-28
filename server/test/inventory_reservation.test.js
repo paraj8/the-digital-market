@@ -13,12 +13,28 @@ const InventoryAdjustment = require(
 const Order = require("../src/modules/orders/order_model");
 const Product = require("../src/modules/products/products_model");
 const Address = require("../src/modules/address/address_model");
+const {
+  fingerprintAddress,
+  fingerprintOrderItems,
+  hasValidOrderServiceabilityEvidence,
+  isPhysicalOrder,
+} = require("../src/modules/shipping/serviceability_evidence");
+const {
+  buildVerificationFingerprint,
+} = require("../src/modules/shipping/measurement_verification");
 const Cart = require("../src/modules/carts/cart_model");
 const ShippingQuote = require("../src/modules/shipping/shipping_quote_model");
 const delhiveryRateFixtures = require("./fixtures/delhivery_rate_responses.json");
 const inventoryService = require(
   "../src/modules/inventory/inventory_service"
 );
+const ShippingPackagingProfile = require(
+  "../src/modules/shipping/shipping_packaging_profile_model"
+);
+const {
+  buildPackagingProfileFingerprint,
+  isPackagingProfileVerified,
+} = require("../src/modules/shipping/shipping_packaging_profile_verification");
 const reservationService = require(
   "../src/modules/inventory/inventory_reservation_service"
 );
@@ -43,9 +59,6 @@ const {
 const {
   createDelhiveryAdapter,
 } = require("../src/modules/shipping/providers/delhivery/delhivery_adapter");
-const {
-  buildVerificationFingerprint,
-} = require("../src/modules/shipping/measurement_verification");
 const {
   getRazorpayPaymentExpectation,
   providerPaymentMatchesOrder,
@@ -154,16 +167,10 @@ test(
   {
     skip:
       !process.env.MONGO_TEST_URI ||
-      !/test/i.test(
-        decodeURIComponent(
-          new URL(process.env.MONGO_TEST_URI).pathname
-            .replace(/^\/+/, "")
-            .split("/")[0]
-        )
-      ),
+      !/^mongodb(\+srv)?:\/\//i.test(process.env.MONGO_TEST_URI),
   },
   async (t) => {
-    const databaseName = `tdm_reservation_test_${process.pid}_${Date.now()}`;
+    const databaseName = `tdm_res_${process.pid}_${Date.now()}`.slice(0, 38);
     let connected = false;
     try {
       await mongoose.connect(process.env.MONGO_TEST_URI, {
@@ -196,6 +203,7 @@ test(
         ShippingQuote.init(),
         ShippingServiceabilityEvidence.init(),
         Warehouse.init(),
+        ShippingPackagingProfile.init(),
       ]);
 
       const userId = objectId();
@@ -241,27 +249,61 @@ test(
         quantity,
         paymentMethod = "Razorpay",
         shippingQuote = null
-      ) =>
-        Order.create({
+      ) => {
+        const addressId = objectId();
+        const destination = {
+          fullName: "Reservation Test Customer",
+          phone: "555-0100",
+          addressLine1: "1 Test Street",
+          addressLine2: "",
+          landmark: "",
+          city: "Test City",
+          state: "Test State",
+          country: "India",
+          postalCode: "361001",
+          addressType: "home",
+        };
+        const items = [
+          {
+            product: product._id,
+            title: product.title,
+            sku: product.sku,
+            price: 10,
+            quantity,
+            subtotal: quantity * 10,
+            inventoryMode: "warehouse",
+            shippingRequired: true,
+            isDigital: false,
+          },
+        ];
+        return Order.create({
           user: userId,
-          shippingAddress: objectId(),
+          shippingAddress: addressId,
+          shippingDestination: destination,
+          shippingServiceabilityEvidence: {
+            providerId: "delhivery",
+            customerId: userId,
+            addressId,
+            pinCode: "361001",
+            serviceable: true,
+            prepaidSupported: true,
+            pickupSupported: true,
+            outOfDeliveryArea: false,
+            addressFingerprint: fingerprintAddress(destination),
+            orderItemsFingerprint: fingerprintOrderItems(items),
+            verifiedAt: new Date(),
+            expiresAt: new Date(Date.now() + 3600000),
+            boundAt: new Date(),
+          },
           shippingQuote,
-          items: [
-            {
-              product: product._id,
-              title: product.title,
-              sku: product.sku,
-              price: 10,
-              quantity,
-              subtotal: quantity * 10,
-            },
-          ],
+          items,
           subtotal: quantity * 10,
           totalAmount: quantity * 10,
           paymentMethod,
           paymentStatus: "pending",
           orderStatus: "pending",
         });
+      };
       const reserve = async (order) =>
         runMongoTransaction(async (session) => {
           const currentOrder = await Order.findById(order._id).session(session);
@@ -344,12 +386,27 @@ test(
 
       const paidOrder = await makeOrder(contestedProduct, 3);
       await reserve(paidOrder);
+      const reservedOrderForEvidence = await Order.findById(paidOrder._id);
+      assert.equal(
+        hasValidOrderServiceabilityEvidence(reservedOrderForEvidence),
+        true,
+        JSON.stringify({
+          evidence: reservedOrderForEvidence.shippingServiceabilityEvidence?.toObject(),
+          destination: reservedOrderForEvidence.shippingDestination?.toObject(),
+          addressFingerprint:
+            fingerprintAddress(reservedOrderForEvidence.shippingDestination),
+          orderItemsFingerprint:
+            fingerprintOrderItems(reservedOrderForEvidence.items),
+        })
+      );
       const paid = await orderService.completePaidOrder(paidOrder._id, {
         provider: "Razorpay",
         transactionId: "reservation-test-payment",
+        captureStatus: "captured",
+        razorpayPaymentId: "pay_reservation_test",
       });
       assert.equal(paid.paymentStatus, "paid");
-      assert.equal(paid.fulfilmentStatus, "ready");
+      assert.equal(paid.fulfilmentStatus, "ready", paid.notes);
       assert.equal((await getInventory(contestedProduct)).quantity, 2);
       assert.equal((await getInventory(contestedProduct)).reservedQuantity, 0);
       const consumedAdjustments = await InventoryAdjustment.countDocuments({
@@ -548,6 +605,10 @@ test(
         SHIPPING_PACKAGING_WEIGHT_OVERHEAD_KG: "0",
         SHIPPING_DIMENSION_OVERHEAD_CM: "0",
         SHIPPING_MAX_PACKAGES_PER_SHIPMENT: "10",
+        DELHIVERY_EXPRESS_PRODUCTION_TOKEN: "",
+        DELHIVERY_EXPRESS_STAGING_TOKEN: "",
+        DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED: "false",
+        DELHIVERY_RATE_CONTRACT_VERIFIED: "false",
         RAZORPAY_KEY_ID: "isolated-test-key-id",
         RAZORPAY_KEY_SECRET: "isolated-test-key-secret",
       };
@@ -563,6 +624,30 @@ test(
         Object.assign(process.env, shippingEnvironment);
         const checkoutProduct = await makeProduct();
         checkoutProduct.shippingRequired = false;
+        checkoutProduct.weight = 0.2;
+        checkoutProduct.weightUnit = "kg";
+        checkoutProduct.length = 10;
+        checkoutProduct.width = 10;
+        checkoutProduct.height = 10;
+        checkoutProduct.packagingType = "carton";
+        checkoutProduct.shippingMeasurementVerification = {
+          status: "verified",
+          source: "product",
+          fingerprint: buildVerificationFingerprint({
+            productId: String(checkoutProduct._id),
+            variantId: null,
+            source: "product",
+            measurements: {
+              weight: 0.2,
+              length: 10,
+              width: 10,
+              height: 10,
+            },
+            weightUnit: "kg",
+          }),
+          verifiedAt: new Date(),
+          verifiedBy: objectId(),
+        };
         await checkoutProduct.save();
         await assignStock(checkoutProduct, 1);
         const address = await Address.create({
@@ -573,21 +658,68 @@ test(
           city: "Test City",
           state: "Test State",
           country: "Test Country",
-          postalCode: "10000",
+          postalCode: "361001",
         });
         await Cart.create({
           user: userId,
           product: checkoutProduct._id,
           quantity: 1,
         });
+        const packagingProfile = await ShippingPackagingProfile.create({
+          code: `RES-PKG-${process.pid}`,
+          name: "Reservation Test Carton",
+          type: "carton",
+          geometry: "rigid",
+          internalDimensionsCm: {
+            lengthCm: 40,
+            widthCm: 40,
+            heightCm: 40,
+          },
+          externalDimensionsCm: {
+            lengthCm: 42,
+            widthCm: 42,
+            heightCm: 42,
+          },
+          emptyPackagingWeightKg: 0.2,
+          maxPayloadWeightKg: 20,
+          warehouseIds: [warehouse._id],
+          compatiblePackingClasses: ["light"],
+          allowSingleItemPacking: true,
+          rotationPolicy: "fixed",
+          stackingAllowed: false,
+          isActive: true,
+          isDefault: false,
+          isDefaultForSize: false,
+          assignmentVersion: 1,
+          revision: 1,
+        });
+        packagingProfile.verifiedRevision = 1;
+        packagingProfile.verifiedAt = new Date();
+        packagingProfile.verifiedBy = objectId();
+        packagingProfile.verificationFingerprint =
+          buildPackagingProfileFingerprint(packagingProfile);
+        await packagingProfile.save();
+        assert.equal(
+          isPackagingProfileVerified(
+            await ShippingPackagingProfile.findById(packagingProfile._id)
+          ),
+          true
+        );
         const request = {
           addressId: String(address._id),
           mode: "cart",
         };
         const context = await loadCheckoutContext(userId, request);
         context.userId = userId;
+        const checkoutProfiles = await ShippingPackagingProfile.find({
+          warehouseIds: { $in: [warehouse._id] },
+          isActive: true,
+          archivedAt: null,
+        }).lean();
         const { allocations, packagePlan, inputFingerprint } =
-          prepareShippingInput(context, getShippingConfig());
+          prepareShippingInput(context, getShippingConfig(), {
+            profiles: checkoutProfiles,
+          });
         const quote = await ShippingQuote.create({
           user: userId,
           request,
@@ -607,6 +739,8 @@ test(
         });
         const orderCountBeforeForcedReservationFailure =
           await Order.countDocuments();
+        const originalCreateOrderReservation =
+          reservationService.createOrderReservation;
         reservationService.createOrderReservation = async () => {
           throw new Error("forced reservation failure");
         };
@@ -619,6 +753,8 @@ test(
           }),
           /forced reservation failure/
         );
+        reservationService.createOrderReservation =
+          originalCreateOrderReservation;
         assert.equal(
           await Order.countDocuments(),
           orderCountBeforeForcedReservationFailure
@@ -888,7 +1024,7 @@ test(
             addressId: String(legacyAddress._id),
             mode: "cart",
           }),
-          { code: "SHIPPING_MEASUREMENTS_UNVERIFIED" }
+          { code: "MEASUREMENTS_UNVERIFIED" }
         );
         await assert.rejects(
           orderCreationService.createPendingOrder(userId, {
@@ -922,6 +1058,8 @@ test(
             },
             weightUnit: chargeableProduct.weightUnit,
           }),
+          verifiedAt: new Date(),
+          verifiedBy: objectId(),
         };
         await chargeableProduct.save();
         await assignStock(chargeableProduct, 2);
@@ -977,7 +1115,16 @@ test(
               data: { active: true },
             };
           },
-          rateEstimate: delhiveryRateAdapter.rateEstimate,
+          async rateEstimate() {
+            rateCalls += 1;
+            return {
+              providerId: "delhivery",
+              serviceable: true,
+              estimatedCost: 65.98,
+              currency: "INR",
+              estimatedDeliveryDays: 3,
+            };
+          },
           async expectedTat() {
             return { tatDays: 3 };
           },

@@ -62,7 +62,10 @@ test("empty values are ignored and invalid category IDs are rejected", () => {
     maxPrice: "not-a-price",
   });
 
-  assert.deepEqual(filters, { isActive: true });
+  assert.deepEqual(filters, {
+    isActive: true,
+    isDeleted: { $ne: true },
+  });
   assert.throws(
     () => buildProductFilters({ category: "not-an-object-id" }),
     { statusCode: 400 }

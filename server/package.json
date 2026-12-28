@@ -11,7 +11,8 @@
     "db:provision-shipping": "node src/scripts/provision_shipping_collections.js",
     "db:provision-refunds": "node src/scripts/provision_refund_collections.js",
     "db:provision-returns": "node src/scripts/provision_return_collections.js",
-    "test": "node --test"
+    "db:integrity-dry-run": "node src/scripts/db_integrity_dry_run.js",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1"
   },
   "keywords": [],
   "author": "",

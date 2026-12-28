@@ -218,6 +218,12 @@ test("pickup request preparation rejects packages from multiple warehouses", () 
 });
 
 test("Delhivery label requests require a configured runtime before any request", async () => {
+  const previousManual =
+    process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+  const previousToken = process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+  delete process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+  delete process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+  try {
   let requests = 0;
   const adapter = createDelhiveryAdapter({
     contract: {
@@ -240,6 +246,18 @@ test("Delhivery label requests require a configured runtime before any request",
     { code: "DELHIVERY_API_CONTRACT_NOT_CONFIGURED" }
   );
   assert.equal(requests, 0);
+  } finally {
+    if (previousManual === undefined) {
+      delete process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+    } else {
+      process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED = previousManual;
+    }
+    if (previousToken === undefined) {
+      delete process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+    } else {
+      process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN = previousToken;
+    }
+  }
 });
 
 test("pickup scheduling stays unavailable because uncertain outcomes are not reconcilable", () => {

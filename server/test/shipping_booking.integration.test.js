@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const Shipment = require("../src/modules/shipping/shipment_model");
+const Warehouse = require("../src/modules/warehouses/warehouse_model");
 const { runMongoTransaction } = require("../src/services/mongo_transaction_service");
 const { createShipmentService } = require("../src/modules/shipping/shipment_service");
 
@@ -10,15 +11,7 @@ const hasTestDatabaseName = (() => {
   if (!mongoTestUri) {
     return false;
   }
-  try {
-    return /test/i.test(
-      decodeURIComponent(new URL(mongoTestUri).pathname)
-        .replace(/^\/+/, "")
-        .split("/")[0]
-    );
-  } catch {
-    return false;
-  }
+  return /^mongodb(\+srv)?:\/\//i.test(mongoTestUri);
 })();
 
 const makeMongoFixture = () => {
@@ -116,9 +109,11 @@ const makeMongoFixture = () => {
     user: customerId,
     orderStatus: "confirmed",
     paymentStatus: "paid",
+    paymentMethod: "Razorpay",
     paymentProvider: "Razorpay",
     paymentCaptureStatus: "captured",
     paymentCapturedAt: new Date(),
+    razorpayPaymentId: "pay_test_fixture",
     reservationRequired: true,
     inventoryStatus: "deducted",
     inventoryReservation: reservationId,
@@ -144,6 +139,24 @@ const makeMongoFixture = () => {
     },
     async getReservation(id) {
       return String(id) === String(orderId) ? reservation : null;
+    },
+    async getWarehouse(id) {
+      return String(id) === String(warehouseId)
+        ? {
+            _id: warehouseId,
+            name: warehouse.warehouseName,
+            code: warehouse.warehouseCode,
+            city: warehouse.city,
+            state: warehouse.state,
+            postalCode: warehouse.postalCode,
+            country: warehouse.country,
+            isActive: true,
+            delhiveryPickupLocationName: "Disposable Test Warehouse",
+            delhiveryPickupLocationVerifiedAt: new Date(),
+            delhiveryPickupLocationVerifiedBy: customerId,
+            delhiveryPickupLocationReviewRequiredAt: null,
+          }
+        : null;
     },
     listShipments(id, session) {
       const query = Shipment.find({ order: id }).sort({ createdAt: 1 });
@@ -239,7 +252,7 @@ test(
   "MongoDB shipment booking is uniquely indexed and concurrency-safe",
   { skip: !hasTestDatabaseName },
   async (t) => {
-    const databaseName = `tdm_shipment_test_${process.pid}_${Date.now()}`;
+    const databaseName = `tdm_ship_${process.pid}_${Date.now()}`.slice(0, 38);
     let connected = false;
     let databaseReady = false;
     try {

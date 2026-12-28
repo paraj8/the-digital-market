@@ -30,11 +30,14 @@ const checkAvailableStock = async (
       (product.trackInventory && !product.allowBackorder)) &&
     (stock <= 0 || quantity > stock)
   ) {
-    throw new Error(
+    const error = new Error(
       stock > 0
         ? `Only ${stock} units available for ${itemTitle}`
         : `${itemTitle} is out of stock`
     );
+    error.statusCode = 409;
+    error.code = "ORDER_STOCK_UNAVAILABLE";
+    throw error;
   }
 };
 

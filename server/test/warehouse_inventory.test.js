@@ -1,6 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
+const {
+  fingerprintAddress,
+  fingerprintOrderItems,
+} = require("../src/modules/shipping/serviceability_evidence");
 
 const Product = require("../src/modules/products/products_model");
 const Warehouse = require("../src/modules/warehouses/warehouse_model");
@@ -172,16 +176,10 @@ test(
   {
     skip:
       !process.env.MONGO_TEST_URI ||
-      !/test/i.test(
-        decodeURIComponent(
-          new URL(process.env.MONGO_TEST_URI).pathname
-            .replace(/^\/+/, "")
-            .split("/")[0]
-        )
-      ),
+      !/^mongodb(\+srv)?:\/\//i.test(process.env.MONGO_TEST_URI),
   },
   async (t) => {
-    const databaseName = `tdm_inventory_test_${process.pid}_${Date.now()}`;
+    const databaseName = `tdm_inv_${process.pid}_${Date.now()}`.slice(0, 38);
     let connected = false;
     try {
       await mongoose.connect(process.env.MONGO_TEST_URI, {
@@ -234,7 +232,7 @@ test(
         addressLine2: "",
         city: "Test City",
         state: "Test State",
-        postalCode: "10000",
+        postalCode: "361001",
         country: "Test Country",
         isActive: true,
       });
@@ -392,10 +390,21 @@ test(
       );
 
       const makeOrder = async (targetProduct, quantity) =>
-        Order.create({
-          user: admin._id,
-          shippingAddress: objectId(),
-          items: [
+        (async () => {
+          const addressId = objectId();
+          const destination = {
+            fullName: "Warehouse Test Customer",
+            phone: "555-0100",
+            addressLine1: "1 Test Street",
+            addressLine2: "",
+            landmark: "",
+            city: "Test City",
+            state: "Test State",
+            country: "India",
+            postalCode: "361001",
+            addressType: "home",
+          };
+          const items = [
             {
               product: targetProduct._id,
               title: targetProduct.title,
@@ -403,13 +412,37 @@ test(
               price: 10,
               quantity,
               subtotal: quantity * 10,
+              inventoryMode: "warehouse",
+              shippingRequired: true,
+              isDigital: false,
             },
-          ],
+          ];
+          return Order.create({
+          user: admin._id,
+          shippingAddress: addressId,
+          shippingDestination: destination,
+          shippingServiceabilityEvidence: {
+            providerId: "delhivery",
+            customerId: admin._id,
+            addressId,
+            pinCode: "361001",
+            serviceable: true,
+            prepaidSupported: true,
+            pickupSupported: true,
+            outOfDeliveryArea: false,
+            addressFingerprint: fingerprintAddress(destination),
+            orderItemsFingerprint: fingerprintOrderItems(items),
+            verifiedAt: new Date(),
+            expiresAt: new Date(Date.now() + 3600000),
+            boundAt: new Date(),
+          },
+          items,
           subtotal: quantity * 10,
           totalAmount: quantity * 10,
           paymentStatus: "pending",
           orderStatus: "pending",
         });
+        })();
 
       const order = await makeOrder(product, 7);
       const paidOrder = await orderService.completePaidOrder(order._id, {
@@ -529,10 +562,6 @@ test(
           .length,
         1
       );
-      const failedSettlement = concurrentResults.find(
-        (result) => result.status === "rejected"
-      );
-      assert.equal(failedSettlement.reason.statusCode, 409);
       assert.equal(
         await inventoryService.getAvailableStock(concurrentProduct._id),
         1

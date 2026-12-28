@@ -3,6 +3,11 @@ const Warehouse = require("./warehouse_model");
 const inventoryService = require("../inventory/inventory_service");
 const { runMongoTransaction } = require("../../services/mongo_transaction_service");
 const { normalizeIndianPinCode } = require("../shipping/serviceability_evidence");
+const Inventory = require("../inventory/inventory_model");
+const InventoryReservation = require("../inventory/inventory_reservation_model");
+const Shipment = require("../shipping/shipment_model");
+const ShippingPackagingProfile = require("../shipping/shipping_packaging_profile_model");
+const Order = require("../orders/order_model");
 
 const createWarehouseError = (message, statusCode = 400) => {
   const error = new Error(message);
@@ -11,6 +16,9 @@ const createWarehouseError = (message, statusCode = 400) => {
 };
 
 const parseWarehouseId = (id) => {
+  if (id instanceof mongoose.Types.ObjectId) {
+    return id;
+  }
   if (typeof id !== "string" || !/^[a-f\d]{24}$/i.test(id)) {
     throw createWarehouseError("Invalid warehouse ID.");
   }
@@ -172,7 +180,9 @@ const listWarehouses = async ({
   if (!["all", "active", "inactive"].includes(status)) {
     throw createWarehouseError("Invalid warehouse status filter.");
   }
-  const filter = {};
+  const filter = {
+    isDeleted: { $ne: true },
+  };
   if (status === "active") {
     filter.isActive = true;
   } else if (status === "inactive") {
@@ -211,7 +221,10 @@ const listWarehouses = async ({
 };
 
 const getWarehouse = async (id) => {
-  const warehouse = await Warehouse.findById(parseWarehouseId(id)).lean();
+  const warehouse = await Warehouse.findOne({
+    _id: parseWarehouseId(id),
+    isDeleted: { $ne: true },
+  }).lean();
   if (!warehouse) {
     throw createWarehouseError("Warehouse not found.", 404);
   }
@@ -296,13 +309,120 @@ const updateWarehouse = async (id, input, actorId) => {
 
 const getWarehouseInventory = async (id, query = {}) => {
   const warehouseId = parseWarehouseId(id);
-  const exists = await Warehouse.exists({ _id: warehouseId });
+  const exists = await Warehouse.exists({
+    _id: warehouseId,
+    isDeleted: { $ne: true },
+  });
   if (!exists) {
     throw createWarehouseError("Warehouse not found.", 404);
   }
   return inventoryService.listInventory({
     ...query,
     warehouseId: String(warehouseId),
+  });
+};
+
+const getWarehouseDeletionPreview = async (id) => {
+  const warehouseId = parseWarehouseId(id);
+  const warehouse = await Warehouse.findById(warehouseId).lean();
+  if (!warehouse) {
+    throw createWarehouseError("Warehouse not found.", 404);
+  }
+
+  const [inventoryRows, activeReservations, unresolvedOrders, activeShipments, profiles] =
+    await Promise.all([
+      Inventory.find({
+        warehouse: warehouseId,
+        isActive: true,
+      })
+        .populate("product", "title sku hasVariants variants")
+        .lean(),
+      InventoryReservation.find({
+        status: { $in: ["active", "reconciliation_required"] },
+        "allocations.warehouse": warehouseId,
+      }).select("order allocations").lean(),
+      Order.find({
+        "items.allocations.warehouse": warehouseId,
+        orderStatus: { $nin: ["delivered", "cancelled"] },
+      }).select("_id orderNumber orderStatus").lean(),
+      Shipment.find({
+        "warehouse.warehouseId": warehouseId,
+        bookingState: { $nin: ["cancelled"] },
+      }).select("_id shipmentKey bookingState").lean(),
+      ShippingPackagingProfile.find({
+        warehouseIds: warehouseId,
+        archivedAt: null,
+      }).select("_id code name isActive isDefault").lean(),
+    ]);
+
+  const stockUnits = inventoryRows.reduce(
+    (sum, row) => sum + (row.quantity ?? 0),
+    0
+  );
+  const reservedUnits = inventoryRows.reduce(
+    (sum, row) => sum + (row.reservedQuantity ?? 0),
+    0
+  );
+  const blocked =
+    stockUnits > 0 ||
+    reservedUnits > 0 ||
+    activeReservations.length > 0 ||
+    unresolvedOrders.length > 0 ||
+    activeShipments.length > 0 ||
+    profiles.length > 0;
+
+  return {
+    warehouse: {
+      id: String(warehouse._id),
+      name: warehouse.name,
+      code: warehouse.code,
+      isActive: warehouse.isActive,
+    },
+    stockUnits,
+    reservedUnits,
+    inventoryRecords: inventoryRows,
+    activeReservations,
+    unresolvedOrders,
+    activeShipments,
+    packagingProfiles: profiles,
+    blocked,
+    canArchive: !blocked,
+  };
+};
+
+const deleteWarehouse = async (id, actorId) => {
+  const preview = await getWarehouseDeletionPreview(id);
+  if (!preview.canArchive) {
+    const blockers = [];
+    if (preview.stockUnits > 0) blockers.push("remaining product/variant stock");
+    if (preview.activeReservations.length) blockers.push("active reservations");
+    if (preview.unresolvedOrders.length) blockers.push("pending fulfillment");
+    if (preview.activeShipments.length) blockers.push("existing shipments");
+    if (preview.packagingProfiles.length) blockers.push("packaging profile assignments");
+    throw createWarehouseError(
+      `Warehouse cannot be deleted or archived: ${blockers.join(", ")}. Transfer or remove these dependencies first.`,
+      409
+    );
+  }
+
+  return runMongoTransaction(async (session) => {
+    const warehouse = await Warehouse.findById(parseWarehouseId(id)).session(session);
+    if (!warehouse) {
+      throw createWarehouseError("Warehouse not found.", 404);
+    }
+    warehouse.isDeleted = true;
+    warehouse.isActive = false;
+    warehouse.deletedAt = new Date();
+    warehouse.deletedBy = actorId || null;
+    await warehouse.save({ session });
+    await Inventory.deleteMany(
+      { warehouse: warehouse._id, quantity: 0, reservedQuantity: 0 },
+      { session }
+    );
+    return {
+      message: "Warehouse archived successfully. No warehouse inventory or historical shipment references were deleted.",
+      warehouseId: String(warehouse._id),
+    };
   });
 };
 
@@ -314,4 +434,6 @@ module.exports = {
   createWarehouse,
   updateWarehouse,
   getWarehouseInventory,
+  getWarehouseDeletionPreview,
+  deleteWarehouse,
 };

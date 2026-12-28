@@ -28,7 +28,11 @@ import {
   useDeleteProduct,
   useUpdateProduct,
 } from "../../hooks/useAdminProductMutations";
-import { buildAdminProductFormData } from "../../api/adminProductApi";
+import {
+  buildAdminProductFormData,
+  getProductDeletionPreview,
+  type ProductDeletionPreview,
+} from "../../api/adminProductApi";
 import { useAllActiveAdminWarehouses } from "../../hooks/useAdminWarehouses";
 
 import type { Product } from "../../../shared/types/product";
@@ -108,6 +112,9 @@ const [viewProductId, setViewProductId] =
 
   const [selectedProduct, setSelectedProduct] =
     useState<Product | null>(null);
+  const [deletePreview, setDeletePreview] =
+    useState<ProductDeletionPreview | null>(null);
+  const [deleteError, setDeleteError] = useState("");
 
   /* ===================================== */
   /* FILTER STATE */
@@ -314,6 +321,17 @@ const [viewProductId, setViewProductId] =
     product: Product
   ) => {
     setSelectedProduct(product);
+    setDeletePreview(null);
+    setDeleteError("");
+    void getProductDeletionPreview(product._id)
+      .then(setDeletePreview)
+      .catch((error) => {
+        setDeleteError(
+          isAxiosError<{ message?: string }>(error)
+            ? error.response?.data?.message ?? "Unable to load deletion dependencies."
+            : "Unable to load deletion dependencies."
+        );
+      });
     setIsDeleteModalOpen(true);
   };
 
@@ -328,6 +346,8 @@ const [viewProductId, setViewProductId] =
 
     setIsDeleteModalOpen(false);
     setSelectedProduct(null);
+    setDeletePreview(null);
+    setDeleteError("");
   };
 
   /* ===================================== */
@@ -346,10 +366,12 @@ const [viewProductId, setViewProductId] =
 
       setIsDeleteModalOpen(false);
       setSelectedProduct(null);
-    } catch {
-      /*
-       * Keep modal open on error.
-       */
+    } catch (error) {
+      setDeleteError(
+        isAxiosError<{ message?: string }>(error)
+          ? error.response?.data?.message ?? "Unable to delete product."
+          : "Unable to delete product."
+      );
     }
   };
 
@@ -464,7 +486,7 @@ const [viewProductId, setViewProductId] =
           ? error.message
           : "Failed to save product. Please try again.";
       toast.error(message);
-      throw error;
+      throw new Error(message, { cause: error });
     }
   };
 
@@ -813,6 +835,8 @@ const [viewProductId, setViewProductId] =
     <ProductDeleteModal
       isOpen={isDeleteModalOpen}
       product={selectedProduct}
+      preview={deletePreview}
+      error={deleteError}
       isDeleting={
         deleteProductMutation.isPending
       }

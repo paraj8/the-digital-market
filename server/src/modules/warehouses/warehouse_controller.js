@@ -77,10 +77,37 @@ const getWarehouseInventory = async (req, res) => {
   }
 };
 
+const getWarehouseDeletionPreview = async (req, res) => {
+  try {
+    const preview = await warehouseService.getWarehouseDeletionPreview(req.params.id);
+    return res.status(200).json({ success: true, data: preview });
+  } catch (error) {
+    return respondWithError(res, error);
+  }
+};
+
+const deleteWarehouse = async (req, res) => {
+  try {
+    const result = await warehouseService.deleteWarehouse(
+      req.params.id,
+      req.user?._id
+    );
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+      data: result,
+    });
+  } catch (error) {
+    return respondWithError(res, error);
+  }
+};
+
 module.exports = {
   getWarehouses,
   getWarehouse,
   createWarehouse,
   updateWarehouse,
   getWarehouseInventory,
+  getWarehouseDeletionPreview,
+  deleteWarehouse,
 };

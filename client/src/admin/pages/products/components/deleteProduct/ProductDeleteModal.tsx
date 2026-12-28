@@ -5,11 +5,14 @@ import {
 } from "react-icons/fi";
 
 import type { Product } from "../../../../../shared/types/product";
+import type { ProductDeletionPreview } from "../../../../api/adminProductApi";
 
 interface ProductDeleteModalProps {
   isOpen: boolean;
   product: Product | null;
   isDeleting?: boolean;
+  preview?: ProductDeletionPreview | null;
+  error?: string;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -18,6 +21,8 @@ function ProductDeleteModal({
   isOpen,
   product,
   isDeleting = false,
+  preview = null,
+  error = "",
   onClose,
   onConfirm,
 }: ProductDeleteModalProps) {
@@ -60,7 +65,7 @@ function ProductDeleteModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={isDeleting}
+            disabled={isDeleting || preview?.blocked || !preview}
             className="
               rounded-lg
               p-2
@@ -106,10 +111,38 @@ function ProductDeleteModal({
             </p>
 
             <p className="mt-2 text-xs leading-5 text-gray-500">
-              This action cannot be undone. The product
-              and its associated images will be permanently
-              removed.
+              The product will be archived and eligible inventory removed.
+              Historical orders, shipment snapshots and inventory adjustments remain preserved.
             </p>
+            {preview && (
+              <div className="mt-4 w-full text-left">
+                <p className="text-sm text-gray-300">
+                  Remaining stock: <strong>{preview.product.remainingStock}</strong> units
+                </p>
+                {preview.warehouses.map((warehouse) => (
+                  <div key={warehouse.warehouseId} className="mt-2 rounded-lg border border-white/10 p-3">
+                    <p className="text-sm font-medium text-gray-200">
+                      {warehouse.name} ({warehouse.code})
+                    </p>
+                    {warehouse.variants.map((variant) => (
+                      <p key={`${warehouse.warehouseId}-${variant.variantId ?? "base"}`} className="mt-1 text-xs text-gray-400">
+                        {variant.name}: {variant.quantity} units, {variant.reservedQuantity} reserved
+                      </p>
+                    ))}
+                  </div>
+                ))}
+                {preview.blocked && (
+                  <p role="alert" className="mt-3 text-sm text-red-300">
+                    Deletion is blocked by active reservations, unresolved orders, shipments or other references.
+                  </p>
+                )}
+              </div>
+            )}
+            {error && (
+              <p role="alert" className="mt-3 w-full text-left text-sm text-red-300">
+                {error}
+              </p>
+            )}
           </div>
         </div>
 

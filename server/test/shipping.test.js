@@ -3931,13 +3931,32 @@ test("Delhivery treats resolved redirect responses as sanitized errors", async (
 });
 
 test("Delhivery shipment operations fail explicitly in this phase", async () => {
-  const adapter = createDelhiveryAdapter();
-  await assert.rejects(adapter.createShipment(), {
-    code: "SHIPPING_OPERATION_UNSUPPORTED",
-  });
-  await assert.rejects(adapter.verifyTrackingWebhook(), {
-    code: "SHIPPING_OPERATION_UNSUPPORTED",
-  });
+  const previousManual =
+    process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+  const previousToken = process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+  delete process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+  delete process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+  let adapter;
+  try {
+    adapter = createDelhiveryAdapter();
+    await assert.rejects(adapter.createShipment(), {
+      code: "SHIPPING_OPERATION_UNSUPPORTED",
+    });
+    await assert.rejects(adapter.verifyTrackingWebhook(), {
+      code: "SHIPPING_OPERATION_UNSUPPORTED",
+    });
+  } finally {
+    if (previousManual === undefined) {
+      delete process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED;
+    } else {
+      process.env.DELHIVERY_PRODUCTION_MANUAL_TESTING_ENABLED = previousManual;
+    }
+    if (previousToken === undefined) {
+      delete process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN;
+    } else {
+      process.env.DELHIVERY_EXPRESS_PRODUCTION_TOKEN = previousToken;
+    }
+  }
   assert.equal(adapter.getCapabilities().trackingWebhookVerification, false);
 });
 
